@@ -382,6 +382,7 @@ pub mod brep_offset_api_middle_path;
 pub mod bi_tgte;
 pub mod bop_cells;
 pub mod bop_remove_features;
+pub mod bop_make_periodic;
 pub mod bop_build_faces;
 pub mod bop_build_common;
 pub mod bop_build_solids;

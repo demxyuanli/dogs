@@ -120,11 +120,27 @@ pub(super) fn parse_own(
     {
         return Ok(data);
     }
+    // `IGESAppli_ReadWriteModule::CaseIGES` (resources IGESDefs + IGESDraw).
+    // Claims 134/136/138/146/148/418, 402 forms 18/20, 406 forms
+    // 2/3/5-9/14/24-26.
+    if let Some(data) =
+        crate::iges_read::iges_appli::parse_appli_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
+    // `IGESGraph_ReadWriteModule::CaseIGES` (resource protocol is IGESBasic).
+    // Claims 304/310/312/314 and 406 forms 1/13/16-22 (Dimen keeps 406/28-31).
+    if let Some(data) =
+        crate::iges_read::iges_graph::parse_graph_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
     match type_number {
         402 => {
             // `IGESBasic_ReadWriteModule::CaseIGES` (`cxx:60-72`): form 9 is
             // `IGESBasic_SingleParent`, forms 1/7/14/15 are the `IGESBasic_Group`
-            // family (one entity list each). Draw forms 3/4/5/16/19 claimed above.
+            // family (one entity list each). Draw forms 3/4/5/16/19 and Appli
+            // forms 18/20 claimed above.
             if form_number == 9 {
                 return parse_single_parent(&mut pr);
             }

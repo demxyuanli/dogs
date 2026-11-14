@@ -124,6 +124,11 @@ impl<'a> ParamReader<'a> {
         matches!(self.params.get(self.curr), Some(IgesParam::Int(_)))
     }
 
+    /// Current field is `Interface_ParamText` (`IGESGraph_ToolColor.cxx:48-52`).
+    pub(crate) fn is_param_text(&self) -> bool {
+        matches!(self.params.get(self.curr), Some(IgesParam::Text(_)))
+    }
+
     /// Resolve a negative DE stored as a font / charset code
     /// (`IGESDimen_ToolGeneralNote.cxx:128-136`, `ParamEntity(IR, curnum)`).
     pub(crate) fn entity_from_negative_de(de: i32) -> Result<Option<usize>, String> {
