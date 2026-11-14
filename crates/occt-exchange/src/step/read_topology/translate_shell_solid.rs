@@ -10,27 +10,19 @@ impl<'a> Resolver<'a> {
         let out = self.resolve_shell_faces(rec);
         match out {
             Ok(shell) => {
-                // `ShapeFix_Shell::Perform` runs `FixFaceOrientation` after the
-                // per-face `ShapeFix_Face` pass (`ShapeFix_Shell.cxx:139-142`),
-                // on `Context()->Apply(myShell)`, under
-                // `NeedFix(myFixOrientationMode)` (`cxx:140`) with
-                // `myNonManifold` from the pass context (`cxx:142`).
-                let mut applied = self.close_heal_context(&owned, shell);
-                let shell_modes = occt_topo::shhealing::ShapeFixShellModes::from_parameters(
-                    &self.shape_fix_parameters,
-                );
-                if shell_modes.need_fix_orientation() {
-                    // `FixFaceOrientation` first corrects the shell's `Closed`
-                    // flag from its `MapShapesAndAncestors` free-boundary count
-                    // (`cxx:1455-1479`), then orients the faces.
-                    occt_topo::shhealing::align_shell_closed_to_free_bounds(&applied);
-                    applied = occt_topo::shhealing::fix_shell_face_orientation(applied);
+                // `ShapeFix_Shape::Perform` shell arm (`ShapeFix_Shape.cxx:150-171`):
+                // `myFixShell->Init` / `SetContext` / `Perform` on the shared
+                // `ShapeBuild_ReShape` before `Context()->Apply`.
+                if let Some(ctx) = self.current_heal_context() {
+                    let mut fixer = occt_topo::shhealing::ShapeFixShell::new();
+                    fixer.modes = occt_topo::shhealing::ShapeFixShellModes::from_parameters(
+                        &self.shape_fix_parameters,
+                    );
+                    fixer.init(&shell);
+                    fixer.set_context(ctx);
+                    let _ = fixer.perform();
                 }
-                // `cxx:144-163`: every shell the pass materialises that is still
-                // flagged closed is re-checked by `ShapeAnalysis_Shell` and has
-                // the flag cleared when it reports free edges.
-                occt_topo::shhealing::clear_shell_closed_if_analysis_free(&applied);
-                Ok(applied)
+                Ok(self.close_heal_context(&owned, shell))
             }
             Err(e) => {
                 self.pop_heal_context(&owned);

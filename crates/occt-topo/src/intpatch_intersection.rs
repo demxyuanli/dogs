@@ -483,14 +483,8 @@ impl PatchIntersection {
         self.opposite = false;
 
         // `cxx:201-230`: Plane/Cylinder/Sphere/Cone/Torus break with empty
-        // result. SurfaceOfExtrusion early-exit via ProjLib self-intersect of
-        // the projected basis curve is UNPORTED (`cxx:209-230`); fall through
-        // to PrmPrm self as the `[[fallthrough]]` default arm does when that
-        // check does not break.
-        // Torus is a break in OCCT (`cxx:206`) alongside Plane/Cylinder/
-        // Sphere/Cone. SurfaceOfExtrusion ProjLib early-exit (`cxx:209-230`)
-        // is UNPORTED; without that break the `[[fallthrough]]` lands on
-        // PrmPrm self, which is what this arm does.
+        // result. SurfaceOfExtrusion early-exits when the projected basis
+        // curve has no self-intersection (`cxx:209-230`).
         if matches!(
             classify_surface(s1),
             SurfaceKind::Plane
@@ -500,6 +494,12 @@ impl PatchIntersection {
         ) || s1.gp_torus().is_some()
         {
             return;
+        }
+        if s1.is_surface_of_linear_extrusion() {
+            if extrusion_projected_basis_has_no_self_intersect(s1) {
+                return;
+            }
+            // `[[fallthrough]]` (`cxx:231`): continue to PrmPrm self.
         }
         let mut pp = PrmPrmIntersection::new();
         pp.perform_self_surface(
@@ -883,4 +883,48 @@ fn is_impprm_quadric(s: &dyn Surface) -> bool {
         classify_surface(s),
         SurfaceKind::Plane | SurfaceKind::Cylinder | SurfaceKind::Sphere | SurfaceKind::Cone
     )
+}
+
+/// `GeomAbs_SurfaceOfExtrusion` arm of `Perform(S1,D1,...)` (`cxx:209-230`):
+/// project the basis curve onto the plane normal to the extrusion direction;
+/// if the 2d projection has no self-intersection (or a closed curve with a
+/// single point), the surface does not self-intersect.
+fn extrusion_projected_basis_has_no_self_intersect(s1: &dyn Surface) -> bool {
+    use occt_core::gp::GpAx3;
+    use occt_geom::plane::GeomPlane;
+    use occt_geom::projlib::{make_pcurve_of_type, ProjectOnPlane, ProjectedCurve};
+    use occt_geom2d::geom2d_int::Geom2dIntGInter;
+
+    let Some(direction) = s1.extrusion_direction() else {
+        return false;
+    };
+    let Some(basis) = s1.extrusion_basis_curve() else {
+        return false;
+    };
+    let an_axis = GpAx3::from_ax1(&GpAx1::new(GpPnt::zero(), direction));
+    let mut projector = ProjectOnPlane::from_plane(an_axis);
+    projector.load(basis, CONFUSION, false);
+    let Some(proj_curve) = projector.get_result().cloned() else {
+        return false;
+    };
+    let plane: Arc<dyn Surface> = Arc::new(GeomPlane::new(occt_core::gp::GpPln::new(an_axis)));
+    let projected = ProjectedCurve::with_surface_curve_tol(plane, proj_curve, CONFUSION);
+    let Some(pcurve) = make_pcurve_of_type(&projected) else {
+        return false;
+    };
+    let mut intersector = Geom2dIntGInter::new();
+    let first = projected.first_parameter();
+    let last = projected.last_parameter();
+    let domain = Geom2dIntGInter::domain_over_range(pcurve.as_ref(), first, last, CONFUSION);
+    intersector.perform_curve(pcurve.as_ref(), &domain, CONFUSION, CONFUSION);
+    if !intersector.is_done() {
+        return false;
+    }
+    let empty = intersector.nb_points() == 0 && intersector.nb_segments() == 0;
+    let closed = {
+        let p0 = pcurve.d0(first);
+        let p1 = pcurve.d0(last);
+        p0.distance(&p1) <= CONFUSION
+    };
+    empty || (closed && intersector.nb_points() == 1)
 }

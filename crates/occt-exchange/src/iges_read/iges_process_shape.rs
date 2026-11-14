@@ -14,12 +14,11 @@ use occt_topo::abs::{Orientation, ShapeType};
 use occt_topo::shape::{Face, TopoShape, Wire};
 use occt_topo::shape_fix_compose_shell::{ReShape, SharedReShape};
 use occt_topo::shhealing::{
-    align_shell_closed_to_free_bounds, clear_shell_closed_if_analysis_free,
-    fix_shell_face_orientation, fix_vertex_tolerance_edge,
+    clear_shell_closed_if_analysis_free, fix_vertex_tolerance_edge,
     fix_vertex_tolerances_after_same_parameter, least_edge_size, perform_wire_first_round,
     perform_wire_second_round, shape_fix_same_parameter, split_face_after_removed_segment,
-    split_loop_wires, ShapeFixFace, ShapeFixFaceModes, ShapeFixShapeModes, ShapeFixShellModes,
-    ShapeFixSolidModes, WireFixModes,
+    split_loop_wires, ShapeFixFace, ShapeFixFaceModes, ShapeFixShapeModes, ShapeFixShell,
+    ShapeFixShellModes, ShapeFixSolidModes, WireFixModes,
 };
 use occt_topo::tgeometry::GeometryRegistry;
 use occt_topo::topo_tools::{edges_of, edges_of_wire, faces_of, vertices_of};
@@ -149,34 +148,17 @@ fn perform_iges_shell(
     max_tol: f64,
     parameters: &occt_topo::shhealing::ShapeFixParameters,
 ) {
-    let shell_modes = ShapeFixShellModes::from_parameters(parameters);
-    // `cxx:112`.
-    let shell = ctx.apply(shell);
-    if shell.shape_type() != ShapeType::Shell {
-        return;
-    }
-    // `cxx:110-137` under `NeedFix(myFixFaceMode)`: each iterator face goes
-    // through `ShapeFix_Face::Perform`.
-    if shell_modes.need_fix_face() {
-        for face in shell_faces_composed(&shell) {
-            perform_face(&face, ctx, preci, max_tol, parameters);
-        }
-    }
-    // `cxx:139-142` under `NeedFix(myFixOrientationMode)`, then the closed-flag
-    // write inside `FixFaceOrientation` (`cxx:1474-1479`) before `GetShells`.
-    let newsh = ctx.apply(&shell);
-    if shell_modes.need_fix_orientation() && newsh.shape_type() == ShapeType::Shell {
-        align_shell_closed_to_free_bounds(&newsh);
-        let fixed = fix_shell_face_orientation(newsh.clone());
-        if !fixed.same_tshape(&newsh) {
-            ctx.replace(&newsh, &fixed);
-        }
-    }
-    // `cxx:145-163`.
-    let after = ctx.apply(&shell);
-    if after.shape_type() == ShapeType::Shell {
-        clear_shell_closed_if_analysis_free(&after);
-    }
+    // `ShapeFix_Solid::Perform` builds `ShapeFix_Shell`, `Init` / `SetContext`
+    // / `Perform` (`ShapeFix_Solid.cxx:483-500` via the shell arm).
+    let mut fixer = ShapeFixShell::new();
+    fixer.modes = ShapeFixShellModes::from_parameters(parameters);
+    fixer.fix_face.precision = preci;
+    fixer.fix_face.max_tol = max_tol;
+    fixer.fix_face.modes = ShapeFixFaceModes::from_parameters(parameters);
+    fixer.fix_face.wire_modes = WireFixModes::from_parameters(parameters);
+    fixer.init(shell);
+    fixer.set_context(ctx.clone());
+    let _ = fixer.perform();
 }
 
 /// `ShapeFix_Solid::Perform` (`ShapeFix_Solid.cxx:460-643`).
@@ -252,26 +234,6 @@ fn solid_from_one_shell(
     create_open_solid_mode: bool,
 ) {
     occt_topo::shhealing::fix_solid_from_one_shell(solid, shell, ctx, create_open_solid_mode);
-}
-
-/// `TopoDS_Iterator` faces with orientation composed onto the shell
-/// (`ShapeFix_Shell.cxx:120`).
-fn shell_faces_composed(shell: &TopoShape) -> Vec<Face> {
-    let parent = shell.orientation();
-    let stored = shell
-        .tshape
-        .read()
-        .expect("poisoned TShape lock")
-        .children
-        .clone();
-    stored
-        .into_iter()
-        .filter(|child| child.shape_type() == ShapeType::Face)
-        .map(|mut child| {
-            child.set_orientation(Orientation::compose(parent, child.orientation()));
-            Face(child)
-        })
-        .collect()
 }
 
 /// `TopExp_Explorer(shape, TopAbs_SHELL)` (`ShapeFix_Solid.cxx:475`).

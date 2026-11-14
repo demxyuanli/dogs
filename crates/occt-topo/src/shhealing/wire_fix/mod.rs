@@ -35,6 +35,9 @@ mod lacking;
 mod notched;
 mod singularity;
 mod add_curve3d;
+mod gaps;
+mod gap3d;
+mod gap2d;
 
 pub use shifted_wire::*;
 pub use modes::*;
@@ -46,6 +49,7 @@ pub use degenerated::*;
 pub(in crate::shhealing) use lacking::*;
 pub use notched::*;
 pub use add_curve3d::*;
+pub use gaps::{fix_gaps2d, fix_gaps3d, GapsFixStatus};
 
 
 /// `ShapeFix_Wire::MaxTolerance()` at read time. `ShapeFix_Shape::SetMaxTolerance`

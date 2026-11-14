@@ -20,6 +20,7 @@ mod cylinder;
 mod plane;
 mod prj_func;
 mod prj_resolve;
+mod project_on_plane;
 mod projected_curve;
 mod projected_curve_general;
 mod projector;
@@ -35,6 +36,7 @@ pub use cylinder::Cylinder;
 pub use plane::Plane;
 pub use prj_func::PrjFunc;
 pub use prj_resolve::PrjResolve;
+pub use project_on_plane::{make_pcurve_of_type, project_pnt, project_vec, ProjectOnPlane};
 pub use projected_curve::{
     compute_tol_u, compute_tol_v, curve_type, extend_c2d, iso_is_deg, project, projector_value,
     surface_type, trim_c3d, Constraint, ProjectedCurve,

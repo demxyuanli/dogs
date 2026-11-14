@@ -126,34 +126,38 @@ pub fn curve_2d_range(
 /// `GeomProjLib::ProjectOnPlane(Curve, Plane, Dir, KeepParametrization)`
 /// (`GeomProjLib.cxx:293-345`).
 ///
-/// The reference projects every point of `Curve` along `Dir` onto the plane
-/// (`ProjLib_ProjectOnPlane.cxx` `OnPlane_Value` / `OnPlane_D1` / `OnPlane_D2`):
-///
-/// ```text
-/// Proj(U) = P(U) + alpha * D,   alpha = ((O - P(U)) . Z) / (D . Z)
-/// ```
-///
-/// with `O` the plane location and `Z` its direction, and the derivatives
-/// `d/du Proj = d/du P - ((d/du P . Z) / (D . Z)) * D` (linear, so the same for
-/// every order). `GeomProjLib.cxx:307-335` then re-wraps the result in the
-/// analytic type `Proj.GetType()` reports.
-///
-/// UNPORTED: `ProjLib_ProjectOnPlane` (`ProjLib_ProjectOnPlane.cxx:1-1567`) is
-/// not ported, so there is no analytic dispatch (Line / Circle / Ellipse /
-/// Parabola / Hyperbola / Bezier / BSpline, `GeomProjLib.cxx:307-335`) and no
-/// approximation (`Approx_FitAndDivide`, `ProjLib_ProjectOnPlane.cxx`
-/// `Project()`'s `!myKeepParam` arm) here. The port answers a generic curve in
-/// world coordinates on the plane, at the source parameter of `Curve`, and the
-/// points and derivatives are the reference's `OnPlane_Value` / `OnPlane_D1` /
-/// `OnPlane_D2` exactly. The trailing `Geom_TrimmedCurve` re-wrap
-/// (`GeomProjLib.cxx:339-343`) is not needed because the source curve already
-/// carries the trim interval in that arm.
+/// Builds `ProjLib_ProjectOnPlane(Plane->Position(), Dir)`, `Load`s the curve
+/// with `Precision::Approximation()` and `KeepParametrization = true`, then
+/// re-wraps `Proj.GetType()` as in `cxx:307-335`. A trailing
+/// `Geom_TrimmedCurve` (`cxx:339-343`) is applied when the source is trimmed.
 pub fn project_on_plane(c: &Arc<dyn Curve>, pln: &GpPln, dir: &GpDir) -> Arc<dyn Curve> {
-    Arc::new(PlaneProjected3d {
-        curve: Arc::clone(c),
-        pln: pln.clone(),
-        dir: *dir,
-    })
+    use crate::projlib::ProjectOnPlane;
+    use crate::trimmed::GeomTrimmedCurve;
+    use occt_core::precision::APPROXIMATION;
+
+    let mut proj = ProjectOnPlane::from_plane_dir(pln.position().clone(), *dir);
+    proj.load(Arc::clone(c), APPROXIMATION, true);
+    let gc: Arc<dyn Curve> = match proj.get_result() {
+        Some(r) => Arc::clone(r),
+        None => {
+            // Fallback: keep the OnPlane_* evaluator when Load produced no
+            // concrete result (e.g. failed approximation).
+            return Arc::new(PlaneProjected3d {
+                curve: Arc::clone(c),
+                pln: pln.clone(),
+                dir: *dir,
+            });
+        }
+    };
+    if c.is_geom_trimmed() {
+        Arc::new(GeomTrimmedCurve::new(
+            gc,
+            proj.first_parameter(),
+            proj.last_parameter(),
+        ))
+    } else {
+        gc
+    }
 }
 
 /// The `OnPlane_*` family of `ProjLib_ProjectOnPlane.cxx`.

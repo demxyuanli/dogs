@@ -4,15 +4,28 @@ use std::collections::{HashMap, HashSet};
 
 use occt_core::precision::CONFUSION;
 
-use crate::abs::ShapeType;
+use crate::abs::{Orientation, ShapeType};
 use crate::brep_tool::BRepTool;
-use crate::shape::{Edge, TopoShape};
-use crate::shape_extend::{decode_status, SHAPEEXTEND_DONE1, SHAPEEXTEND_OK};
-use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
-use super::shape_fix_wireframe_join::merge_small_edges_impl;
-use crate::topo_tools::{
-    edges_of, explorer_shapes, faces_of, shape_map_key, ShapeMapKey,
+use crate::builder::TopoBuilder;
+use crate::iterator::cumulated_children;
+use crate::shape::{Edge, Face, TopoShape, Wire};
+use crate::shape_extend::{
+    decode_status, SHAPEEXTEND_DONE, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_FAIL1,
+    SHAPEEXTEND_FAIL2, SHAPEEXTEND_OK,
 };
+use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
+use super::shape_fix_same_parameter::shape_fix_same_parameter;
+use super::shape_fix_wireframe_join::merge_small_edges_impl;
+use super::wire_fix::{
+    fix_gaps2d, fix_gaps3d, fix_reorder_wire_3d, fix_vertex_tolerance_edge, need_fix,
+    WireFixModes,
+};
+use super::wire_self_inter_fix::fix_self_intersection;
+use crate::topo_tools::{
+    edges_of, explorer_shapes, explorer_shapes_avoiding, faces_of, is_same, shape_map_key,
+    ShapeMapKey,
+};
+use occt_core::toploc::TopLocLocation;
 
 /// `ShapeFix_Wireframe`.
 pub struct ShapeFixWireframe {
@@ -64,14 +77,174 @@ impl ShapeFixWireframe {
     pub fn mode_drop_small_edges(&mut self) -> &mut bool {
         &mut self.mode_drop_small_edges
     }
+    /// `ShapeFix_Wireframe::FixWireGaps` (`ShapeFix_Wireframe.cxx:100-280`).
     pub fn fix_wire_gaps(&mut self) -> bool {
-        let Some(shape) = self.shape.clone() else {
+        self.status_wire_gaps = SHAPEEXTEND_OK;
+        let Some(mut shape) = self.shape.clone() else {
             return false;
         };
-        self.status_wire_gaps |= SHAPEEXTEND_DONE1;
-        self.shape = Some(self.context.apply(&shape));
+        // Context is always present in this port; still Apply like the else arm.
+        {
+            let applied = self.context.apply(&shape);
+            self.shape = Some(applied.clone());
+            shape = applied;
+        }
+
+        let prec = if self.precision > 0.0 {
+            self.precision
+        } else {
+            CONFUSION
+        };
+
+        if shape.shape_type() == ShapeType::Compound {
+            return self.fix_wire_gaps_compound(&shape, prec);
+        }
+
+        let modes = WireFixModes::naked();
+
+        for face_s in explorer_shapes(&shape, ShapeType::Face) {
+            let tmp_f = self.context.apply(&face_s);
+            let Some(mut face) = Face::wrap(tmp_f) else {
+                continue;
+            };
+            if face.0.orientation() == Orientation::Reversed {
+                face.0.set_orientation(Orientation::Forward);
+            }
+            for child in cumulated_children(&face.0) {
+                if child.shape_type() != ShapeType::Wire {
+                    continue;
+                }
+                let tmp_w = self.context.apply(&child);
+                let Some(mut wire) = Wire::wrap(tmp_w) else {
+                    continue;
+                };
+                let _ = fix_reorder_wire_3d(&wire);
+                let st3 = fix_gaps3d(&mut wire, &mut self.context, prec, &modes);
+                if st3.done() {
+                    self.status_wire_gaps |= SHAPEEXTEND_DONE1;
+                }
+                if st3.fail() {
+                    self.status_wire_gaps |= SHAPEEXTEND_FAIL1;
+                }
+                let st2 = fix_gaps2d(
+                    &mut wire,
+                    Some(&face),
+                    &mut self.context,
+                    prec,
+                    &modes,
+                );
+                if st2.done() {
+                    self.status_wire_gaps |= SHAPEEXTEND_DONE2;
+                }
+                if st2.fail() {
+                    self.status_wire_gaps |= SHAPEEXTEND_FAIL2;
+                }
+                // SendWarning omitted (Message_Msg).
+                let _ = (st3, st2);
+            }
+        }
+
+        // Free wires not on a face (enk Part 1).
+        for wire_s in explorer_shapes_avoiding(&shape, ShapeType::Wire, ShapeType::Face) {
+            let tmp_w = self.context.apply(&wire_s);
+            let Some(mut wire) = Wire::wrap(tmp_w) else {
+                continue;
+            };
+            let _ = fix_reorder_wire_3d(&wire);
+            let st3 = fix_gaps3d(&mut wire, &mut self.context, prec, &modes);
+            if st3.done() {
+                self.status_wire_gaps |= SHAPEEXTEND_DONE1;
+            }
+            if st3.fail() {
+                self.status_wire_gaps |= SHAPEEXTEND_FAIL1;
+            }
+        }
+
+        if !self.status_wire_gaps(SHAPEEXTEND_DONE) {
+            return false;
+        }
+
+        let applied = self.context.apply(&shape);
+        self.shape = Some(applied.clone());
+        shape_fix_same_parameter(&applied, false, 0.0);
+
+        for face_s in explorer_shapes(&applied, ShapeType::Face) {
+            let Some(mut face) = Face::wrap(face_s.clone()) else {
+                continue;
+            };
+            if face.0.orientation() == Orientation::Reversed {
+                face.0.set_orientation(Orientation::Forward);
+            }
+            for child in cumulated_children(&face.0) {
+                if child.shape_type() != ShapeType::Wire {
+                    continue;
+                }
+                let Some(mut wire) = Wire::wrap(child.clone()) else {
+                    continue;
+                };
+                let _ = fix_reorder_wire_3d(&wire);
+                let _ = fix_self_intersection(
+                    &mut wire,
+                    &face,
+                    prec,
+                    need_fix(modes.fix_intersecting_edges_mode, true),
+                );
+                for e in edges_of(&wire.0) {
+                    fix_vertex_tolerance_edge(&e);
+                }
+            }
+        }
+        for wire_s in explorer_shapes_avoiding(&applied, ShapeType::Wire, ShapeType::Face) {
+            let Some(mut wire) = Wire::wrap(wire_s.clone()) else {
+                continue;
+            };
+            let _ = fix_reorder_wire_3d(&wire);
+            // Free-wire FixSelfIntersection needs a face in this port's API;
+            // OCCT Load(wire) then FixSelfIntersection still requires IsReady.
+            // Without a face the 2d SI path is skipped — mark for clarity.
+            let _ = &modes;
+            for e in edges_of(&wire.0) {
+                fix_vertex_tolerance_edge(&e);
+            }
+        }
         true
     }
+
+    fn fix_wire_gaps_compound(&mut self, sav_shape: &TopoShape, _prec: f64) -> bool {
+        let mut loc_modified = false;
+        let mut parts: Vec<TopoShape> = Vec::new();
+        let mut cont: HashMap<ShapeMapKey, TopoShape> = HashMap::new();
+        for child in cumulated_children(sav_shape) {
+            let loc = child.location().clone();
+            let shape1 = child.located(&TopLocLocation::identity());
+            let key = shape_map_key(&shape1);
+            let res = if let Some(bound) = cont.get(&key) {
+                bound.oriented(shape1.orientation())
+            } else {
+                self.shape = Some(shape1.clone());
+                let _ = self.fix_wire_gaps();
+                let res = self.shape.clone().unwrap_or(shape1.clone());
+                cont.insert(shape_map_key(&shape1), res.clone());
+                res
+            };
+            if !is_same(&res, &shape1) {
+                loc_modified = true;
+            }
+            let mut located = res;
+            located.set_location(&loc);
+            parts.push(located);
+            let _ = shape1;
+        }
+        if loc_modified {
+            let c = TopoBuilder::new().make_compound_of(&parts);
+            let mut c_s = c.0;
+            c_s.set_orientation(sav_shape.orientation());
+            self.context.replace(sav_shape, &c_s);
+        }
+        self.shape = Some(self.context.apply(sav_shape));
+        self.status_wire_gaps(SHAPEEXTEND_DONE)
+    }
+
     pub fn fix_small_edges(&mut self) -> bool {
         let mut small = HashSet::new();
         let mut e2f = HashMap::new();

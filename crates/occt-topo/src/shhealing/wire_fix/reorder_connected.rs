@@ -188,7 +188,7 @@ pub(in crate::shhealing) enum ConnectedCheck {
 /// `ShapeExtend_WireData` index (1-based, the index `FixConnected` computes)
 /// to the child slot `wire_set_edge` addresses. A REVERSED wire's WireData
 /// list is the reverse of storage (`ShapeExtend_WireData.cxx:115-118`).
-fn wiredata_storage_index(wire: &Wire, wiredata_index: usize, nb: usize) -> usize {
+pub(super) fn wiredata_storage_index(wire: &Wire, wiredata_index: usize, nb: usize) -> usize {
     if wire.0.orientation() == Orientation::Reversed {
         nb - wiredata_index + 1
     } else {
