@@ -104,8 +104,8 @@ impl BRepTool {
     /// ("case non Manifold"); only `BRep_PointOnSurface` answers
     /// `IsPointOnSurface` true (`BRep_PointRepresentation.cxx:53-56`,
     /// `BRep_PointOnSurface.cxx:50-53`), so the pair is the stored UV of that
-    /// representation. `TopLoc_Location` is unported - the predicate is the
-    /// surface handle identity (`brep_point_representation` module note).
+    /// representation. Match uses `Surface(F, L).Predivided(V.Location())`
+    /// (`cxx:1665-1668`).
     ///
     /// When no representation matches, the search falls to the face's edges
     /// (`cxx:1679-1701`, the branch OCCT itself documents as the usual one).
@@ -122,8 +122,9 @@ impl BRepTool {
         if let Ok(ts) = vertex.tshape.read() {
             if let Some(core) = ts.vertex_core() {
                 if let Some(surf) = Self::face_surface(face) {
+                    let relative = face.0.location().predivided(vertex.location());
                     for pr in &core.points {
-                        if pr.is_point_on_surface_of(&surf) {
+                        if pr.is_point_on_surface_of(&surf, &relative) {
                             if let Some(p2) = pr.parameter2() {
                                 return Ok(GpPnt2d::new(pr.parameter(), p2));
                             }

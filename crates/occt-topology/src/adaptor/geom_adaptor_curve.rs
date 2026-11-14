@@ -176,8 +176,19 @@ impl Curve for GeomAdaptorCurve {
         self.curve.as_ref().and_then(|c| c.bspline_weights())
     }
 
+    fn bspline_knots(&self) -> Option<&[f64]> {
+        self.curve.as_ref().and_then(|c| c.bspline_knots())
+    }
+
     fn bezier_poles(&self) -> Option<&[GpPnt]> {
         self.curve.as_ref().and_then(|c| c.bezier_poles())
+    }
+
+    /// `GeomAdaptor_Curve::BSpline` (`GeomAdaptor_Curve.cxx`): forward the
+    /// loaded `Geom_BSplineCurve` handle — the same path
+    /// `Adaptor3d_Curve::BSpline()` takes before `ProjLib` trims C0 sections.
+    fn as_bspline_curve(&self) -> Option<&occt_geom::GeomBSplineCurve> {
+        self.curve.as_ref().and_then(|c| c.as_bspline_curve())
     }
 
     /// `Adaptor3d_Curve` has no `Transform`; only `Geom_Curve` does.

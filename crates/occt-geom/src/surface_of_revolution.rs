@@ -386,6 +386,16 @@ impl crate::Surface for GeomSurfaceOfRevolution {
         self.generatrix.is_cn(n)
     }
 
+    /// `Geom_SurfaceOfRevolution::ParametricTransformation`
+    /// (`Geom_SurfaceOfRevolution.cxx:440-446`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> occt_core::gp::GpGTrsf2d {
+        use occt_core::gp::{GpAx2d, GpDir2d, GpGTrsf2d, GpPnt2d};
+        let mut t2 = GpGTrsf2d::identity();
+        let axis = GpAx2d::new(GpPnt2d::new(0.0, 0.0), GpDir2d::new(1.0, 0.0).unwrap());
+        t2.set_affinity(&axis, self.generatrix.parametric_transformation(t));
+        t2
+    }
+
     fn transform(&mut self, t: &GpTrsf) {
         // Arc<dyn Curve> is not mutable: clone a fresh Box, transform it, and
         // re-own as Arc (a transformed copy is exact for linear transforms).

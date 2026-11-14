@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use occt_core::gp::{GpAx2, GpCirc, GpDir, GpLin, GpPln, GpPnt, GpTrsf, GpVec};
 use occt_core::poly::Triangulation;
+use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, GeomCircle, GeomLine, GeomPlane, Surface};
 
 use crate::abs::{Orientation, ShapeType};
@@ -123,17 +124,29 @@ impl TopoBuilder {
     /// setting the slot; a `None` polygon is the `P.IsNull()` arm of
     /// `cxx:767-770`, which OCCT answers by removing the representation.
     ///
-    /// UNPORTED: the per-representation location (`BRep_Polygon3D(P, l)`,
-    /// `cxx:782`) - the slot carries no location, and this crate's meshing
-    /// produces world-space polygons on identity-location edges;
-    /// `TopoDS_LockedShape` (`cxx:756-759`) has no counterpart either.
+    /// `TopoDS_LockedShape` (`cxx:756-759`) has no counterpart.
     pub fn update_edge_polygon3d(
         &self,
         edge: &Edge,
         polygon: Option<Arc<occt_core::poly::Polygon3D>>,
     ) {
+        self.update_edge_polygon3d_at(edge, polygon, TopLocLocation::identity());
+    }
+
+    /// `BRep_Builder::UpdateEdge(E, P, L)` with absolute location `L`
+    /// (`cxx:751-786`): stores `L.Predivided(E.Location())` on the
+    /// representation (`cxx:782`).
+    pub fn update_edge_polygon3d_at(
+        &self,
+        edge: &Edge,
+        polygon: Option<Arc<occt_core::poly::Polygon3D>>,
+        location: TopLocLocation,
+    ) {
+        let relative = location.predivided(edge.0.location());
         let mut ts = edge.0.tshape.write().unwrap();
-        ts.edge_core_mut().polygon3d = polygon;
+        let core = ts.edge_core_mut();
+        core.polygon3d = polygon;
+        core.polygon3d_location = relative;
         // `cxx:775` / `cxx:785`: `TE->Modified(true)`.
         ts.set_modified(true);
     }
@@ -155,7 +168,31 @@ impl TopoBuilder {
         polygon: Arc<occt_core::poly::PolyPolygonOnTriangulation>,
         triangulation: Arc<occt_core::poly::Triangulation>,
     ) {
-        self.update_edge_polygons_on_triangulation(edge, polygon, None, triangulation);
+        self.update_edge_polygons_on_triangulation_at(
+            edge,
+            polygon,
+            None,
+            triangulation,
+            edge.0.location().clone(),
+        );
+    }
+
+    /// `BRep_Builder::UpdateEdge(E, P, T, L)` with absolute location `L`
+    /// (`cxx:790-833`).
+    pub fn update_edge_polygon_on_triangulation_at(
+        &self,
+        edge: &Edge,
+        polygon: Arc<occt_core::poly::PolyPolygonOnTriangulation>,
+        triangulation: Arc<occt_core::poly::Triangulation>,
+        location: TopLocLocation,
+    ) {
+        self.update_edge_polygons_on_triangulation_at(
+            edge,
+            polygon,
+            None,
+            triangulation,
+            location,
+        );
     }
 
     /// `BRep_Builder::UpdateEdge(E, P1, P2, T, L)` (`BRep_Builder.cxx:837-883`):
@@ -171,33 +208,111 @@ impl TopoBuilder {
         polygon2: Option<Arc<occt_core::poly::PolyPolygonOnTriangulation>>,
         triangulation: Arc<occt_core::poly::Triangulation>,
     ) {
+        self.update_edge_polygons_on_triangulation_at(
+            edge,
+            polygon1,
+            polygon2,
+            triangulation,
+            edge.0.location().clone(),
+        );
+    }
+
+    /// Closed-triangulation `UpdateEdge` with absolute location `L`
+    /// (`cxx:837-883`): stores `L.Predivided(E.Location())`.
+    pub fn update_edge_polygons_on_triangulation_at(
+        &self,
+        edge: &Edge,
+        polygon1: Arc<occt_core::poly::PolyPolygonOnTriangulation>,
+        polygon2: Option<Arc<occt_core::poly::PolyPolygonOnTriangulation>>,
+        triangulation: Arc<occt_core::poly::Triangulation>,
+        location: TopLocLocation,
+    ) {
+        let relative = location.predivided(edge.0.location());
         let mut ts = edge.0.tshape.write().unwrap();
-        let modified = {
+        {
             let core = ts.edge_core_mut();
-            let mut modified = false;
-            // `cxx:808-821` / `cxx:855-869`: the representation on the same
-            // triangulation is removed first, then the new one appended
-            // (`cxx:823-828`).
+            // `cxx:808-821` / `cxx:855-869`: remove matching (T, l) first.
             if let Some(pos) = core
                 .polygons_on_triangulation
                 .iter()
-                .position(|r| Arc::ptr_eq(&r.triangulation, &triangulation))
+                .position(|r| r.matches(&triangulation, &relative))
             {
                 core.polygons_on_triangulation.remove(pos);
-                modified = true;
             }
             core.polygons_on_triangulation
                 .push(crate::tshape::PolygonOnTriangulationRepr {
                     triangulation,
+                    location: relative,
                     polygon: polygon1,
                     polygon2,
                 });
-            modified
-        };
-        if modified {
-            // `cxx:830-833` / `cxx:878-881`: `TE->Modified(true)`.
-            ts.set_modified(true);
         }
+        // `cxx:830-833` / `cxx:878-881`: `TE->Modified(true)`.
+        ts.set_modified(true);
+    }
+
+    /// `BRep_Builder::UpdateEdge(E, P, S, L)` (`BRep_Builder.cxx:897-937`).
+    pub fn update_edge_polygon_on_surface(
+        &self,
+        edge: &Edge,
+        polygon: Arc<occt_core::poly::Polygon2D>,
+        surface: Arc<dyn occt_geom::Surface>,
+    ) {
+        self.update_edge_polygons_on_surface_at(
+            edge,
+            polygon,
+            None,
+            surface,
+            edge.0.location().clone(),
+        );
+    }
+
+    /// `BRep_Builder::UpdateEdge(E, P1, P2, S, L)` closed-surface form.
+    pub fn update_edge_polygons_on_surface(
+        &self,
+        edge: &Edge,
+        polygon1: Arc<occt_core::poly::Polygon2D>,
+        polygon2: Option<Arc<occt_core::poly::Polygon2D>>,
+        surface: Arc<dyn occt_geom::Surface>,
+    ) {
+        self.update_edge_polygons_on_surface_at(
+            edge,
+            polygon1,
+            polygon2,
+            surface,
+            edge.0.location().clone(),
+        );
+    }
+
+    /// Surface-polygon `UpdateEdge` with absolute location `L`.
+    pub fn update_edge_polygons_on_surface_at(
+        &self,
+        edge: &Edge,
+        polygon1: Arc<occt_core::poly::Polygon2D>,
+        polygon2: Option<Arc<occt_core::poly::Polygon2D>>,
+        surface: Arc<dyn occt_geom::Surface>,
+        location: TopLocLocation,
+    ) {
+        let relative = location.predivided(edge.0.location());
+        let mut ts = edge.0.tshape.write().unwrap();
+        {
+            let core = ts.edge_core_mut();
+            if let Some(pos) = core
+                .polygons_on_surface
+                .iter()
+                .position(|r| r.matches(&surface, &relative))
+            {
+                core.polygons_on_surface.remove(pos);
+            }
+            core.polygons_on_surface
+                .push(crate::tshape::PolygonOnSurfaceRepr {
+                    surface,
+                    location: relative,
+                    polygon: polygon1,
+                    polygon2,
+                });
+        }
+        ts.set_modified(true);
     }
 
     /// `BRepPrim_Builder::MakeDegeneratedEdge` (`BRepPrim_OneAxis.cxx:934`,

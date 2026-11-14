@@ -247,6 +247,19 @@ impl Surface for GeomSurfaceOfLinearExtrusion {
         Ok(true)
     }
 
+    /// `Geom_SurfaceOfLinearExtrusion::ParametricTransformation`
+    /// (`Geom_SurfaceOfLinearExtrusion.cxx:368-380`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> occt_core::gp::GpGTrsf2d {
+        use occt_core::gp::{GpAx2d, GpDir2d, GpGTrsf2d, GpPnt2d};
+        let mut tv = GpGTrsf2d::identity();
+        let axis_v = GpAx2d::new(GpPnt2d::new(0.0, 0.0), GpDir2d::new(1.0, 0.0).unwrap());
+        tv.set_affinity(&axis_v, t.scale_factor().abs());
+        let mut tu = GpGTrsf2d::identity();
+        let axis_u = GpAx2d::new(GpPnt2d::new(0.0, 0.0), GpDir2d::new(0.0, 1.0).unwrap());
+        tu.set_affinity(&axis_u, self.basis_curve.parametric_transformation(t));
+        tu.multiplied(&tv)
+    }
+
     /// `Geom_SurfaceOfLinearExtrusion::Transform` (`cxx:315-319`): transform
     /// the direction and the basis curve.
     fn transform(&mut self, t: &GpTrsf) {

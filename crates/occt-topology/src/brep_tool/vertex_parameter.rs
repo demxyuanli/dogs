@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, Surface};
 
 use crate::abs::{Orientation, ShapeType};
@@ -86,17 +87,27 @@ impl BRepTool {
             Orientation::Reversed => Some(if rev { first } else { last }),
             _ => {
                 // `cxx:1437-1492`: the INTERNAL / EXTERNAL arm.
+                // `cxx:1441-1443`: `L = Curve(E, L).Predivided(V.Location())`.
+                let curve_loc = GeometryRegistry::global()
+                    .edge_curve_with_location(edge)
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(|| edge.location().clone());
+                let relative = curve_loc.predivided(vertex.location());
                 let curve = Self::edge_curve(&Edge(edge.clone()));
                 if curve.is_some() || Self::is_degenerated(&Edge(edge.clone())) {
                     let c = curve?;
-                    Self::point_parameter_on_curve(vertex, &c, first, last)
+                    Self::point_parameter_on_curve(vertex, &c, &relative, first, last)
                 } else {
                     // `cxx:1458-1492`: no 3D curve, try the first p-curve.
-                    let (surface, pc, _, _) = GeometryRegistry::global()
-                        .edge_pcurve_reps(edge)
+                    let (surface, pc, _, _, gc_loc) = GeometryRegistry::global()
+                        .edge_pcurve_reps_with_location(edge)
                         .into_iter()
                         .next()?;
-                    Self::point_parameter_on_pcurve(vertex, &pc, &surface)
+                    let relative = edge
+                        .location()
+                        .predivided(vertex.location())
+                        .multiplied(&gc_loc);
+                    Self::point_parameter_on_pcurve(vertex, &pc, &surface, &relative)
                 }
             }
         }
@@ -104,15 +115,12 @@ impl BRepTool {
 
     /// `cxx:1425-1457` / `cxx:1615-1638`: the `IsPointOnCurve(C, L)` walk over
     /// the vertex's point representations, plus the closed-curve guard.
-    ///
-    /// `UNPORTED`: `TopLoc_Location`. OCCT compares `(myCurve == C) && (Location() == L)`
-    /// and transforms `C->Value(f)` / `C->Value(l)` by `L`; the port stores no
-    /// location on the representations and `Curve(E)` carries none, so the
-    /// predicate is the curve handle identity and the two evaluations stay in
-    /// the curve's own frame.
+    /// `L` is relative (`Curve(E).Predivided(V.Location())`); closed-end
+    /// samples are transformed by `L` (`cxx:1469-1470`).
     fn point_parameter_on_curve(
         vertex: &TopoShape,
         curve: &Arc<dyn Curve>,
+        relative: &TopLocLocation,
         first: f64,
         last: f64,
     ) -> Option<f64> {
@@ -124,7 +132,7 @@ impl BRepTool {
             Err(_) => return None,
         };
         for pr in &points {
-            if !pr.is_point_on_curve_of(curve) {
+            if !pr.is_point_on_curve_of(curve, relative) {
                 continue;
             }
             let p = pr.parameter();
@@ -136,8 +144,9 @@ impl BRepTool {
             if occt_core::precision::Precision::is_positive_infinite(last) {
                 return Some(res);
             }
-            let pf = curve.d0(first);
-            let pl = curve.d0(last);
+            let trsf = relative.transformation();
+            let pf = curve.d0(first).transformed(&trsf);
+            let pl = curve.d0(last).transformed(&trsf);
             if pf.distance(&pl) < tol && pf.distance(&point) < tol {
                 res = if vertex.orientation() == Orientation::Forward { first } else { last };
             }
@@ -158,13 +167,14 @@ impl BRepTool {
         vertex: &TopoShape,
         pc: &Arc<dyn occt_geom2d::curve::Curve2d>,
         surface: &Arc<dyn Surface>,
+        relative: &TopLocLocation,
     ) -> Option<f64> {
         let points = match vertex.tshape.read() {
             Ok(ts) => ts.vertex_core().map(|c| c.points.clone()).unwrap_or_default(),
             Err(_) => return None,
         };
         for pr in &points {
-            if !pr.is_point_on_curve_on_surface_of(pc, surface) {
+            if !pr.is_point_on_curve_on_surface_of(pc, surface, relative) {
                 continue;
             }
             let mut p = pr.parameter();
@@ -253,6 +263,8 @@ impl BRepTool {
                     GeometryRegistry::global().edge_pcurve(edge, face_key),
                     Self::face_surface(face),
                 ) {
+                    // `cxx:1572-1585`: L from CurveOnSurface then Predivided(V).
+                    let relative = face.0.location().predivided(vertex.location());
                     let points = match vertex.tshape.read() {
                         Ok(ts) => {
                             ts.vertex_core().map(|c| c.points.clone()).unwrap_or_default()
@@ -260,17 +272,22 @@ impl BRepTool {
                         Err(_) => Vec::new(),
                     };
                     for pr in &points {
-                        if pr.is_point_on_curve_on_surface_of(&pc, &surf) {
+                        if pr.is_point_on_curve_on_surface_of(&pc, &surf, &relative) {
                             return Some(pr.parameter());
                         }
                     }
                 }
                 // `cxx:1615-1638`: the 3D-curve walk, the same block the
                 // `Parameter(V, E)` arm runs.
+                let curve_loc = GeometryRegistry::global()
+                    .edge_curve_with_location(&edge.0)
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(|| edge.0.location().clone());
+                let relative = curve_loc.predivided(vertex.location());
                 let curve = Self::edge_curve(edge);
                 if curve.is_some() || Self::is_degenerated(edge) {
                     let c = curve?;
-                    Self::point_parameter_on_curve(vertex, &c, first, last)
+                    Self::point_parameter_on_curve(vertex, &c, &relative, first, last)
                 } else {
                     None
                 }

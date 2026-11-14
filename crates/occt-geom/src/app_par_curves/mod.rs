@@ -19,8 +19,7 @@
 //! - [`gradient`] — `AppParCurves_Gradient`,
 //! - [`bsp_gradient`] — `AppParCurves_BSpGradient`.
 //!
-//! Still UNPORTED from the same package:
-//! - `AppParCurves_Projection` (`AppParCurves_Projection.gxx`).
+//! OCCT 8.0.0 has no `AppParCurves_Projection` in this package.
 
 pub mod bernstein;
 pub mod bsp_function;

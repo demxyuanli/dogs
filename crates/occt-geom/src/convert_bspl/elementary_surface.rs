@@ -9,13 +9,16 @@ use std::f64::consts::PI;
 
 use occt_core::gp::{GpAx3, GpPnt, GpTrsf};
 use occt_core::precision::{epsilon, PCONFUSION};
-use occt_geom::bspline_surface::GeomBSplineSurface;
-use occt_geom::Surface;
 
-use super::gtransform::flat_knots;
+use crate::bspline_surface::GeomBSplineSurface;
+use crate::Surface;
+
+use super::surface_convert::flat_knots;
 
 /// Cylinder, cone, sphere, or torus trimmed to `[u1, u2] x [v1, v2]`.
-pub(super) fn elementary_patch(
+///
+/// `GeomConvert_1.cxx:433-543`.
+pub fn elementary_patch(
     surf: &dyn Surface,
     u1: f64,
     u2: f64,

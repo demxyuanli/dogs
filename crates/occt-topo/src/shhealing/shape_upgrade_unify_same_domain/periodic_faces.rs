@@ -152,12 +152,17 @@ fn closed_direction(edge: &Edge, face: &Face) -> Option<bool> {
     Some((p1.x() - p2.x()).abs() > (p1.y() - p2.y()).abs())
 }
 
+/// Fill unused-edge pcurves after `RelocatePCurvesToNewUorigin`.
+///
+/// OCCT 8.0.1 (`ShapeUpgrade_UnifySameDomain.cxx:3757-3769`): a null pcurve
+/// clears `EdgeNewPCurve` and aborts the unused-edge pass; the caller then
+/// breaks when `EdgeNewPCurve.Extent() != edges.Length()`.
 fn complete_relocated_pcurves(
     edges: &[Edge],
     reference_face: &Face,
     relocated: &mut HashMap<ShapeMapKey, Arc<dyn Curve2d>>,
     used: &HashSet<ShapeMapKey>,
-) -> Result<(), String> {
+) -> bool {
     let registry = GeometryRegistry::global();
     let face_key = GeometryRegistry::shape_key(&reference_face.0);
     for edge in edges {
@@ -165,15 +170,16 @@ fn complete_relocated_pcurves(
         if used.contains(&key) {
             continue;
         }
-        let curve = registry
-            .edge_pcurve(&edge.0, face_key)
-            .ok_or("IntUnifyFaces: boundary edge has no pcurve")?;
+        let Some(curve) = registry.edge_pcurve(&edge.0, face_key) else {
+            relocated.clear();
+            return false;
+        };
         let (first, last) = registry
             .pcurve_range(&edge.0, face_key)
             .unwrap_or_else(|| BRepTool::edge_parameters(edge));
         relocated.insert(key, Arc::new(Geom2dTrimmedCurve::new(curve, first, last)));
     }
-    Ok(())
+    relocated.len() == edges.len()
 }
 
 fn install_relocated_pcurves(
@@ -281,6 +287,8 @@ pub(super) fn prepare_periodic_faces(
             continue;
         }
         let mut vertex_edges = super::wire_helpers::vertex_edge_map(edges);
+        // OCCT 8.0.1 (`cxx:3727-3750`): relocate failure rebuilds VEmap and
+        // breaks the direction loop (does not try the other period axis).
         let Some((mut relocated, used)) = super::uv_bounds::relocate_pcurves_to_new_origin(
             edges,
             &faces[max_face_index],
@@ -290,9 +298,13 @@ pub(super) fn prepare_periodic_faces(
             period,
             &mut vertex_edges,
         ) else {
-            continue;
+            // Rebuild VEmap then leave the direction loop (`cxx:3739-3749`).
+            let _rebuilt = super::wire_helpers::vertex_edge_map(edges);
+            break;
         };
-        complete_relocated_pcurves(edges, &reference_face, &mut relocated, &used)?;
+        if !complete_relocated_pcurves(edges, &reference_face, &mut relocated, &used) {
+            break;
+        }
         let mut new_min = f64::INFINITY;
         let mut new_max = f64::NEG_INFINITY;
         for edge in edges {

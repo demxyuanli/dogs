@@ -39,7 +39,7 @@
 //! see `step/read_geometry.rs:336-344`).
 
 use occt_core::elib::clib;
-use occt_core::gp::GpPnt;
+use occt_core::gp::{GpPnt, GpXyz};
 use occt_core::precision::{Precision, CONFUSION, PCONFUSION, REAL_SMALL};
 use occt_geom::extrema_pc::extrema_ext_pc_min_in_range;
 use occt_geom::Curve;
@@ -555,4 +555,93 @@ pub fn validate_range(curve: &dyn Curve, first: &mut f64, last: &mut f64, preci:
         *last += PCONFUSION;
     }
     false
+}
+
+/// `GetAnyNormal` (`ShapeAnalysis_Curve.cxx:978-999`).
+fn get_any_normal(orig: GpXyz) -> GpXyz {
+    if orig.z().abs() < CONFUSION {
+        return GpXyz::new(0.0, 0.0, 1.0);
+    }
+    let n = GpXyz::new(orig.z(), 0.0, -orig.x());
+    let nrm = n.modulus();
+    if nrm < CONFUSION {
+        GpXyz::new(0.0, 0.0, 1.0)
+    } else {
+        n.divide(nrm)
+    }
+}
+
+/// `ShapeAnalysis_Curve::IsPlanar(pnts, Normal, preci)` (`cxx:1097-1171`).
+///
+/// When `normal` starts at zero modulus it is filled; otherwise it is treated
+/// as an input plane normal.
+pub fn is_planar_points(pnts: &[GpPnt], normal: &mut GpXyz, preci: f64) -> bool {
+    let precision = if preci > 0.0 { preci } else { CONFUSION };
+    let no_norm = normal.square_modulus() == 0.0;
+    if pnts.len() < 3 {
+        if pnts.len() < 2 {
+            return false;
+        }
+        let n1 = pnts[0].xyz().subtracted(pnts[1].xyz());
+        if no_norm {
+            *normal = get_any_normal(n1);
+            return true;
+        }
+        return n1.dot(normal).abs() < CONFUSION;
+    }
+    let mut a_max_dir = GpXyz::new(0.0, 0.0, 0.0);
+    if no_norm {
+        let mut a_center = GpXyz::new(0.0, 0.0, 0.0);
+        for p in pnts {
+            a_center = a_center.add(p.xyz());
+        }
+        a_center = a_center.divide(pnts.len() as f64);
+        a_max_dir = pnts[0].xyz().subtracted(&a_center);
+        *normal = pnts[pnts.len() - 1]
+            .xyz()
+            .subtracted(&a_center)
+            .crossed(&a_max_dir);
+        for i in 0..pnts.len() - 1 {
+            let a_tmp = pnts[i + 1].xyz().subtracted(&a_center);
+            if a_tmp.square_modulus() > a_max_dir.square_modulus() {
+                a_max_dir = a_tmp;
+            }
+            let mut a_delta = pnts[i]
+                .xyz()
+                .subtracted(&a_center)
+                .crossed(&pnts[i + 1].xyz().subtracted(&a_center));
+            if normal.dot(&a_delta) < 0.0 {
+                a_delta = a_delta.multiply(-1.0);
+            }
+            *normal = normal.add(&a_delta);
+        }
+    }
+    let nrm = normal.modulus();
+    if nrm < CONFUSION {
+        *normal = get_any_normal(a_max_dir);
+        return true;
+    }
+    *normal = normal.divide(nrm);
+    let mut mind = f64::MAX;
+    let mut maxd = f64::MIN;
+    for p in pnts {
+        let dev = p.xyz().dot(normal);
+        mind = mind.min(dev);
+        maxd = maxd.max(dev);
+    }
+    (maxd - mind) <= precision
+}
+
+/// `ShapeAnalysis_Curve::IsClosed(curve, preci)` (`cxx:1424-1446`).
+pub fn is_closed_curve(curve: &dyn Curve, preci: f64) -> bool {
+    if geom_curve_is_closed(curve) {
+        return true;
+    }
+    let prec = preci.max(CONFUSION);
+    let f = curve.first_parameter();
+    let l = curve.last_parameter();
+    if Precision::is_infinite(f) || Precision::is_infinite(l) {
+        return false;
+    }
+    curve.d0(f).square_distance(&curve.d0(l)) <= prec * prec
 }

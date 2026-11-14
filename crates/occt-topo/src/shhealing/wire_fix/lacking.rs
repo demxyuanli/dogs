@@ -7,14 +7,14 @@ use super::*;
 /// "no gap" exit `myMax2d < tol2d * tol2d` (`cxx:1776-1780`) - the two states
 /// `FixLacking` treats the same way (`cxx:3629-3635`).
 pub(in crate::shhealing) struct LackingCheck {
-    p2d1: GpPnt2d,
-    p2d2: GpPnt2d,
+    pub(in crate::shhealing) p2d1: GpPnt2d,
+    pub(in crate::shhealing) p2d2: GpPnt2d,
     /// `MaxDistance2d()` (`cxx:1782`).
-    max2d: f64,
+    pub(in crate::shhealing) max2d: f64,
     /// `MaxDistance3d()` (`cxx:1783`).
-    max3d: f64,
+    pub(in crate::shhealing) max3d: f64,
     /// `LastCheckStatus(ShapeExtend_DONE2)` (`cxx:1786-1791`).
-    done2: bool,
+    pub(in crate::shhealing) done2: bool,
 }
 
 pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, tolerance: f64) -> Option<LackingCheck> {

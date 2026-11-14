@@ -442,6 +442,16 @@ impl SharedReShape {
         self.0.borrow_mut().apply_option(s)
     }
 
+    /// Mutable access to the underlying [`MapReShape`] (for `Remove`).
+    pub fn map_mut(&self) -> std::cell::RefMut<'_, MapReShape> {
+        self.0.borrow_mut()
+    }
+
+    /// `BRepTools_ReShape::Remove` (`BRepTools_ReShape.cxx:137-142`).
+    pub fn remove(&self, s: &TopoShape) {
+        self.0.borrow_mut().remove(s);
+    }
+
     /// `BRepTools_ReShape::CopyVertex(V, tol)` (`BRepTools_ReShape.cxx:613-637`).
     /// A vertex that is not yet recorded is empty-copied and `Replace`d. A
     /// recorded vertex is `Apply`'d and `UpdateVertex`'d in place.

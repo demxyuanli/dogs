@@ -84,6 +84,7 @@ fn update_face_deflection(face: &Face) {
         let Some(polygon) = BRepTool::polygon_on_triangulation(
             &edge,
             &triangulation,
+            face.0.location(),
             edge.0.orientation().is_reversed(),
         ) else {
             continue;

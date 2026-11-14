@@ -23,5 +23,6 @@ mod statics;
 mod check_pcurves;
 mod perform;
 
+pub(in crate::shhealing) use statics::check_notched_edges;
 pub use check_pcurves::*;
 pub use perform::*;

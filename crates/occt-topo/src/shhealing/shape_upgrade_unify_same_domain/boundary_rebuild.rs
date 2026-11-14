@@ -186,20 +186,29 @@ pub(super) fn build_boundary_wires(
                     selected.ok_or("IntUnifyFaces: no periodic boundary candidate matches")?
                 }
                 many => {
-                    let direction = tangent(&current, reference_face, true)
-                        .ok_or("IntUnifyFaces: current edge has no pcurve tangent")?;
-                    let mut maximum = f64::NEG_INFINITY;
-                    let mut selected = many[0];
-                    for candidate in many {
-                        let next_direction = tangent(&remaining[*candidate], reference_face, false)
-                            .ok_or("IntUnifyFaces: candidate edge has no pcurve tangent")?;
-                        let angle = direction.angle(&next_direction);
-                        if angle > maximum {
-                            maximum = angle;
-                            selected = *candidate;
+                    // OCCT 8.0.1 (`cxx:4013-4070`): null CurPCurve skips angle
+                    // ranking (`TrueElist.Assign(TmpElist)`); null candidate
+                    // pcurves are skipped, not fatal.
+                    match tangent(&current, reference_face, true) {
+                        None => many[0],
+                        Some(direction) => {
+                            let mut maximum = f64::NEG_INFINITY;
+                            let mut selected = None;
+                            for candidate in many {
+                                let Some(next_direction) =
+                                    tangent(&remaining[*candidate], reference_face, false)
+                                else {
+                                    continue;
+                                };
+                                let angle = direction.angle(&next_direction);
+                                if angle > maximum {
+                                    maximum = angle;
+                                    selected = Some(*candidate);
+                                }
+                            }
+                            selected.unwrap_or(many[0])
                         }
                     }
-                    selected
                 }
             };
             let next = remaining[next_index].clone();

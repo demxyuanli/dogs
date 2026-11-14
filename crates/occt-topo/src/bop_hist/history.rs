@@ -607,6 +607,20 @@ impl BopHistory {
     }
 }
 
+impl occt_topology::brep_graph::ShapeHistorySource for BopHistory {
+    fn is_removed(&self, shape: &TopoShape) -> bool {
+        self.is_deleted(shape)
+    }
+
+    fn modified(&self, shape: &TopoShape) -> &[TopoShape] {
+        BopHistory::modified(self, shape).unwrap_or(&[])
+    }
+
+    fn generated(&self, shape: &TopoShape) -> &[TopoShape] {
+        BopHistory::generated(self, shape).unwrap_or(&[])
+    }
+}
+
 pub(super) fn unsupported_type(s: &TopoShape) -> String {
     format!("history does not support shape type {:?}", s.shape_type())
 }

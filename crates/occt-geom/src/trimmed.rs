@@ -93,6 +93,11 @@ impl Curve for GeomTrimmedCurve {
     /// (`Geom_OffsetCurve::BasisCurve()` / `Offset()`).
     fn offset_curve(&self) -> Option<(std::sync::Arc<dyn Curve>, f64)> { self.basis.offset_curve() }
     fn is_geom_trimmed(&self) -> bool { true }
+    fn geom_trimmed_immediate(&self) -> Option<(Arc<dyn Curve>, f64, f64)> {
+        // Immediate BasisCurve + stored U1/U2 (`Geom_TrimmedCurve`); GeomHash
+        // uses these, not the nested-unwrapped adaptor view.
+        Some((self.basis.clone(), self.first, self.last))
+    }
     fn trimmed_basis_range(&self) -> Option<(f64, f64)> {
         // `GeomAdaptor_Curve::load` (`cxx:252-254`) unwraps nested trims.
         if let Some((bf, bl)) = self.basis.trimmed_basis_range() {
@@ -202,6 +207,10 @@ impl Curve for GeomTrimmedCurve {
             return basis_tp;
         }
         (basis_tp - self.first) / den
+    }
+    /// `Geom_TrimmedCurve::ParametricTransformation` (`cxx:305-307`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> f64 {
+        self.basis.parametric_transformation(t)
     }
     fn reverse(&mut self) { std::mem::swap(&mut self.first, &mut self.last); }
     fn clone_dyn(&self) -> Box<dyn Curve> { Box::new(self.clone()) }
@@ -384,6 +393,9 @@ impl Curve for GeomTrimmedCurveBasis {
     fn gp_parabola(&self) -> Option<occt_core::gp::GpParab> { self.basis.gp_parabola() }
     fn offset_curve(&self) -> Option<(std::sync::Arc<dyn Curve>, f64)> { self.basis.offset_curve() }
     fn is_geom_trimmed(&self) -> bool { true }
+    fn geom_trimmed_immediate(&self) -> Option<(Arc<dyn Curve>, f64, f64)> {
+        Some((self.basis.clone(), self.first, self.last))
+    }
     fn trimmed_basis_range(&self) -> Option<(f64, f64)> {
         // `GeomAdaptor_Curve::load` (`cxx:252-254`) unwraps nested trims. This
         // view already reports basis parameters, so no remap is applied.
@@ -448,6 +460,10 @@ impl Curve for GeomTrimmedCurveBasis {
     /// `Geom_TrimmedCurve::TransformedParameter` (`cxx:298-301`).
     fn transformed_parameter(&self, u: f64, t: &GpTrsf) -> f64 {
         self.basis.transformed_parameter(u, t)
+    }
+    /// `Geom_TrimmedCurve::ParametricTransformation` (`cxx:305-307`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> f64 {
+        self.basis.parametric_transformation(t)
     }
     /// `Geom_TrimmedCurve::Reverse` (`Geom_TrimmedCurve.cxx:78-83`).
     fn reverse(&mut self) { self.reverse_trim(); }

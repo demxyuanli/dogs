@@ -18,25 +18,14 @@
 //! (`ShapeBuild_Edge.cxx:148-162`); both `TransferRange` overloads write
 //! through it.
 //!
-//! UNPORTED in this module:
-//! * `ShapeAnalysis_TransferParametersProj::CopyNMVertex` (`Proj.cxx:562-710`,
-//!   the **edge** overload `(V, toEdge, fromEdge)`): it is not ported because
-//!   no caller is ported. Its callers are `ShapeFix_Wire::FixGap3d`
-//!   (`ShapeFix_Wire_1.cxx:812-818`, `:838-845`) / `FixGap2d` (`:1958`,
-//!   `:1988`), which are reached only from
-//!   `ShapeFix_Wireframe::FixWireGaps` (`ShapeFix_Wireframe.cxx:1051`,
-//!   `:1617`), plus `ShapeUpgrade_WireDivide.cxx:852`; `ShapeFix_Wireframe`
-//!   and `ShapeUpgrade_*` are not ported and are not part of the STEP
-//!   `FromSTEP` sequence (which runs only the `FixShape` op,
-//!   `STEPControl_Controller.cxx:201`). Its projecting part
-//!   (`ShapeAnalysis_Curve::Project` on `C2`, `Proj.cxx:665-671`), its
-//!   tolerance update loop (`Proj.cxx:675-709`) and its closing
-//!   `BRep_Builder::UpdateVertex(vi, par, E, Tol)` (`Proj.cxx:706`) are
-//!   therefore also unported; the vertex-point representation list they walk
-//!   (and its writer, [`crate::brep_builder_update_vertex::update_vertex_on_edge`])
-//!   does exist in the port. The **face** overload (`Proj.cxx:715-802`) is
-//!   ported as [`copy_nm_vertex_face`] for its one call site,
-//!   `ShapeFix_ComposeShell::MakeFacesOnPatch` (`cxx:3241`).
+//! Ported in this module:
+//! * `CopyNMVertex` face overload (`Proj.cxx:715-802`) as [`copy_nm_vertex_face`]
+//!   for `ShapeFix_ComposeShell::MakeFacesOnPatch` (`cxx:3241`).
+//! * `CopyNMVertex` edge overload (`Proj.cxx:562-710`) as [`copy_nm_vertex_edge`]
+//!   for `ShapeFix_Wireframe::MergeSmallEdges` (`Wireframe.cxx:1043-1070`) and
+//!   later Gap3d/Gap2d / WireDivide call sites.
+//!
+//! Remaining notes:
 //! * `CorrectParameter`'s `Geom2d_BSplineCurve` knot snap (`Proj.cxx:268-279`)
 //!   was UNPORTED while `Curve2d` had no knot sequence; **ported in batch 89**
 //!   (task T-15) through the new `Curve2d::bspline_knots2d` query — see
@@ -75,7 +64,7 @@ mod curve_range;
 mod transfer_parameters;
 mod transfer_parameters_proj;
 
-pub use self::copy_nm_vertex::copy_nm_vertex_face;
+pub use self::copy_nm_vertex::{copy_nm_vertex_edge, copy_nm_vertex_face};
 pub use self::transfer_parameters::TransferParameters;
 pub use self::transfer_parameters_proj::TransferParametersProj;
 

@@ -53,7 +53,7 @@ use occt_core::toploc::TopLocLocation;
 /// part of the key. The key shape is kept alive beside its replacement for the
 /// same reason as `MapReShape::map`: a dangling TShape address would let a
 /// later shape be read as the replaced one.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ShapeProcessMap {
     map: HashMap<usize, (TopoShape, TopoShape)>,
 }
@@ -192,3 +192,11 @@ fn rec_modif(
         rec_modif(&child, ctx, map, until);
     }
 }
+
+mod oper_library;
+mod shape_context;
+
+pub use oper_library::{
+    apply_modifier, init as oper_library_init, operator_names, run_operator, ShapeProcessOperator,
+};
+pub use shape_context::{ShapeProcessContext, ShapeProcessShapeContext};

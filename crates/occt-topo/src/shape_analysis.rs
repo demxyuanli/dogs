@@ -57,6 +57,95 @@ pub fn tot_cross_2d(edges: &[Edge], face: &Face) -> f64 {
     totcross
 }
 
+/// `ShapeAnalysis::ContourArea` (`ShapeAnalysis.cxx:154-199`): 3D cross-product
+/// area of sampled curve points along the wire.
+pub fn contour_area(wire: &Wire) -> f64 {
+    use occt_core::gp::GpXyz;
+    let mut nbc = 0usize;
+    let mut fuv = GpPnt::default();
+    let mut uv0 = GpPnt::default();
+    let mut total = GpXyz::new(0.0, 0.0, 0.0);
+    for edge in crate::topo_tools::edges_of_wire(wire) {
+        let Some(c3d) = BRepTool::edge_curve(&edge) else {
+            continue;
+        };
+        let (first, last) = BRepTool::edge_parameters(&edge);
+        let seq = sample_curve_points(c3d.as_ref(), first, last);
+        if seq.is_empty() {
+            continue;
+        }
+        let mut seq = seq;
+        if edge.0.orientation().is_reversed() {
+            seq.reverse();
+        }
+        nbc += 1;
+        if nbc == 1 {
+            fuv = seq[0];
+            uv0 = fuv;
+        }
+        for p in seq {
+            // `aTotal += luv.XYZ() ^ fuv.XYZ()`
+            let cross = luv_cross(&p, &fuv);
+            total = GpXyz::new(
+                total.x() + cross.x(),
+                total.y() + cross.y(),
+                total.z() + cross.z(),
+            );
+            fuv = p;
+        }
+    }
+    if nbc == 0 {
+        return 0.0;
+    }
+    let cross = luv_cross(&uv0, &fuv);
+    total = GpXyz::new(
+        total.x() + cross.x(),
+        total.y() + cross.y(),
+        total.z() + cross.z(),
+    );
+    let modulus = (total.x() * total.x() + total.y() * total.y() + total.z() * total.z()).sqrt();
+    modulus * 0.5
+}
+
+fn luv_cross(luv: &GpPnt, fuv: &GpPnt) -> occt_core::gp::GpXyz {
+    let a = luv.xyz();
+    let b = fuv.xyz();
+    a.crossed(&b)
+}
+
+/// Uniform sample stand-in for `ShapeAnalysis_Curve::GetSamplePoints`
+/// (`ShapeAnalysis_Curve.cxx:1317+`) used by ContourArea.
+fn sample_curve_points(c: &dyn occt_geom::Curve, first: f64, last: f64) -> Vec<GpPnt> {
+    let n = 20usize.max(2);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = first + (last - first) * i as f64 / (n - 1) as f64;
+        out.push(c.d0(t));
+    }
+    out
+}
+
+/// `ShapeAnalysis::OuterWire` (`ShapeAnalysis.cxx:238-264`): first wire with
+/// non-negative `TotCross2D`, else the last wire.
+pub fn outer_wire(face: &Face) -> Option<Wire> {
+    let mut forward = face.clone();
+    forward.0.set_orientation(crate::abs::Orientation::Forward);
+    let wires = crate::topo_tools::wires_of_face(&forward);
+    if wires.is_empty() {
+        return None;
+    }
+    for (i, w) in wires.iter().enumerate() {
+        if i + 1 == wires.len() {
+            return Some(w.clone());
+        }
+        let edges = crate::shhealing::stored_manifold_edges(w);
+        if tot_cross_2d(&edges, &forward) >= 0.0 {
+            return Some(w.clone());
+        }
+    }
+    None
+}
+
 /// ShapeAnalysis::IsOuterBound (ShapeAnalysis.cxx:203-230).
 pub fn is_outer_bound(face: &Face) -> bool {
     // cxx:205-207: `TopoDS_Face F = face; F.Orientation(TopAbs_FORWARD);` then the

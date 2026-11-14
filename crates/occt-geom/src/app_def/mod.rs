@@ -5,14 +5,14 @@
 //! Layout follows the OCCT classes:
 //! - [`multi_point_constraint`] — `AppDef_MultiPointConstraint`,
 //! - [`multi_line`] — `AppDef_MultiLine`,
-//! - [`my_line_tool`] — `AppDef_MyLineTool`.
+//! - [`my_line_tool`] — `AppDef_MyLineTool`,
+//! - [`linear_criteria`] — `AppDef_LinearCriteria`,
+//! - [`smooth_criterion`] — `AppDef_SmoothCriterion`,
+//! - [`variational`] — `AppDef_Variational`.
 //!
-//! Still UNPORTED from the same package (needed by `GeomFill_AppSurf`):
-//! - `AppDef_Compute` (`Approx_ComputeLine.gxx:1-1630`),
-//! - `AppDef_BSplineCompute` (`Approx_BSplComputeLine.gxx:1-1291`),
-//! - `AppDef_LinearCriteria` (`AppDef_LinearCriteria.cxx:1-719`) and the
-//!   least-squares / gradient / BFGS support it drives,
-//! - `AppDef_Variational` (`AppDef_Variational.cxx:1-1413`).
+//! `AppDef_Compute` / `AppDef_BSplineCompute` are the
+//! `Approx_ComputeLine` / `Approx_BSplComputeLine` instantiations and live under
+//! [`crate::approx::compute_line`] / [`crate::approx::bspl_compute_line`].
 
 pub mod linear_criteria;
 pub mod multi_line;

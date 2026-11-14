@@ -26,57 +26,57 @@ use super::newton::FairCurveNewton;
 #[derive(Debug, Clone)]
 pub struct Batten {
     /// `myCode`.
-    my_code: FairCurveAnalysisCode,
+    pub(crate) my_code: FairCurveAnalysisCode,
     /// `OldP1`.
-    old_p1: GpPnt2d,
+    pub(crate) old_p1: GpPnt2d,
     /// `OldP2`.
-    old_p2: GpPnt2d,
+    pub(crate) old_p2: GpPnt2d,
     /// `OldAngle1`.
-    old_angle1: f64,
+    pub(crate) old_angle1: f64,
     /// `OldAngle2`.
-    old_angle2: f64,
+    pub(crate) old_angle2: f64,
     /// `OldHeight`.
-    old_height: f64,
+    pub(crate) old_height: f64,
     /// `OldSlope`.
-    old_slope: f64,
+    pub(crate) old_slope: f64,
     /// `OldSlidingFactor`.
-    old_sliding_factor: f64,
+    pub(crate) old_sliding_factor: f64,
     /// `OldFreeSliding`.
-    old_free_sliding: bool,
+    pub(crate) old_free_sliding: bool,
     /// `OldConstraintOrder1`.
-    old_constraint_order1: i32,
+    pub(crate) old_constraint_order1: i32,
     /// `OldConstraintOrder2`.
-    old_constraint_order2: i32,
+    pub(crate) old_constraint_order2: i32,
     /// `NewP1`.
-    new_p1: GpPnt2d,
+    pub(crate) new_p1: GpPnt2d,
     /// `NewP2`.
-    new_p2: GpPnt2d,
+    pub(crate) new_p2: GpPnt2d,
     /// `NewAngle1`.
-    new_angle1: f64,
+    pub(crate) new_angle1: f64,
     /// `NewAngle2`.
-    new_angle2: f64,
+    pub(crate) new_angle2: f64,
     /// `NewHeight`.
-    new_height: f64,
+    pub(crate) new_height: f64,
     /// `NewSlope`.
-    new_slope: f64,
+    pub(crate) new_slope: f64,
     /// `NewSlidingFactor`.
-    new_sliding_factor: f64,
+    pub(crate) new_sliding_factor: f64,
     /// `NewFreeSliding`.
-    new_free_sliding: bool,
+    pub(crate) new_free_sliding: bool,
     /// `NewConstraintOrder1`.
-    new_constraint_order1: i32,
+    pub(crate) new_constraint_order1: i32,
     /// `NewConstraintOrder2`.
-    new_constraint_order2: i32,
+    pub(crate) new_constraint_order2: i32,
     /// `Degree`.
-    degree: usize,
+    pub(crate) degree: usize,
     /// `Poles`.
-    poles: Vec<GpPnt2d>,
+    pub(crate) poles: Vec<GpPnt2d>,
     /// `Flatknots`: the `BSplCLib::KnotSequence` of `Knots`/`Mults`/`Degree`.
-    flatknots: Vec<f64>,
+    pub(crate) flatknots: Vec<f64>,
     /// `Knots`: the distinct knots.
-    knots: Vec<f64>,
+    pub(crate) knots: Vec<f64>,
     /// `Mults`: the distinct multiplicities.
-    mults: Vec<i32>,
+    pub(crate) mults: Vec<i32>,
 }
 
 impl Batten {

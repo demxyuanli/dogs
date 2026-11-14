@@ -119,15 +119,27 @@ impl GeometryRegistry {
         }
     }
 
-    /// `BRep_Builder::UpdateEdge(E, C, Tol)` for the 3D curve
-    /// (`BRep_Builder.cxx:1180-1191`): `TE->ChangeCurves()` replaces the
-    /// `BRep_Curve3D` and `TE->UpdateTolerance(Tol)` raises the edge tolerance
-    /// without lowering it (`BRep_TEdge.lxx:33-37`). The range and the pcurves
-    /// are left alone.
+    /// `BRep_Builder::UpdateEdge(E, C, Tol)` (`BRep_Builder.lxx:38` ->
+    /// `UpdateEdge(E, C, TopLoc_Location(), Tol)`).
     pub fn set_edge_curve3d(&self, s: &TopoShape, curve: Arc<dyn Curve>, tol: f64) {
+        self.set_edge_curve3d_at(s, curve, TopLocLocation::identity(), tol);
+    }
+
+    /// `BRep_Builder::UpdateEdge(E, C, L, Tol)` (`BRep_Builder.cxx:635-651`):
+    /// stores `L.Predivided(E.Location())` on the `BRep_Curve3D` representation
+    /// (`cxx:645-647`) and raises the edge tolerance (`cxx:649`).
+    pub fn set_edge_curve3d_at(
+        &self,
+        s: &TopoShape,
+        curve: Arc<dyn Curve>,
+        location: TopLocLocation,
+        tol: f64,
+    ) {
+        let relative = location.predivided(s.location());
         let mut ts = s.tshape.write().unwrap();
         let c = ts.edge_core_mut();
         c.curve = Some(curve);
+        c.curve3d_location = relative;
         // `BRep_Builder::UpdateCurves(curves, C, L)` stores the curve in the
         // existing `BRep_Curve3D` representation (`BRep_Builder.cxx:80-86`), so
         // the representation is no longer the null one.
@@ -209,20 +221,37 @@ impl GeometryRegistry {
 
     /// The underlying curve handle (clone of the Arc).
     ///
-    /// `BRep_Tool::Curve(E, L, First, Last)` (`BRep_Tool.cxx:172-196`): the
-    /// curve stored in the edge's `BRep_Curve3D` representation, which is a null
-    /// handle on a pcurve-only edge (`EdgeGeomCore::curve3d_null`). Callers that
-    /// want what `BRepAdaptor_Curve(E, F)` evaluates read
-    /// [`GeometryRegistry::edge_geom`] instead.
+    /// `BRep_Tool::Curve(E, First, Last)` without location (`cxx:239-253`).
+    /// Callers that need absolute `L = E.Location() * GC->Location()` use
+    /// [`Self::edge_curve_with_location`].
     pub fn edge_curve(&self, s: &TopoShape) -> Option<Arc<dyn Curve>> {
-        // Read the 3D slot directly: `edge_geom` also clones both pcurve maps
-        // and all six `BRep_TEdge` scalars, which this answer does not use.
+        self.edge_curve_with_location(s).map(|(c, _)| c)
+    }
+
+    /// `BRep_Tool::Curve(E, L, First, Last)` (`BRep_Tool.cxx:206-230`): the
+    /// curve stored in the `BRep_Curve3D` representation and absolute
+    /// `L = E.Location() * GC->Location()` (`cxx:221`). Null on a
+    /// pcurve-only edge (`curve3d_null`).
+    pub fn edge_curve_with_location(
+        &self,
+        s: &TopoShape,
+    ) -> Option<(Arc<dyn Curve>, TopLocLocation)> {
         let ts = s.tshape.read().unwrap();
         let c = ts.edge_core()?;
         if c.curve3d_null {
             return None;
         }
-        c.curve.clone()
+        let curve = c.curve.clone()?;
+        let loc = s.location().multiplied(&c.curve3d_location);
+        Some((curve, loc))
+    }
+
+    /// Relative `BRep_Curve3D::Location()` on the edge.
+    pub fn edge_curve3d_location(&self, s: &TopoShape) -> TopLocLocation {
+        let ts = s.tshape.read().unwrap();
+        ts.edge_core()
+            .map(|c| c.curve3d_location.clone())
+            .unwrap_or_else(TopLocLocation::identity)
     }
 
     pub fn edge_parameters(&self, s: &TopoShape) -> (f64, f64) {

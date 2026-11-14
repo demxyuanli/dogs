@@ -1,7 +1,9 @@
 //! Abstract 3D parametric surface. Source: `Geom_Surface.hxx`
 use std::sync::Arc;
 
-use occt_core::gp::{GpAx1, GpCone, GpCylinder, GpDir, GpPln, GpPnt, GpSphere, GpTorus, GpVec, GpTrsf};
+use occt_core::gp::{
+    GpAx1, GpCone, GpCylinder, GpDir, GpGTrsf2d, GpPln, GpPnt, GpSphere, GpTorus, GpTrsf, GpVec,
+};
 
 use crate::curve::Curve;
 
@@ -38,6 +40,11 @@ pub trait Surface: Send + Sync {
     fn transform(&mut self, t: &GpTrsf);
     fn clone_dyn(&self) -> Box<dyn Surface>;
     fn transformed(&self, t: &GpTrsf) -> Box<dyn Surface> { let mut s = self.clone_dyn(); s.transform(t); s }
+    /// `Geom_Surface::ParametricTransformation` (`Geom_Surface.cxx:55-59`):
+    /// default identity `gp_GTrsf2d`.
+    fn parametric_transformation(&self, _t: &GpTrsf) -> GpGTrsf2d {
+        GpGTrsf2d::identity()
+    }
     /// `STANDARD_TYPE(Geom_BSplineSurface)` — extra `BRepTools::AddUVBounds` probe.
     fn is_bspline_surface(&self) -> bool { false }
     /// `Adaptor3d_Surface::GetType() == GeomAbs_BezierSurface`

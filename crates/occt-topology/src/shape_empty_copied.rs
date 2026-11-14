@@ -61,12 +61,17 @@ pub fn copy_edge_geom(dst: &TopoShape, src: &TopoShape) {
         // would make `BRep_Tool::Curve` answer the COS adaptor and take the
         // wrong mesh branch (`discretize_pcurves.rs`).
         d.curve3d_null = c.curve3d_null;
+        d.curve3d_location = c.curve3d_location;
         d.first = c.first;
         d.last = c.last;
         d.tolerance = c.tolerance;
         d.same_parameter = c.same_parameter;
         d.same_range = c.same_range;
         d.degenerated = c.degenerated;
+        d.polygon3d = c.polygon3d;
+        d.polygon3d_location = c.polygon3d_location;
+        d.polygons_on_triangulation = c.polygons_on_triangulation;
+        d.polygons_on_surface = c.polygons_on_surface;
         // `BRep_TEdge::EmptyCopy` copies `BRep_CurveOn2Surfaces` representations
         // (`BRep_TEdge.cxx:116-120`); face-keyed side tables would drop them.
         d.regularities = c.regularities;

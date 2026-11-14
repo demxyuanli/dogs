@@ -11,12 +11,6 @@
 //! `:542-543`, `:565-566`, `:1799-1801`, `:1876-1878`); the port builds the
 //! engine per call from the same surface and the stored `tol_u` / `tol_v`,
 //! because [`crate::extrema_surf::ExtPs`] borrows the surface.
-//!
-//! **UNPORTED / deviation**: `ProjectedCurve`'s
-//! `HProjector->Trim(First2, Last2, Precision::PConfusion())` (`cxx:334-336`)
-//! only trims the adaptor to the range `Bounds(1, ...)` already returned, so the
-//! port returns the untrimmed wrapper. The `NbCurves() != 1` and the
-//! `max(myTolU, myTolV)` tests are unchanged.
 
 use std::sync::Arc;
 
@@ -99,9 +93,47 @@ impl BuildPlateSurface {
         }
     }
 
-    // `ProjectedCurve(Curv)` (`cxx:306-346`) is a public `GeomPlate_BuildPlateSurface`
-    // entry point with no caller inside the class or the ported plate pipeline,
-    // so the port does not carry it.
+    /// `ProjectedCurve(Curv)` (`cxx:306-346`): projects a 3D curve on the
+    /// initial surface and returns the trimmed `ProjLib_CompProjectedCurve`
+    /// adaptor, or `None` when the projection is incomplete.
+    pub fn projected_curve(
+        &self,
+        curv: &Arc<dyn Curve>,
+    ) -> Result<Option<Arc<dyn Curve2d>>, String> {
+        let surf = self
+            .surf_init
+            .clone()
+            .ok_or_else(|| "GeomPlate_BuildPlateSurface: no initial surface".to_string())?;
+
+        // `cxx:312-315`.
+        let projector = CompProjectedCurve::with_tolerances(
+            surf,
+            curv.clone(),
+            self.tol_u / 10.0,
+            self.tol_v / 10.0,
+        );
+        // `cxx:316-322`.
+        if projector.nb_curves() != 1 {
+            return Ok(None);
+        }
+        // `cxx:325-328`.
+        let first1 = curv.first_parameter();
+        let last1 = curv.last_parameter();
+        let (first2, last2) = projector
+            .bounds(1)
+            .ok_or_else(|| "GeomPlate_BuildPlateSurface: no projected part".to_string())?;
+        let tol = self.tol_u.max(self.tol_v);
+        // `cxx:330-342`.
+        if (first1 - first2).abs() <= tol && (last1 - last2).abs() <= tol {
+            // `HProjector->Trim(First2, Last2, Precision::PConfusion())`
+            // (`cxx:333-334`) → [`CompProjectedCurve::trim`] → [`ProjectedCurve2d`].
+            let trimmed: Arc<dyn Curve2d> =
+                Arc::new(projector.trim(first2, last2, PCONFUSION));
+            Ok(Some(trimmed))
+        } else {
+            Ok(None)
+        }
+    }
 
     /// `ProjectPoint(p3d)` (`cxx:353-376`): the nearest parameter of the point
     /// on the initial surface, in the `(TolU, TolV)` window `Perform` set up.

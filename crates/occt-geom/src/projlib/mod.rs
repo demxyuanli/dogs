@@ -15,6 +15,7 @@
 mod cone;
 mod comp_projected_curve;
 mod compute_approx;
+mod compute_approx_on_polar;
 mod cylinder;
 mod plane;
 mod prj_func;
@@ -29,13 +30,14 @@ pub use cone::Cone;
 pub use comp_projected_curve::CompProjectedCurve;
 pub use comp_projected_curve::ProjectedCurve2d;
 pub use compute_approx::{ComputeApprox, ProjLibFunction, UvBounds};
+pub use compute_approx_on_polar::ComputeApproxOnPolarSurface;
 pub use cylinder::Cylinder;
 pub use plane::Plane;
 pub use prj_func::PrjFunc;
 pub use prj_resolve::PrjResolve;
 pub use projected_curve::{
-    compute_tol_u, compute_tol_v, curve_type, iso_is_deg, project, projector_value, surface_type,
-    trim_c3d, Constraint, ProjectedCurve,
+    compute_tol_u, compute_tol_v, curve_type, extend_c2d, iso_is_deg, project, projector_value,
+    surface_type, trim_c3d, Constraint, ProjectedCurve,
 };
 pub use projector::{Projector, ProjectorState};
 pub use sphere::Sphere;

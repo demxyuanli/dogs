@@ -217,6 +217,7 @@ fn run(path: PathBuf, deflection: f64, view: String) {
                 match occt_topo::brep_tool::BRepTool::polygon_on_triangulation(
                     &occt_topo::shape::Edge(e.clone()),
                     &tri,
+                    face.0.location(),
                     reversed,
                 ) {
                     Some(p) => {

@@ -5,17 +5,20 @@
 //!
 //! `Perform` prepares the network through [`NetworkPreparation`], then builds
 //! the surface with [`NetworkSurface`]. Approximate fallback uses
-//! `GeomAPI_PointsToBSplineSurface` in OCCT (`cxx:148-158`); that API is not
-//! ported here, so the Approx path returns `None` / `ApproximationFailed`.
+//! [`crate::geom_api_points_to_bspline_surface::PointsToBSplineSurface`]
+//! (`cxx:148-158`).
 
+use occt_core::approx::ApproxParametrizationType;
 use occt_core::convert::ParameterisationType;
 use occt_core::gp::GpPnt;
+use occt_core::kernel::geomabs::Shape;
 use occt_core::precision::{CONFUSION, PCONFUSION};
 
 use crate::bspline_curve::{GeomBSplineCurve, MAX_DEGREE};
 use crate::bspline_surface::GeomBSplineSurface;
 use crate::convert_bspl::curve_to_bspline_curve;
 use crate::curve::Curve;
+use crate::geom_api_points_to_bspline_surface::PointsToBSplineSurface;
 use crate::geom_fill::gordon::network_surface::{
     NetworkSurface, ResultStatus as NetworkResultStatus,
 };
@@ -580,15 +583,17 @@ fn unit_parameters(nb_samples: usize) -> Vec<f64> {
 }
 
 /// `approximateGrid` (`cxx:148-158`).
-///
-/// UNPORTED: `GeomAPI_PointsToBSplineSurface::Init` with `Approx_IsoParametric`,
-/// degree range `[1, MaxDegree]`, `GeomAbs_C1`, and
-/// `max(tolerance, Precision::Confusion())` (`cxx:151-157`). No
-/// `PointsToBSplineSurface` driver exists in this crate yet (`surface_fit.rs`
-/// only provides plane/sphere/grid helpers).
-fn approximate_grid(_points: &[Vec<GpPnt>], _tolerance: f64) -> Option<GeomBSplineSurface> {
-    // UNPORTED: GeomAPI_PointsToBSplineSurface (GeomFill_Gordon.cxx:148-158).
-    None
+fn approximate_grid(points: &[Vec<GpPnt>], tolerance: f64) -> Option<GeomBSplineSurface> {
+    let tol = tolerance.max(CONFUSION);
+    let approx = PointsToBSplineSurface::approximate(
+        points,
+        ApproxParametrizationType::IsoParametric,
+        1,
+        MAX_DEGREE as i32,
+        Shape::C1,
+        tol,
+    );
+    approx.surface().cloned()
 }
 
 /// `profileSampleGrid` (`cxx:164-183`).

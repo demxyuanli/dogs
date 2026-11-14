@@ -391,6 +391,11 @@ impl Surface for GeomOffsetSurface {
         self.osc = OsculatingSurface::new(self.basis.clone(), OSCULATING_TOL);
     }
 
+    /// `Geom_OffsetSurface::ParametricTransformation` (`cxx:860-863`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> occt_core::gp::GpGTrsf2d {
+        self.basis.parametric_transformation(t)
+    }
+
     fn clone_dyn(&self) -> Box<dyn Surface> {
         Box::new(self.clone())
     }

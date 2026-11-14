@@ -12,7 +12,6 @@ mod conic_arc;
 mod copious_data;
 pub(crate) mod create_solids;
 mod curve_on_surface;
-mod elementary_bspline;
 mod gtransform;
 mod iges_boundary;
 mod iges_control_reader;

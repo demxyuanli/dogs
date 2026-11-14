@@ -125,27 +125,31 @@ impl<'a> PolygonCommitter<'a> {
                 continue;
             };
             let deflection = d_edge.deflection();
+            // `cxx:114-115`: `L` from `BRep_Tool::Triangulation(aFace, aLoc)`.
+            let loc = face.face().0.location().clone();
             if pcurves.len() == 2 {
                 // `cxx:120-129`: the closed-triangulation form stores both
                 // pcurves (`BRep_Builder::UpdateEdge(E, P1, P2, T, L)`,
                 // `BRep_Builder.cxx:837-883`).
                 let polygon1 = collect_polygon(first, deflection)?;
                 let polygon2 = collect_polygon(pcurves[pcurves.len() - 1], deflection)?;
-                TopoBuilder::new().update_edge_polygons_on_triangulation(
+                TopoBuilder::new().update_edge_polygons_on_triangulation_at(
                     d_edge.edge(),
                     Arc::new(polygon1),
                     Some(Arc::new(polygon2)),
                     triangulation,
+                    loc,
                 );
             } else {
                 // `cxx:130-136`: the single-polygon form
                 // (`BRep_Builder::UpdateEdge(E, P, T, L)`,
                 // `BRep_Builder.cxx:790-832`).
                 let polygon = collect_polygon(first, deflection)?;
-                TopoBuilder::new().update_edge_polygon_on_triangulation(
+                TopoBuilder::new().update_edge_polygon_on_triangulation_at(
                     d_edge.edge(),
                     Arc::new(polygon),
                     triangulation,
+                    loc,
                 );
             }
         }

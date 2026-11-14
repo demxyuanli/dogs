@@ -552,6 +552,11 @@ impl Surface for GeomRectangularTrimmedSurface {
         self.basis = Arc::from(b);
     }
 
+    /// `Geom_RectangularTrimmedSurface::ParametricTransformation` (`cxx:610-612`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> occt_core::gp::GpGTrsf2d {
+        self.basis.parametric_transformation(t)
+    }
+
     fn clone_dyn(&self) -> Box<dyn Surface> {
         Box::new(self.clone())
     }

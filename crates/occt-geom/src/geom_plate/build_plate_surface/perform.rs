@@ -6,7 +6,7 @@
 //!   those arms as [`PerformOutcome`] values so the caller can tell "no
 //!   constraints" / "no initial surface" / "plate failed" from a finished run,
 //!   and reserves `Err` for the OCCT exceptions (`SetBounds`,
-//!   `Standard_ConstructionError`) and the UNPORTED arms.
+//!   `Standard_ConstructionError`).
 //! - `Message_ProgressRange` / `Message_ProgressScope` (`cxx:471`, `:1875`) have
 //!   no port; the `UserBreak()` early returns cannot trigger.
 //! - `myInitOrder` is a `Vec<i32>` holding the 1-based permutation that
@@ -14,10 +14,10 @@
 //! - `GeomAdaptor_Surface::UResolution` / `VResolution` are
 //!   [`crate::approx_same_parameter::u_resolution`] /
 //!   [`crate::approx_same_parameter::v_resolution`].
-//! - **UNPORTED**: the `if (!Ok)` arm of `Perform` (`cxx:535-581`) builds a
-//!   `GeomPlate_MakeApprox` from `myGeomPlateSurface`, which `Perform` nulled at
-//!   `cxx:440`, so OCCT dereferences a null handle there. The port reports that
-//!   instead of reproducing the crash.
+//! - `Perform` `if (!Ok)` (`cxx:535-581`): OCCT nulls `myGeomPlateSurface` at
+//!   `cxx:440` then feeds it to `GeomPlate_MakeApprox` at `cxx:537`. The port
+//!   keeps that call only when the Option is `Some`; otherwise it cites the
+//!   null-deref and takes the planar second fallback (`cxx:557-570`).
 //! - `Geom_RectangularTrimmedSurface(BAP.Plane(), u1, u2, v1, v2)` is
 //!   [`GeomRectangularTrimmedSurface::uv`]; `Adaptor3d_CurveOnSurface` is
 //!   [`CurveOnSurface`] over the `ProjLib_CompProjectedCurve` wrapper.
@@ -126,7 +126,9 @@ impl BuildPlateSurface {
         // `cxx:512-517`.
         self.tol_u = u_resolution(surf.as_ref(), self.tol3d);
         self.tol_v = v_resolution(surf.as_ref(), self.tol3d);
-        // `cxx:522-534`: projection of the curves that have no p-curve yet.
+        // `cxx:521-581`: projection of the curves that have no p-curve yet,
+        // with the MakeApprox / planar fallbacks when `ProjectCurve` fails.
+        let mut ok = true;
         for i in 0..nt_lin_cont {
             if self.lin(i).curve2d_on_surf()?.is_none() {
                 let curve3d = self
@@ -136,16 +138,14 @@ impl BuildPlateSurface {
                 match self.project_curve(&curve3d)? {
                     Some(curve2d) => self.lin_mut(i).set_curve2d_on_surf(curve2d),
                     None => {
-                        // `cxx:535-581`: the fallback runs `GeomPlate_MakeApprox`
-                        // on `myGeomPlateSurface`, which is null here.
-                        return Err(
-                            "UNPORTED GeomPlate_BuildPlateSurface.cxx:535-581: ProjectCurve \
-                             failed and the MakeApprox fallback reads the null myGeomPlateSurface"
-                                .to_string(),
-                        );
+                        ok = false;
+                        break;
                     }
                 }
             }
+        }
+        if !ok {
+            self.perform_project_curve_fallback(nt_lin_cont, nt_pnt_cont)?;
         }
         // `cxx:584-596`: projection of the points.
         for i in 0..nt_pnt_cont {
@@ -223,6 +223,102 @@ impl BuildPlateSurface {
         let (umin, umax, vmin, vmax) = self.plate.uv_box();
         plate_surface.set_bounds(umin, umax, vmin, vmax)?;
         self.geom_plate_surface = Some(Arc::new(plate_surface));
+        Ok(())
+    }
+
+    /// `if (!Ok)` after the first curve-projection loop (`cxx:535-581`).
+    ///
+    /// OCCT always Nullify's `myGeomPlateSurface` at `Perform` entry
+    /// (`cxx:440`) then constructs `GeomPlate_MakeApprox(myGeomPlateSurface,
+    /// ...)` at `cxx:537`. That path is kept when the Option is `Some`; when
+    /// it is `None` the null-deref is cited and control jumps to the planar
+    /// second fallback (`cxx:557-570`).
+    fn perform_project_curve_fallback(
+        &mut self,
+        nt_lin_cont: usize,
+        nt_pnt_cont: usize,
+    ) -> Result<(), String> {
+        let mut ok = false;
+        if let Some(gps) = self.geom_plate_surface.clone() {
+            // `cxx:537-556`.
+            let app = MakeApprox::from_crit_order(
+                gps,
+                self.tol3d,
+                1,
+                3,
+                15.0 * self.tol3d,
+                -1,
+                Shape::C0,
+                1.3,
+            )?;
+            self.surf_init = app
+                .surface()
+                .cloned()
+                .map(|s| Arc::new(s) as Arc<dyn Surface>);
+            self.refresh_proj_tolerances()?;
+            ok = true;
+            for i in 0..nt_lin_cont {
+                let curve3d = self
+                    .lin(i)
+                    .curve3d()
+                    .ok_or_else(|| "GeomPlate_BuildPlateSurface: no 3D curve".to_string())?;
+                match self.project_curve(&curve3d)? {
+                    Some(curve2d) => self.lin_mut(i).set_curve2d_on_surf(curve2d),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        } else {
+            // `GeomPlate_BuildPlateSurface.cxx:440` Nullify + `:537`
+            // `GeomPlate_MakeApprox(myGeomPlateSurface, ...)`: OCCT would
+            // dereference a null handle. Skip to the planar arm.
+        }
+
+        if !ok {
+            // `cxx:557-570`.
+            match self.planar_surf_init.clone() {
+                Some(planar) => {
+                    self.surf_init = Some(planar);
+                    self.refresh_proj_tolerances()?;
+                    for i in 0..nt_lin_cont {
+                        let curve3d = self.lin(i).curve3d().ok_or_else(|| {
+                            "GeomPlate_BuildPlateSurface: no 3D curve".to_string()
+                        })?;
+                        match self.project_curve(&curve3d)? {
+                            Some(curve2d) => self.lin_mut(i).set_curve2d_on_surf(curve2d),
+                            None => self.lin_mut(i).clear_curve2d_on_surf(),
+                        }
+                    }
+                }
+                None => {
+                    // `cxx:559`: `mySurfInit = myPlanarSurfInit` when that
+                    // handle is also null — OCCT would null-deref on
+                    // `Bounds`. Leave `surf_init` unchanged.
+                }
+            }
+        } else {
+            // `cxx:572-580`: project the points after a successful MakeApprox
+            // retry.
+            for i in 0..nt_pnt_cont {
+                let p3d = self.pnt(i).d0();
+                let p2d = self.project_point(&p3d)?;
+                self.pnt_mut(i).set_pnt2d_on_surf(p2d);
+            }
+        }
+        Ok(())
+    }
+
+    /// `mySurfInit->Bounds` + `UResolution` / `VResolution` + `myProj.Initialize`
+    /// (`cxx:540-544`, `:561-565`).
+    fn refresh_proj_tolerances(&mut self) -> Result<(), String> {
+        let surf = self
+            .surf_init
+            .clone()
+            .ok_or_else(|| "GeomPlate_BuildPlateSurface: no initial surface".to_string())?;
+        self.tol_u = u_resolution(surf.as_ref(), self.tol3d);
+        self.tol_v = v_resolution(surf.as_ref(), self.tol3d);
         Ok(())
     }
 

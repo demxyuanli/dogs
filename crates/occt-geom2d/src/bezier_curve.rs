@@ -115,6 +115,12 @@ impl Geom2dBezierCurve {
             }
         }
     }
+
+    /// `Geom2d_BezierCurve::SetPole` (`Geom2d_BezierCurve.cxx:393-401`).
+    /// `i` is 0-based.
+    pub fn set_pole(&mut self, i: usize, p: GpPnt2d) {
+        self.poles[i] = p;
+    }
 }
 
 /// Binomial coefficient `C(n, k)` as `u64`.

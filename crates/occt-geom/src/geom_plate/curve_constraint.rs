@@ -15,15 +15,17 @@
 //!   itself rejects.
 //! - `GeomLProp_SLProps myLProp` is [`SlProps`], which takes the surface per
 //!   call; [`CurveConstraint::l_prop_surf`] therefore returns both.
-//! - `Curve2dOnSurf()` (`cxx:322-345`) needs `Approx_Curve2d`, which is
-//!   **UNPORTED** (no `occt-geom` translation of `Approx/Approx_Curve2d.cxx`);
-//!   that arm reports the missing class, the `my2dCurve` arm is ported.
+//! - `Curve2dOnSurf()` (`cxx:322-345`): the lazy arm builds a pcurve with
+//!   [`crate::approx::ApproxCurve2d`] when `my2dCurve` is null and
+//!   `myHCurve2d` is set; OCCT does not cache the result into `my2dCurve`.
 
 use std::sync::Arc;
 
 use occt_core::gp::{GpPnt, GpVec};
+use occt_core::kernel::geomabs::Shape;
 use occt_geom2d::curve::Curve2d;
 
+use crate::approx::ApproxCurve2d;
 use crate::curve::Curve;
 use crate::curve_on_surface::CurveOnSurface;
 use crate::gcpnts::curve_length;
@@ -317,14 +319,30 @@ impl CurveConstraint {
 
     /// `Curve2dOnSurf()` (`cxx:322-345`).
     ///
-    /// The `my2dCurve.IsNull() && !myHCurve2d.IsNull()` arm builds the pcurve
-    /// with `Approx_Curve2d`, which has no port; it reports `UNPORTED` and
-    /// otherwise returns `my2dCurve`.
+    /// When `my2dCurve` is null and `myHCurve2d` is set, approximates the
+    /// projected curve with `Approx_Curve2d` (`cxx:329-340`) and returns that
+    /// handle without writing `my2dCurve` (OCCT likewise does not cache).
     pub fn curve2d_on_surf(&self) -> Result<Option<Arc<dyn Curve2d>>, String> {
-        if self.curve2d.is_none() && self.h_curve2d.is_some() {
-            return Err(
-                "UNPORTED: GeomPlate_CurveConstraint.cxx:329-340 Approx_Curve2d".to_string(),
-            );
+        if self.curve2d.is_none() {
+            if let Some(h) = self.h_curve2d.as_ref() {
+                // `cxx:328-339`: Continuity C1, MaxDegree 10,
+                // MaxSeg = 20 + NbIntervals(C3).
+                let max_seg = 20 + h.nb_intervals(5);
+                let appr = ApproxCurve2d::new(
+                    h.clone(),
+                    h.first_parameter(),
+                    h.last_parameter(),
+                    self.tol_u,
+                    self.tol_v,
+                    Shape::C1,
+                    10,
+                    max_seg,
+                )?;
+                return Ok(appr
+                    .curve()
+                    .cloned()
+                    .map(|c| Arc::new(c) as Arc<dyn Curve2d>));
+            }
         }
         Ok(self.curve2d.clone())
     }

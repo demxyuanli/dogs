@@ -185,17 +185,6 @@ pub fn append_linear_segment_contact(
     true
 }
 
-/// Closest extrema points — stands in for UNPORTED
-/// `GeomAPI_ExtremaCurveCurve::TotalNearestPoints` (`pxx:399`,
-/// `GeomAPI_ExtremaCurveCurve.cxx:281-320`): same closest index as `myIndex`.
-fn total_nearest_points(extrema: &ExtremaCurveCurve) -> Option<(GpPnt, GpPnt)> {
-    let idx = extrema.index();
-    if idx < 1 || idx > extrema.nb_extrema() {
-        return None;
-    }
-    Some(extrema.points(idx))
-}
-
 /// `collectContacts` (`pxx:377-419`).
 pub fn collect_contacts(
     profile: &GeomBSplineCurve,
@@ -206,7 +195,7 @@ pub fn collect_contacts(
     if append_linear_segment_contact(profile, guide, tolerance, &mut contacts) {
         return contacts;
     }
-    let extrema = ExtremaCurveCurve::new(profile, guide);
+    let mut extrema = ExtremaCurveCurve::new(profile, guide);
     for ext_idx in 1..=extrema.nb_extrema() {
         let (profile_point, guide_point) = extrema.points(ext_idx);
         append_extrema_contact(
@@ -218,7 +207,9 @@ pub fn collect_contacts(
             &mut contacts,
         );
     }
-    if let Some((profile_point, guide_point)) = total_nearest_points(&extrema) {
+    // `GeomAPI_ExtremaCurveCurve::TotalNearestPoints` (`pxx:399`,
+    // `GeomAPI_ExtremaCurveCurve.cxx:228-247` / `TotalPerform` `:281-479`).
+    if let Some((profile_point, guide_point)) = extrema.total_nearest_points(profile, guide) {
         append_extrema_contact(
             profile,
             guide,

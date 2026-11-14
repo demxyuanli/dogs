@@ -47,6 +47,7 @@ impl HlrBRepPolyAlgo {
                 let Some(hpol) = occt_topo::brep_tool::BRepTool::polygon_on_triangulation(
                     &edge,
                     &tr1,
+                    f1.location(),
                     edge_reversed,
                 ) else {
                     return;
@@ -274,8 +275,18 @@ impl HlrBRepPolyAlgo {
         let Some(tr2) = face_triangulation(f2) else {
             return;
         };
-        let pol1 = occt_topo::brep_tool::BRepTool::polygon_on_triangulation(edge, &tr1, orig_reversed);
-        let pol2 = occt_topo::brep_tool::BRepTool::polygon_on_triangulation(edge, &tr2, reversed2);
+        let pol1 = occt_topo::brep_tool::BRepTool::polygon_on_triangulation(
+            edge,
+            &tr1,
+            f1.location(),
+            orig_reversed,
+        );
+        let pol2 = occt_topo::brep_tool::BRepTool::polygon_on_triangulation(
+            edge,
+            &tr2,
+            f2.location(),
+            reversed2,
+        );
         let (Some(hpol1), Some(hpol2)) = (pol1, pol2) else {
             return;
         };

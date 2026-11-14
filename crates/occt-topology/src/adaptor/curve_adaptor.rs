@@ -260,12 +260,21 @@ impl Curve for CurveAdaptor {
         self.curve.as_ref().and_then(|c| c.bspline_weights())
     }
 
+    fn bspline_knots(&self) -> Option<&[f64]> {
+        self.curve.as_ref().and_then(|c| c.bspline_knots())
+    }
+
     fn bezier_poles(&self) -> Option<&[GpPnt]> {
         self.curve.as_ref().and_then(|c| c.bezier_poles())
     }
 
     fn bezier_weights(&self) -> Option<&[f64]> {
         self.curve.as_ref().and_then(|c| c.bezier_weights())
+    }
+
+    /// `BRepAdaptor_Curve::BSpline` via the loaded 3d / pcurve handle.
+    fn as_bspline_curve(&self) -> Option<&occt_geom::GeomBSplineCurve> {
+        self.curve.as_ref().and_then(|c| c.as_bspline_curve())
     }
 
     /// `Adaptor3d_Curve` has no `Transform`; only `Geom_Curve` does.

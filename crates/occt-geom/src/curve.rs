@@ -80,8 +80,15 @@ pub trait Curve: Send + Sync {
     /// (`Geom_OffsetCurve::BasisCurve()` / `Offset()`). `None` for every other
     /// curve type; used by `IntTools_EdgeEdge::ResolutionCoeff`/`Resolution`.
     fn offset_curve(&self) -> Option<(std::sync::Arc<dyn Curve>, f64)> { None }
+    /// `Geom_OffsetCurve::Direction` (`Geom_OffsetCurve.hxx`). `None` when this
+    /// is not an offset curve. Used by `GeomHash_OffsetCurveHasher`.
+    fn offset_curve_direction(&self) -> Option<occt_core::gp::GpDir> { None }
     /// `Geom_TrimmedCurve`. OCCT `IsKind(STANDARD_TYPE(Geom_TrimmedCurve))`.
     fn is_geom_trimmed(&self) -> bool { false }
+    /// Immediate `Geom_TrimmedCurve::BasisCurve` plus the stored
+    /// `FirstParameter` / `LastParameter` (not unwrapped through nested trims).
+    /// Used by `GeomHash_TrimmedCurveHasher` / `GeomHash_CurveHasher` RTTI arm.
+    fn geom_trimmed_immediate(&self) -> Option<(std::sync::Arc<dyn Curve>, f64, f64)> { None }
     /// Basis `[First, Last]` of a `Geom_TrimmedCurve` before the `[0, 1]` remap.
     /// `GeomAdaptor_Curve::load` (`cxx:252-254`) unwraps to the basis curve;
     /// a `Geom_Circle` keeps radian parameters on that interval.
@@ -189,6 +196,12 @@ pub trait Curve: Send + Sync {
     /// identity. `Geom_Line` scales by `|ScaleFactor|` (`Geom_Line.cxx:225-232`).
     fn transformed_parameter(&self, u: f64, _t: &GpTrsf) -> f64 {
         u
+    }
+
+    /// `Geom_Curve::ParametricTransformation` (`Geom_Curve.cxx:56-59`): default
+    /// `1.0`. `Geom_Line` returns `|ScaleFactor|` (`Geom_Line.cxx:236-239`).
+    fn parametric_transformation(&self, _t: &GpTrsf) -> f64 {
+        1.0
     }
 
     fn clone_dyn(&self) -> Box<dyn Curve>;

@@ -66,7 +66,19 @@ pub fn curve_curve_extrema_all_range(
     a2: f64,
     b2: f64,
 ) -> Vec<ExtremaPair> {
+    curve_curve_extrema_all_range_ex(c1, c2, a1, b1, a2, b2).0
+}
 
+/// Same as [`curve_curve_extrema_all_range`], plus `Extrema_ExtCC::IsParallel`
+/// (`Extrema_ExtCC.cxx:328-335` / `PrepareResults` `:846` / `:918`).
+pub fn curve_curve_extrema_all_range_ex(
+    c1: &dyn Curve,
+    c2: &dyn Curve,
+    a1: f64,
+    b1: f64,
+    a2: f64,
+    b2: f64,
+) -> (Vec<ExtremaPair>, bool) {
     // `Extrema_ExtCC::Perform` dispatches on `Adaptor3d_Curve::GetType()`
     // (`Extrema_ExtCC.cxx:251-305`): a line plus an elementary curve, or two
     // circles, go to the analytic `Extrema_ExtElC`; everything else to
@@ -79,27 +91,59 @@ pub fn curve_curve_extrema_all_range(
     let g1 = c1.gp_circ();
     let g2 = c2.gp_circ();
 
-    let analytic: Vec<ExtremaPair> = match (l1, l2, g1, g2) {
-        (Some(l1), Some(l2), _, _) => line_line_extrema(&l1, &l2),
-        (Some(l), None, _, Some(c)) => line_circle_extrema(&l, &c),
+    let (analytic, analytic_par): (Vec<ExtremaPair>, bool) = match (l1, l2, g1, g2) {
+        (Some(l1), Some(l2), _, _) => {
+            let d1 = l1.direction();
+            let d2 = l2.direction();
+            let cosa = d1.dot(&d2);
+            let sqsina = 1.0 - cosa * cosa;
+            // `Extrema_ExtElC(Lin,Lin)` (`Extrema_ExtElC.cxx:328-339`).
+            let is_par = sqsina < RESOLUTION || d1.is_parallel(&d2);
+            (line_line_extrema(&l1, &l2), is_par)
+        }
+        (Some(l), None, _, Some(c)) => {
+            let pairs = line_circle_extrema(&l, &c);
+            // Infinite-roots arm of `Extrema_ExtElC(Lin,Circ)` sets `myIsPar`
+            // (`Extrema_ExtElC.cxx:588-601`); detected here via ExtElC.
+            let is_par = crate::extrema_el_c::ExtremaExtElC::line_circle(&l, &c)
+                .is_parallel()
+                .unwrap_or(false);
+            (pairs, is_par)
+        }
         (None, Some(l), Some(c), _) => {
-            // Swap: line is c2, circle is c1.
             let mut out = line_circle_extrema(&l, &c);
             for e in out.iter_mut() {
                 std::mem::swap(&mut e.p1, &mut e.p2);
                 std::mem::swap(&mut e.u1, &mut e.u2);
                 std::mem::swap(&mut e.v1, &mut e.v2);
             }
-            out
+            let is_par = crate::extrema_el_c::ExtremaExtElC::line_circle(&l, &c)
+                .is_parallel()
+                .unwrap_or(false);
+            (out, is_par)
         }
-        (None, None, Some(g1), Some(g2)) => circle_circle_extrema(&g1, &g2),
-        _ => Vec::new(),
+        (None, None, Some(g1), Some(g2)) => {
+            // Coaxial same-plane circles: `Extrema_ExtElC(Circ,Circ)`
+            // (`Extrema_ExtElC.cxx:995-1007`).
+            let is_par = g1.location().square_distance(&g2.location()) < CONFUSION * CONFUSION
+                && g1.axis().direction().is_parallel(g2.axis().direction());
+            (circle_circle_extrema(&g1, &g2), is_par)
+        }
+        _ => (Vec::new(), false),
     };
 
     if !analytic.is_empty() {
         // Map periodic parameters into the curve range before the range check.
-        let p1 = if c1.is_periodic() { c1.period() } else { 0.0 };
-        let p2 = if c2.is_periodic() { c2.period() } else { 0.0 };
+        let p1 = if c1.is_periodic() {
+            c1.period()
+        } else {
+            0.0
+        };
+        let p2 = if c2.is_periodic() {
+            c2.period()
+        } else {
+            0.0
+        };
         let analytic: Vec<ExtremaPair> = analytic
             .into_iter()
             .map(|mut e| {
@@ -113,7 +157,12 @@ pub fn curve_curve_extrema_all_range(
             .filter(|e| param_in(e.u1, a1, b1) && param_in(e.u2, a2, b2))
             .collect();
         if !filtered.is_empty() {
-            return dedupe_sort(filtered);
+            return (dedupe_sort(filtered), analytic_par);
+        }
+        // Parallel elementary case with no in-range point pair still reports
+        // `IsParallel` (`PrepareParallelResult`, `Extrema_ExtCC.cxx:397+`).
+        if analytic_par {
+            return (Vec::new(), true);
         }
     }
 
@@ -122,14 +171,15 @@ pub fn curve_curve_extrema_all_range(
     // an elementary `Extrema_ExtElC` case (`Extrema_ExtCC.cxx:248-305`).
     let mut g = GGenExtCC::new(c1, c2, (a1, a2), (b1, b2));
     if g.perform().is_err() || !g.is_done() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
+    let is_par = g.is_parallel();
     let mut out: Vec<ExtremaPair> = Vec::new();
     for n in 1..=g.nb_ext() {
         let (u, p1, v, p2) = g.points(n);
         out.push(pair_cc(p1, u, p2, v));
     }
-    dedupe_sort(out)
+    (dedupe_sort(out), is_par)
 }
 
 /// Minimum distance between two curves (with the closest points and

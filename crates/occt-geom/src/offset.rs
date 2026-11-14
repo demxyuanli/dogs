@@ -331,6 +331,11 @@ impl Curve for GeomOffsetCurve {
         Some((self.basis.clone(), self.offset))
     }
 
+    /// `Geom_OffsetCurve::Direction`.
+    fn offset_curve_direction(&self) -> Option<GpDir> {
+        Some(self.direction)
+    }
+
     /// `Geom_OffsetCurve::EvalD0` (`Geom_OffsetCurve.cxx:262-276`): the basis is
     /// evaluated through `EvalD1`, so the point comes from the D1 evaluation.
     fn d0(&self, u: f64) -> GpPnt {
@@ -519,6 +524,11 @@ impl Curve for GeomOffsetCurve {
     /// `Geom_OffsetCurve::ReversedParameter` (`Geom_OffsetCurve.cxx:104-107`):
     /// the basis curve's.
     fn reversed_parameter(&self, u: f64) -> f64 { self.basis.reversed_parameter(u) }
+
+    /// `Geom_OffsetCurve::ParametricTransformation` (`Geom_OffsetCurve.cxx:471-473`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> f64 {
+        self.basis.parametric_transformation(t)
+    }
 
     fn clone_dyn(&self) -> Box<dyn Curve> { Box::new(self.clone()) }
 }

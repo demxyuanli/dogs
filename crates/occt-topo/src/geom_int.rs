@@ -5,9 +5,9 @@
 //! `GeomInt_LineConstructor.cxx`, `GeomInt_WLApprox.hxx`,
 //! `GeomInt_ParameterAndOrientation.cxx`.
 //!
-//! `GeomInt_WLApprox` generated ApproxInt templates are not instantiated; the
-//! public Perform path falls back to `MakeBSpline` when approximation is not
-//! done, matching `GeomInt_IntSS::MakeCurve` when `theapp3d.IsDone()` is false.
+//! `GeomInt_WLApprox` is the `IntPatch_WLine` instantiation of
+//! `ApproxInt_Approx` (see `geom_int_wl_approx`); callers keep the
+//! `MakeBSpline` fallback when `IsDone()` is false.
 
 #[path = "geom_int_types.rs"]
 mod types;

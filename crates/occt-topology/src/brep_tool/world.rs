@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use occt_core::gp::GpPnt;
+use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, Surface};
 
 use crate::shape::{Edge, Face, Vertex};
@@ -16,23 +17,36 @@ impl BRepTool {
         Self::vertex_point(v).transformed(&t)
     }
 
-    /// World-coordinate edge curve: the registered local curve transformed by
-    /// the edge's location.
+    /// World-coordinate edge curve: `BRep_Tool::Curve(E, First, Last)`
+    /// (`cxx:239-253`) — transform by absolute `L` from
+    /// `Curve(E, L, First, Last)` when `L` is not identity.
     pub fn edge_curve_world(e: &Edge) -> Option<Arc<dyn Curve>> {
-        let t = e.0.location().transformation();
-        Self::edge_curve(e).map(|c| Arc::from(c.transformed(&t)))
+        let (c, loc) = Self::edge_curve_with_location(e)?;
+        if loc.is_identity() {
+            Some(c)
+        } else {
+            Some(Arc::from(c.transformed(&loc.transformation())))
+        }
     }
 
     /// World-coordinate edge curve as `BRepAdaptor_Curve(E)` evaluates it
-    /// (`BRepAdaptor_Curve.cxx`: `myCurve` materialized from
-    /// `BRep_Tool::Curve(E, L)` when the edge has a `BRep_Curve3D`, otherwise
-    /// the `Adaptor3d_CurveOnSurface` built from the pcurve, and `myTrsf = L`
-    /// applied to every returned point). `edge_curve_world` cannot serve here:
-    /// it answers `None` on a pcurve-only edge (`curve3d_null`), which the
-    /// adaptor still evaluates.
+    /// (`BRepAdaptor_Curve.cxx`: `myCurve` from `BRep_Tool::Curve(E, L)` when
+    /// the edge has a `BRep_Curve3D`, otherwise the pcurve adaptor, with
+    /// `myTrsf = L`). `edge_curve_world` cannot serve here: it answers `None`
+    /// on a pcurve-only edge (`curve3d_null`), which the adaptor still
+    /// evaluates.
     pub fn edge_curve_adaptor_world(e: &Edge) -> Option<Arc<dyn Curve>> {
         let geom = GeometryRegistry::global().edge_geom(&e.0)?;
-        let loc = e.0.location();
+        let loc = if geom.curve3d_null {
+            // Pcurve-only: adaptor uses the face/edge placement already baked
+            // into `geom.curve`; keep the historical edge-location transform.
+            e.0.location().clone()
+        } else {
+            GeometryRegistry::global()
+                .edge_curve_with_location(&e.0)
+                .map(|(_, l)| l)
+                .unwrap_or_else(TopLocLocation::identity)
+        };
         if loc.is_identity() {
             return Some(geom.curve);
         }

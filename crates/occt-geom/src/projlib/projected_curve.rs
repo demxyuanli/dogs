@@ -9,38 +9,34 @@
 //! keep an analytic 2D result (line / circle / ellipse / parabola /
 //! hyperbola); every other type goes through an approximator.
 //!
-//! **UNPORTED** (approximators, same file):
-//! - `ProjLib_ComputeApproxOnPolarSurface` (`ProjLib_ComputeApproxOnPolarSurface.cxx`,
-//!   2214 lines) — the `GeomAbs_BezierSurface` / `GeomAbs_BSplineSurface` arm
-//!   (`cxx:460-536`). The pole trimming of `:466-493` and the `ExtendC2d`
-//!   tail (`:507-535`) are ported around it.
-//! - in the `default:` arm (`cxx:539-715`), the surface-of-revolution
-//!   singularity handling (`cxx:553-610`: `AxeOfRevolution`/`BasisCurve`,
-//!   `Extrema_ExtPC`, `Adaptor3d_Curve::Trim`) and the `ExtendC2d` /
-//!   `GeomLib::SameRange` / `RemoveKnot` tail that follows it
-//!   (`cxx:658-712`). The rest of the arm is [`CompProjectedCurve`] plus
-//!   [`ApproxCurveOnSurface`].
-//! - `ExtendC2d` (`cxx:162-238`) and the `GeomLib::SameRange` remake of a
-//!   trimmed approximation result (`cxx:740-766`); the `ProjLib_ComputeApprox`
-//!   fallback itself is ported ([`crate::projlib::ComputeApprox`]).
+//! Batch 9 Part A ports `ExtendC2d` (`cxx:162-238`) and the three
+//! `GeomLib::SameRange` remake tails that follow a singular-pole trim
+//! (`cxx:507-535`, `:658-712`, `:740-766`). The `default:` arm's revolution
+//! singularity trim (`cxx:546-612`) lives in [`super::projected_curve_general`].
 
 use std::sync::Arc;
 
-use occt_core::gp::{GpPnt, GpPnt2d};
+use occt_core::convert::ParameterisationType;
+use occt_core::elib::clib2d::parameter_lin2d;
+use occt_core::gp::{GpDir2d, GpLin2d, GpPnt, GpPnt2d};
 use occt_core::kernel::geomabs::{CurveType, SurfaceType};
 use occt_core::precision;
 use occt_geom2d::bezier_curve::Geom2dBezierCurve;
 use occt_geom2d::bspline_curve::Geom2dBSplineCurve;
+use occt_geom2d::comp_curve_to_bspline::CompCurveToBSplineCurve2d;
 use occt_geom2d::curve::Curve2d;
+use occt_geom2d::geom2d_convert::curve_to_bspline_curve_bspl;
+use occt_geom2d::line::Geom2dLine;
+use occt_geom2d::trimmed::Geom2dTrimmedCurve;
 
 use super::{cone, cylinder, plane, projector::ProjectorState, sphere, torus, Projector};
 use crate::curve::Curve;
+use crate::geom_lib_same_range_2d::same_range_2d;
 use crate::surface::Surface;
 use crate::trimmed::GeomTrimmedCurveBasis;
 
 /// `AppParCurves_Constraint` (`AppParCurves_Constraint.hxx`): the boundary
-/// constraint handed to the approximators. Only read by the UNPORTED
-/// approximation arms; the value is kept so the accessors stay faithful.
+/// constraint handed to the approximators (`myBndPnt`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Constraint {
     NoConstraint,
@@ -200,10 +196,105 @@ pub fn trim_c3d(
     }
 }
 
-/// `ExtendC2d` (`cxx:162-238`) — **UNPORTED**: it is only reached from the
-/// three approximation arms above (singular-pole extensions of the fitted
-/// B-spline). It needs `Geom2dConvert_CompCurveToBSplineCurve` wiring into
-/// `GeomLib::SameRange`, neither of which is reachable today.
+/// `ExtendC2d` (`ProjLib_ProjectedCurve_v8.cxx:162-238`): append or prepend a
+/// straight UV segment from the fitted B-spline end to the singular pole,
+/// then recompose with `Geom2dConvert_CompCurveToBSplineCurve(RationalC1)`.
+///
+/// `t` / `dt` are unused in OCCT (kept for call-site fidelity).
+#[allow(clippy::too_many_arguments)]
+pub fn extend_c2d(
+    a_res: &mut Geom2dBSplineCurve,
+    _t: f64,
+    _dt: f64,
+    u1: f64,
+    u2: f64,
+    v1: f64,
+    v2: f64,
+    first_or_last: i32,
+    number_of_singular_case: i32,
+) {
+    let the_param = if first_or_last == 0 {
+        a_res.first_parameter()
+    } else {
+        a_res.last_parameter()
+    };
+
+    let (a_p_bnd, a_v_bnd) = a_res.d1(the_param);
+    let Ok(a_d_bnd) = GpDir2d::from_vec2d(&a_v_bnd) else {
+        // `gp_Dir2d::SetXY` raises on a null derivative; leave `aRes` unchanged.
+        return;
+    };
+    let a_lin = GpLin2d::from_pnt_dir(a_p_bnd, a_d_bnd);
+
+    let (the_pole, the_bound_dir) = match number_of_singular_case {
+        1 => (GpPnt2d::new(u1, v1), GpDir2d::new(0.0, 1.0)),
+        2 => (GpPnt2d::new(u2, v1), GpDir2d::new(0.0, 1.0)),
+        3 => (GpPnt2d::new(u1, v1), GpDir2d::new(1.0, 0.0)),
+        4 => (GpPnt2d::new(u1, v2), GpDir2d::new(1.0, 0.0)),
+        _ => return,
+    };
+    let Ok(the_bound_dir) = the_bound_dir else {
+        return;
+    };
+    let bound_lin = GpLin2d::from_pnt_dir(the_pole, the_bound_dir);
+
+    let par_on_lin = if the_bound_dir.is_parallel(&a_d_bnd, 100.0 * precision::ANGULAR) {
+        // `ElCLib::Parameter(aLin, thePole)` (`cxx:215`).
+        parameter_lin2d(&a_lin, &the_pole)
+    } else {
+        // Line–line intersection parameter on `aLin` (`cxx:219-228`).
+        let u1x = bound_lin.direction().x();
+        let u1y = bound_lin.direction().y();
+        let u2x = a_lin.direction().x();
+        let u2y = a_lin.direction().y();
+        let uo21x = a_lin.location().x() - bound_lin.location().x();
+        let uo21y = a_lin.location().y() - bound_lin.location().y();
+        let d = u1y * u2x - u1x * u2y;
+        (uo21y * u1x - uo21x * u1y) / d
+    };
+
+    let a_seg_line: Arc<dyn Curve2d> = Arc::new(Geom2dLine::new(*a_lin.position()));
+    let a_segment: Arc<dyn Curve2d> = if first_or_last == 0 {
+        Arc::new(Geom2dTrimmedCurve::new(a_seg_line, par_on_lin, 0.0))
+    } else {
+        Arc::new(Geom2dTrimmedCurve::new(a_seg_line, 0.0, par_on_lin))
+    };
+
+    let a_tol = precision::CONFUSION;
+    let an_after = first_or_last != 0;
+    let mut a_comp = CompCurveToBSplineCurve2d::from_bspline(
+        a_res.clone(),
+        ParameterisationType::RationalC1,
+    );
+    // OCCT ignores `Add`'s boolean; a failed G0 join leaves the original curve.
+    let _ = a_comp.add(a_segment.as_ref(), a_tol, an_after);
+    if let Some(bs) = a_comp.into_curve() {
+        *a_res = bs;
+    }
+}
+
+/// `GeomLib::SameRange` then `down_cast<Geom2d_BSplineCurve>` (`cxx:523-531`,
+/// `:688-696`, `:754-762`). On failure keep the input curve.
+pub(crate) fn same_range_to_bspline(
+    a_res: Geom2dBSplineCurve,
+    first_par: f64,
+    last_par: f64,
+) -> Geom2dBSplineCurve {
+    let first = a_res.first_parameter();
+    let last = a_res.last_parameter();
+    let arc: Arc<dyn Curve2d> = Arc::new(a_res.clone());
+    match same_range_2d(
+        precision::PCONFUSION,
+        &arc,
+        first,
+        last,
+        first_par,
+        last_par,
+    ) {
+        Ok(new_c) => new_c.bspline_copy2d().unwrap_or(a_res),
+        Err(_) => a_res,
+    }
+}
 
 /// `Project(ProjLib_Projector&, Adaptor3d_Curve&)` (`cxx:241-270`): the
 /// double-dispatch on `Adaptor3d_Curve::GetType()`. Parametric / offset /
@@ -568,10 +659,54 @@ impl ProjectedCurve {
                 }
                 self.curve = Some(curve.clone());
 
-                // UNPORTED: `ProjLib_ComputeApproxOnPolarSurface`
-                // (`ProjLib_ComputeApproxOnPolarSurface.cxx`) — `cxx:496-536`.
-                // OCCT leaves `myResult` undone when the fit produces no
-                // B-spline, which is what this arm returns.
+                // `ProjLib_ComputeApproxOnPolarSurface` (`cxx:496-536`).
+                let mut polar = crate::projlib::ComputeApproxOnPolarSurface::new();
+                polar.set_tolerance(self.tolerance);
+                polar.set_degree(self.deg_min, self.deg_max);
+                polar.set_max_segments(self.max_segments);
+                polar.set_bnd_pnt(self.bnd_pnt);
+                polar.set_max_dist(self.max_dist);
+                polar.perform(curve.as_ref(), surface.as_ref());
+                if let Some(a_res_arc) = polar.bspline() {
+                    self.tolerance = polar.tolerance();
+                    let mut a_res = (*a_res_arc).clone();
+                    // `cxx:507-535`: ExtendC2d on trimmed ends, then SameRange
+                    // back onto `[FirstPar, LastPar]`.
+                    if is_trimmed[0] || is_trimmed[1] {
+                        if is_trimmed[0] {
+                            let f = curve.first_parameter();
+                            extend_c2d(
+                                &mut a_res,
+                                f,
+                                -dt,
+                                u1,
+                                u2,
+                                v1,
+                                v2,
+                                0,
+                                singular_case[0],
+                            );
+                        }
+                        if is_trimmed[1] {
+                            let l = curve.last_parameter();
+                            extend_c2d(
+                                &mut a_res,
+                                l,
+                                dt,
+                                u1,
+                                u2,
+                                v1,
+                                v2,
+                                1,
+                                singular_case[1],
+                            );
+                        }
+                        a_res = same_range_to_bspline(a_res, first_par, last_par);
+                    }
+                    self.result.bspline = Some(Arc::new(a_res));
+                    self.result.done = true;
+                    self.result.curve_type = CurveType::BSplineCurve;
+                }
             }
             _ => {
                 // `cxx:539-715`, see [`super::projected_curve_general`]:
@@ -580,7 +715,9 @@ impl ProjectedCurve {
                 is_analytical_surf = false;
                 let Some((a_res, new_tolerance)) = super::projected_curve_general::general_approx(
                     &surface,
-                    &curve,
+                    &mut curve,
+                    first_par,
+                    last_par,
                     self.tolerance,
                     self.max_dist,
                     self.deg_max,
@@ -590,9 +727,9 @@ impl ProjectedCurve {
                     self.curve = Some(curve);
                     return;
                 };
-                // `cxx:671-675`: the tolerance shrinks with the fit.
+                // `cxx:665-668` / `:708`: the tolerance shrinks with the fit.
                 self.tolerance = new_tolerance;
-                // `cxx:713-715`: `SetBSpline` / `Done` / `SetType`.
+                // `cxx:710-712`: `SetBSpline` / `Done` / `SetType`.
                 self.result.bspline = Some(a_res);
                 self.result.done = true;
                 self.result.curve_type = CurveType::BSplineCurve;
@@ -613,18 +750,60 @@ impl ProjectedCurve {
                 self.curve = Some(curve);
                 return;
             }
-            if is_trimmed[0] || is_trimmed[1] {
-                // UNPORTED: `cxx:740-766` — the `ExtendC2d` segment on the
-                // trimmed end, then `GeomLib::SameRange` back onto
-                // `[FirstPar, LastPar]`. Both run on a `Geom2d_BSplineCurve`
-                // through `Geom2dConvert_CompCurveToBSplineCurve`; the port
-                // leaves the projector undone, so the caller sees no pcurve
-                // for a curve trimmed at a singular pole.
-                self.curve = Some(curve);
-                return;
-            }
+            // `cxx:730`: Done before the remake / type branch.
             self.result.done = true;
-            if s_type == SurfaceType::Plane && c_type == CurveType::BezierCurve {
+            if is_trimmed[0] || is_trimmed[1] {
+                // `cxx:740-766`: ExtendC2d + SameRange on a BSpline (Bezier
+                // results go through `Geom2dConvert::CurveToBSplineCurve`).
+                let mut a_res = if let Some(bs) = comp.bspline() {
+                    (*bs).clone()
+                } else if let Some(bz) = comp.bezier() {
+                    match curve_to_bspline_curve_bspl(
+                        bz.as_ref(),
+                        ParameterisationType::QuasiAngular,
+                    ) {
+                        Some(bs) => bs,
+                        None => {
+                            self.curve = Some(curve);
+                            return;
+                        }
+                    }
+                } else {
+                    self.curve = Some(curve);
+                    return;
+                };
+                if is_trimmed[0] {
+                    let f = curve.first_parameter();
+                    extend_c2d(
+                        &mut a_res,
+                        f,
+                        -dt,
+                        u1,
+                        u2,
+                        v1,
+                        v2,
+                        0,
+                        singular_case[0],
+                    );
+                }
+                if is_trimmed[1] {
+                    let l = curve.last_parameter();
+                    extend_c2d(
+                        &mut a_res,
+                        l,
+                        dt,
+                        u1,
+                        u2,
+                        v1,
+                        v2,
+                        1,
+                        singular_case[1],
+                    );
+                }
+                a_res = same_range_to_bspline(a_res, first_par, last_par);
+                self.result.bspline = Some(Arc::new(a_res));
+                self.result.curve_type = CurveType::BSplineCurve;
+            } else if s_type == SurfaceType::Plane && c_type == CurveType::BezierCurve {
                 // `cxx:769-774`.
                 self.result.curve_type = CurveType::BezierCurve;
                 self.result.bezier = comp.bezier();
@@ -633,8 +812,11 @@ impl ProjectedCurve {
                 self.result.curve_type = CurveType::BSplineCurve;
                 self.result.bspline = comp.bspline();
             }
-            // `cxx:781-784`: set the periodicity flag.
-            if s_type == SurfaceType::Plane && c_type == CurveType::BSplineCurve && curve.is_periodic()
+            // `cxx:781-784`: set the periodicity flag (non-trimmed arm only).
+            if !(is_trimmed[0] || is_trimmed[1])
+                && s_type == SurfaceType::Plane
+                && c_type == CurveType::BSplineCurve
+                && curve.is_periodic()
             {
                 self.result.periodic = true;
             }
@@ -756,13 +938,6 @@ pub fn projector_value(state: &ProjectorState, t: f64) -> Option<GpPnt2d> {
         CurveType::Circle => Some(clib::circle2d_value(&state.circ, t)),
         _ => None,
     }
-}
-
-/// `Geom2d_BSplineCurve` reference kept for the `ExtendC2d` tail; unused while
-/// that helper is UNPORTED.
-#[allow(dead_code)]
-fn _keep(bs: &Geom2dBSplineCurve) -> usize {
-    bs.nb_poles()
 }
 
 /// `Arc<dyn Curve2d>` clone helper for the `C2D->Copy()` uses.

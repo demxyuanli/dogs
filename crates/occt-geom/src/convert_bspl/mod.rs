@@ -25,15 +25,19 @@
 mod bezier_surface;
 mod comp_curve;
 mod curve_convert;
+mod elementary_surface;
 mod knot_splitting;
+mod surface_convert;
 
 pub use self::bezier_surface::{bspline_surface_to_bezier_surface, BezierSurfacePatch};
 pub use self::comp_curve::CompCurveToBSplineCurve;
 pub use self::curve_convert::{bspline_copy, curve_to_bspline_curve, is_bspline};
+pub use self::elementary_surface::elementary_patch;
 pub use self::knot_splitting::{
     knot_splitting_curve, knot_splitting_curve_with_continuity, knot_splitting_surface,
     knot_splitting_surface_with_continuity,
 };
+pub use self::surface_convert::{flat_knots, surface_to_bspline_surface};
 
 #[cfg(test)]
 mod tests;

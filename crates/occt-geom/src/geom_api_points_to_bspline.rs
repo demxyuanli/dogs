@@ -7,18 +7,15 @@
 //! - `Init(Points, ParType, DegMin, DegMax, Continuity, Tol3D)` (`cxx:117-166`)
 //!   and the convenience overloads that forward to it (`cxx:52-112`);
 //! - `Init(Points, Params, ...)` (`cxx:170-238`);
+//! - `Init(Points, W1, W2, W3, DegMax, Continuity, Tol3D)` (`cxx:243-329`)
+//!   via [`Variational`](crate::app_def::variational::Variational);
 //! - `Curve` / `IsDone` (`cxx:335-357`).
 //!
-//! The fit itself is `AppDef_BSplineCompute`, ported as
+//! The least-squares fit is `AppDef_BSplineCompute`, ported as
 //! [`BsplComputeLine`](crate::approx::bspl_compute_line::BsplComputeLine); the
 //! point sequence becomes an `AppDef_MultiLine` through
 //! [`MultiLine::from_3d`](crate::app_def::multi_line::MultiLine::from_3d)
 //! (`AppDef_MultiLine(TabP3d)`).
-//!
-//! **UNPORTED**: `Init(Points, W1, W2, W3, DegMax, Continuity, Tol3D)`
-//! (`cxx:243-329`), which runs `AppDef_Variational`. That class has no port in
-//! this crate, so the overload is left out rather than emulated by the
-//! least-squares computer.
 //!
 //! Differences in shape only: `myIsDone` / `myCurve` become
 //! [`PointsToBSpline::is_done`] / [`PointsToBSpline::curve`]; the
@@ -32,6 +29,8 @@ use occt_core::precision::REAL_SMALL;
 use occt_math::MathVector;
 
 use crate::app_def::multi_line::MultiLine;
+use crate::app_def::variational::Variational;
+use crate::app_par_curves::constraint::{Constraint, ConstraintCouple};
 use crate::approx::bspl_compute_line::BsplComputeLine;
 use crate::bspline_curve::GeomBSplineCurve;
 
@@ -138,6 +137,103 @@ impl PointsToBSpline {
         let mut this = Self::new();
         this.init_with_parameters(points, params, deg_min, deg_max, continuity, tol3d)?;
         Ok(this)
+    }
+
+    /// `GeomAPI_PointsToBSpline(Points, W1, W2, W3, DegMax, Continuity, Tol3D)`
+    /// (`cxx:89-99`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_weights(
+        points: &[GpPnt],
+        weight1: f64,
+        weight2: f64,
+        weight3: f64,
+        deg_max: i32,
+        continuity: Shape,
+        tol3d: f64,
+    ) -> Self {
+        let mut this = Self::new();
+        this.init_with_weights(points, weight1, weight2, weight3, deg_max, continuity, tol3d);
+        this
+    }
+
+    /// `Init(Points, W1, W2, W3, DegMax, Continuity, Tol3D)` (`cxx:243-329`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_with_weights(
+        &mut self,
+        points: &[GpPnt],
+        weight1: f64,
+        weight2: f64,
+        weight3: f64,
+        deg_max: i32,
+        continuity: Shape,
+        tol3d: f64,
+    ) {
+        self.is_done = false;
+        self.curve = None;
+        let nb_point = points.len() as i32;
+        if nb_point <= 0 {
+            return;
+        }
+
+        // `int nbit = 2; if (Tol3D <= 1.e-3) nbit = 0;` (`cxx:253-257`).
+        let nbit = if tol3d <= 1.0e-3 { 0 } else { 2 };
+
+        // `AppDef_MultiLine multL(NbPoint);` + per-point MPC (`cxx:261-267`).
+        let mult_l = MultiLine::from_3d(points);
+
+        // `TABofCC` all `AppParCurves_NoConstraint` (`cxx:269-277`).
+        let tab_of_cc: Vec<ConstraintCouple> = (1..=nb_point)
+            .map(|i| ConstraintCouple::from_parts(i, Constraint::NoConstraint))
+            .collect();
+
+        let mut variation = match Variational::with_defaults(&mult_l, 1, nb_point, &tab_of_cc) {
+            Ok(v) => v,
+            Err(()) => return,
+        };
+
+        // `cxx:282-294`.
+        let the_max_segments = 1000;
+        let the_with_min_max = false;
+        let _ = variation.set_max_degree(deg_max);
+        let _ = variation.set_continuity(continuity);
+        let _ = variation.set_max_segment(the_max_segments);
+        let _ = variation.set_tolerance(tol3d);
+        let _ = variation.set_with_min_max(the_with_min_max);
+        variation.set_nb_iterations(nbit);
+        if variation
+            .set_criterium_weight3(weight1, weight2, weight3)
+            .is_err()
+        {
+            return;
+        }
+
+        if !variation.is_created() {
+            return;
+        }
+        if variation.is_over_constrained() {
+            return;
+        }
+        // `try { Variation.Approximate(); } catch (...) { return; }` (`cxx:306-313`).
+        if variation.approximate().is_err() {
+            return;
+        }
+        if !variation.is_done() {
+            return;
+        }
+
+        let the_curve = match variation.value() {
+            Ok(c) => c,
+            Err(()) => return,
+        };
+        let poles = the_curve.base().curve3d(1);
+        self.curve = GeomBSplineCurve::from_poles_knots_mults(
+            poles,
+            the_curve.knots().to_vec(),
+            the_curve.multiplicities().to_vec(),
+            the_curve.degree() as usize,
+        )
+        .ok();
+        self.is_done = true;
     }
 
     /// `Init(Points, Params, ...)` (`cxx:170-238`).

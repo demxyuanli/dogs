@@ -11,14 +11,12 @@
 //! answering `false`, and every virtual the root *throws* `Standard_DomainError`
 //! for maps to an `Option` answering `None`.
 //!
-//! UNPORTED: `TopLoc_Location`. Every `IsPointOn*` comparison in OCCT is
-//! `(handle == handle) && (Location() == L)`; the port keeps no locations on
-//! the representations (`BRep_Tool::Surface` carries none either, see
-//! `brep_tool::BRepTool::face_surface`), so the handle comparison is the whole
-//! predicate.
+//! Each representation carries `TopLoc_Location` relative to the vertex
+//! (`BRep_PointRepresentation` ctor, `UpdatePoints(..., L)`).
 
 use std::sync::Arc;
 
+use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, Surface};
 use occt_geom2d::curve::Curve2d;
 
@@ -26,37 +24,92 @@ use occt_geom2d::curve::Curve2d;
 #[derive(Clone)]
 pub enum PointRepresentation {
     /// `BRep_PointOnCurve(P, C, L)` (`BRep_PointOnCurve.cxx:30-38`).
-    OnCurve { curve: Arc<dyn Curve>, parameter: f64 },
+    OnCurve {
+        curve: Arc<dyn Curve>,
+        parameter: f64,
+        location: TopLocLocation,
+    },
     /// `BRep_PointOnCurveOnSurface(P, C, S, L)`
     /// (`BRep_PointOnCurveOnSurface.cxx:31-40`).
-    OnCurveOnSurface { pcurve: Arc<dyn Curve2d>, surface: Arc<dyn Surface>, parameter: f64 },
+    OnCurveOnSurface {
+        pcurve: Arc<dyn Curve2d>,
+        surface: Arc<dyn Surface>,
+        parameter: f64,
+        location: TopLocLocation,
+    },
     /// `BRep_PointOnSurface(P1, P2, S, L)` (`BRep_PointOnSurface.cxx:30-39`).
-    OnSurface { surface: Arc<dyn Surface>, parameter: f64, parameter2: f64 },
+    OnSurface {
+        surface: Arc<dyn Surface>,
+        parameter: f64,
+        parameter2: f64,
+        location: TopLocLocation,
+    },
 }
 
-/// Handle identity plus the stored scalars - the fields OCCT compares in its
-/// copy / `IsEqual` style predicates. `TopLoc_Location` is unported, so it
-/// takes no part (see the module note).
+/// Handle identity, location, and the stored scalars.
 impl PartialEq for PointRepresentation {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::OnCurve { curve: c1, parameter: p1 }, Self::OnCurve { curve: c2, parameter: p2 }) => {
-                Arc::ptr_eq(c1, c2) && p1 == p2
+            (
+                Self::OnCurve {
+                    curve: c1,
+                    parameter: p1,
+                    location: l1,
+                },
+                Self::OnCurve {
+                    curve: c2,
+                    parameter: p2,
+                    location: l2,
+                },
+            ) => Arc::ptr_eq(c1, c2) && p1 == p2 && l1.is_equal(l2),
+            (
+                Self::OnCurveOnSurface {
+                    pcurve: pc1,
+                    surface: s1,
+                    parameter: p1,
+                    location: l1,
+                },
+                Self::OnCurveOnSurface {
+                    pcurve: pc2,
+                    surface: s2,
+                    parameter: p2,
+                    location: l2,
+                },
+            ) => {
+                Arc::ptr_eq(pc1, pc2)
+                    && Arc::ptr_eq(s1, s2)
+                    && p1 == p2
+                    && l1.is_equal(l2)
             }
             (
-                Self::OnCurveOnSurface { pcurve: pc1, surface: s1, parameter: p1 },
-                Self::OnCurveOnSurface { pcurve: pc2, surface: s2, parameter: p2 },
-            ) => Arc::ptr_eq(pc1, pc2) && Arc::ptr_eq(s1, s2) && p1 == p2,
-            (
-                Self::OnSurface { surface: s1, parameter: p1, parameter2: q1 },
-                Self::OnSurface { surface: s2, parameter: p2, parameter2: q2 },
-            ) => Arc::ptr_eq(s1, s2) && p1 == p2 && q1 == q2,
+                Self::OnSurface {
+                    surface: s1,
+                    parameter: p1,
+                    parameter2: q1,
+                    location: l1,
+                },
+                Self::OnSurface {
+                    surface: s2,
+                    parameter: p2,
+                    parameter2: q2,
+                    location: l2,
+                },
+            ) => Arc::ptr_eq(s1, s2) && p1 == p2 && q1 == q2 && l1.is_equal(l2),
             _ => false,
         }
     }
 }
 
 impl PointRepresentation {
+    /// `BRep_PointRepresentation::Location()` (`BRep_PointRepresentation.lxx`).
+    pub fn location(&self) -> &TopLocLocation {
+        match self {
+            Self::OnCurve { location, .. }
+            | Self::OnCurveOnSurface { location, .. }
+            | Self::OnSurface { location, .. } => location,
+        }
+    }
+
     /// `BRep_PointRepresentation::Parameter()` (`BRep_PointRepresentation.lxx:14`).
     pub fn parameter(&self) -> f64 {
         match self {
@@ -165,37 +218,49 @@ impl PointRepresentation {
         matches!(self, Self::OnSurface { .. })
     }
 
-    /// `IsPointOnCurve(C, L)` (`BRep_PointRepresentation.cxx:59-63`,
-    /// `BRep_PointOnCurve.cxx:49-55`): handle identity plus the location
-    /// comparison the port does not carry.
-    pub fn is_point_on_curve_of(&self, c: &Arc<dyn Curve>) -> bool {
+    /// `IsPointOnCurve(C, L)` (`BRep_PointOnCurve.cxx:43-47`).
+    pub fn is_point_on_curve_of(&self, c: &Arc<dyn Curve>, relative: &TopLocLocation) -> bool {
         match self {
-            Self::OnCurve { curve, .. } => Arc::ptr_eq(curve, c),
-            _ => false,
-        }
-    }
-
-    /// `IsPointOnCurveOnSurface(PC, S, L)`
-    /// (`BRep_PointRepresentation.cxx:66-71`,
-    /// `BRep_PointOnCurveOnSurface.cxx:49-55`).
-    pub fn is_point_on_curve_on_surface_of(
-        &self,
-        pc: &Arc<dyn Curve2d>,
-        s: &Arc<dyn Surface>,
-    ) -> bool {
-        match self {
-            Self::OnCurveOnSurface { pcurve, surface, .. } => {
-                Arc::ptr_eq(pcurve, pc) && Arc::ptr_eq(surface, s)
+            Self::OnCurve { curve, location, .. } => {
+                Arc::ptr_eq(curve, c) && location.is_equal(relative)
             }
             _ => false,
         }
     }
 
-    /// `IsPointOnSurface(S, L)` (`BRep_PointRepresentation.cxx:74-78`,
-    /// `BRep_PointOnSurface.cxx:56-62`).
-    pub fn is_point_on_surface_of(&self, s: &Arc<dyn Surface>) -> bool {
+    /// `IsPointOnCurveOnSurface(PC, S, L)`
+    /// (`BRep_PointOnCurveOnSurface.cxx:49-55`).
+    pub fn is_point_on_curve_on_surface_of(
+        &self,
+        pc: &Arc<dyn Curve2d>,
+        s: &Arc<dyn Surface>,
+        relative: &TopLocLocation,
+    ) -> bool {
         match self {
-            Self::OnSurface { surface, .. } => Arc::ptr_eq(surface, s),
+            Self::OnCurveOnSurface {
+                pcurve,
+                surface,
+                location,
+                ..
+            } => {
+                Arc::ptr_eq(pcurve, pc)
+                    && Arc::ptr_eq(surface, s)
+                    && location.is_equal(relative)
+            }
+            _ => false,
+        }
+    }
+
+    /// `IsPointOnSurface(S, L)` (`BRep_PointOnSurface.cxx:56-62`).
+    pub fn is_point_on_surface_of(
+        &self,
+        s: &Arc<dyn Surface>,
+        relative: &TopLocLocation,
+    ) -> bool {
+        match self {
+            Self::OnSurface {
+                surface, location, ..
+            } => Arc::ptr_eq(surface, s) && location.is_equal(relative),
             _ => false,
         }
     }

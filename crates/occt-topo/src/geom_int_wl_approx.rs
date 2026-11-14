@@ -1,20 +1,35 @@
-//! `GeomInt_WLApprox` public surface. Source: `GeomInt_WLApprox.hxx`.
+//! `GeomInt_WLApprox` — `ApproxInt_Approx` instantiated over `IntPatch_WLine`.
 //!
-//! The generated ApproxInt compute-line templates are not instantiated. When
-//! `Perform` is asked for a walking-line segment this module fills the same
-//! `Approx_Data` fields and builds degree-1 multi-curves (the `IsDone()==false`
-//! fallback in `GeomInt_IntSS::MakeCurve`).
+//! Sources:
+//! - `GeomInt_WLApprox.hxx:44-167` (members / public surface)
+//! - `GeomInt_WLApprox_0.cxx:39-98` (`#define TheWLine IntPatch_WLine` …
+//!   `#include <ApproxInt_Approx.gxx>`)
+//!
+//! The `.gxx` body is [`crate::approx_int::ApproxIntApprox`]; this file is the
+//! `TheWLine = IntPatch_WLine` thin wrapper, the same shape as
+//! [`crate::brep_approx::BRepApproxApprox`].
+//!
+//! UNPORTED:
+//! - `GeomInt_ThePrmPrmSvSurfacesOfWLApprox` /
+//!   `GeomInt_TheImpPrmSvSurfacesOfWLApprox` surface-pair densifiers. The
+//!   two-surface `Perform` arm therefore runs the `ptrsvsurf == NULL` path
+//!   (`ApproxInt_Approx.gxx:183-218`) over the existing walking-line samples.
 
 use std::sync::Arc;
 
+use occt_core::approx::ApproxParametrizationType;
+use occt_core::gp::{GpPnt, GpPnt2d};
+use occt_geom::app_par_curves::multi_bspline_curve::MultiBSpCurve as AppMultiBSpCurve;
+use occt_geom::bspline_curve::GeomBSplineCurve;
 use occt_geom::Curve;
+use occt_geom2d::bspline_curve::Geom2dBSplineCurve;
 use occt_geom2d::curve::Curve2d;
-
-use crate::geom_int::intss_bspline::{int_ss_make_bspline, int_ss_make_bspline2d};
-use crate::int_tools_wline::WLine;
 use occt_geom::Surface;
 
-/// `Approx_ParametrizationType`.
+use crate::approx_int::{ApproxIntApprox, LineSource};
+use crate::int_tools_wline::{PntOn2S, WLine};
+
+/// `Approx_ParametrizationType` as carried by `GeomInt_WLApprox::Approx_Data`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParametrizationType {
     #[default]
@@ -23,90 +38,73 @@ pub enum ParametrizationType {
     IsoParametric,
 }
 
-struct ApproxData {
-    bezier_approx: bool,
-    xo: f64,
-    yo: f64,
-    zo: f64,
-    u1o: f64,
-    v1o: f64,
-    u2o: f64,
-    v2o: f64,
-    approx_xyz: bool,
-    approx_u1v1: bool,
-    approx_u2v2: bool,
-    indicemin: i32,
-    indicemax: i32,
-    nb_pnt_max: i32,
-    parametrization: ParametrizationType,
-}
-
-impl Default for ApproxData {
-    fn default() -> Self {
-        Self {
-            bezier_approx: true,
-            xo: 0.0,
-            yo: 0.0,
-            zo: 0.0,
-            u1o: 0.0,
-            v1o: 0.0,
-            u2o: 0.0,
-            v2o: 0.0,
-            approx_xyz: true,
-            approx_u1v1: true,
-            approx_u2v2: true,
-            indicemin: 0,
-            indicemax: 0,
-            nb_pnt_max: 30,
-            parametrization: ParametrizationType::ChordLength,
+impl ParametrizationType {
+    fn to_approx(self) -> ApproxParametrizationType {
+        match self {
+            Self::ChordLength => ApproxParametrizationType::ChordLength,
+            Self::Centripetal => ApproxParametrizationType::Centripetal,
+            Self::IsoParametric => ApproxParametrizationType::IsoParametric,
         }
     }
 }
 
-/// One approximated multi-curve (`AppParCurves_MultiBSpCurve` payload).
+/// `IntPatch_WLine` as `TheWLine` / `LineSource` for `ApproxInt_MultiLine`.
+impl LineSource for WLine {
+    fn nb_pnts(&self) -> i32 {
+        WLine::nb_pnts(self)
+    }
+
+    fn point(&self, index: i32) -> PntOn2S {
+        *WLine::point(self, index)
+    }
+
+    fn from_points(points: Vec<PntOn2S>) -> Self {
+        let mut w = WLine::new();
+        w.points = points;
+        w
+    }
+
+    fn empty() -> Self {
+        WLine::new()
+    }
+}
+
+/// One approximated multi-curve projected for GeomInt / ShapeAlgo callers.
+///
+/// Built from `AppParCurves_MultiBSpCurve` (`GeomInt_WLApprox::Value`).
 #[derive(Clone)]
 pub struct MultiBSpCurve {
     pub curve3d: Option<Arc<dyn Curve>>,
     pub curve2d_s1: Option<Arc<dyn Curve2d>>,
     pub curve2d_s2: Option<Arc<dyn Curve2d>>,
-    pub poles3d: Vec<occt_core::gp::GpPnt>,
-    pub poles2d_s1: Vec<occt_core::gp::GpPnt2d>,
-    pub poles2d_s2: Vec<occt_core::gp::GpPnt2d>,
+    pub poles3d: Vec<GpPnt>,
+    pub poles2d_s1: Vec<GpPnt2d>,
+    pub poles2d_s2: Vec<GpPnt2d>,
+    /// Distinct knots (`AppParCurves_MultiBSpCurve::Knots`).
     pub knots: Vec<f64>,
+    /// Multiplicities (`AppParCurves_MultiBSpCurve::Multiplicities`).
+    pub mults: Vec<i32>,
+    /// `AppParCurves_MultiBSpCurve::Degree`.
+    pub degree: i32,
 }
 
 /// `GeomInt_WLApprox`.
 pub struct WlApprox {
-    with_tangency: bool,
-    tol3d: f64,
-    tol2d: f64,
-    deg_min: i32,
-    deg_max: i32,
-    nb_iter_max: i32,
-    tol_reached3d: f64,
-    tol_reached2d: f64,
-    data: ApproxData,
-    done: bool,
-    curves: Vec<MultiBSpCurve>,
+    driver: ApproxIntApprox,
+    cached: Option<MultiBSpCurve>,
 }
 
 impl WlApprox {
+    /// `GeomInt_WLApprox()` (`ApproxInt_Approx.gxx:164-181`).
     pub fn new() -> Self {
         Self {
-            with_tangency: true,
-            tol3d: 1.0e-7,
-            tol2d: 1.0e-7,
-            deg_min: 4,
-            deg_max: 8,
-            nb_iter_max: 0,
-            tol_reached3d: 0.0,
-            tol_reached2d: 0.0,
-            data: ApproxData::default(),
-            done: false,
-            curves: Vec::new(),
+            driver: ApproxIntApprox::new(),
+            cached: None,
         }
     }
 
+    /// `SetParameters` (`gxx:398-428`).
+    #[allow(clippy::too_many_arguments)]
     pub fn set_parameters(
         &mut self,
         tol3d: f64,
@@ -118,16 +116,52 @@ impl WlApprox {
         approx_with_tangency: bool,
         parametrization: ParametrizationType,
     ) {
-        self.tol3d = tol3d;
-        self.tol2d = tol2d;
-        self.deg_min = deg_min;
-        self.deg_max = deg_max;
-        self.nb_iter_max = nb_iter_max;
-        self.with_tangency = approx_with_tangency;
-        self.data.nb_pnt_max = nb_pnt_max;
-        self.data.parametrization = parametrization;
+        self.driver.set_parameters(
+            tol3d,
+            tol2d,
+            deg_min,
+            deg_max,
+            nb_iter_max,
+            nb_pnt_max,
+            approx_with_tangency,
+            parametrization.to_approx(),
+        );
     }
 
+    /// `Perform(aLine, ApproxXYZ, ApproxU1V1, ApproxU2V2, indicemin, indicemax)`
+    /// (`gxx:183-218`, `GeomInt_WLApprox.hxx:89-94`).
+    pub fn perform_line(
+        &mut self,
+        line: &WLine,
+        approx_xyz: bool,
+        approx_u1v1: bool,
+        approx_u2v2: bool,
+        indicemin: i32,
+        indicemax: i32,
+    ) {
+        self.cached = None;
+        self.driver.perform_line(
+            line,
+            approx_xyz,
+            approx_u1v1,
+            approx_u2v2,
+            indicemin,
+            indicemax,
+        );
+        if self.driver.is_done() {
+            self.cached = Some(project_multi(
+                self.driver.value(),
+                approx_xyz,
+                approx_u1v1,
+                approx_u2v2,
+            ));
+        }
+    }
+
+    /// `Perform(Surf1, Surf2, aLine, …)` (`hxx:80-87`).
+    ///
+    /// Surface-pair SvSurfaces densification is UNPORTED; the arm runs the
+    /// line-only `ApproxInt_Approx` path over the walking samples.
     pub fn perform(
         &mut self,
         _surf1: &dyn Surface,
@@ -139,125 +173,48 @@ impl WlApprox {
         indicemin: i32,
         indicemax: i32,
     ) {
-        self.fill_data(line);
-        self.prepare_ds(approx_xyz, approx_u1v1, approx_u2v2, indicemin, indicemax);
-        self.done = false;
-        self.curves.clear();
-        let ifprm = if self.data.indicemin < 1 {
-            1
-        } else {
-            self.data.indicemin
-        };
-        let ilprm = if self.data.indicemax < 1 {
-            line.nb_pnts()
-        } else {
-            self.data.indicemax.min(line.nb_pnts())
-        };
-        if ilprm - ifprm < 1 {
-            return;
-        }
-        let mut poles3d = Vec::new();
-        let mut poles2d_s1 = Vec::new();
-        let mut poles2d_s2 = Vec::new();
-        for i in ifprm..=ilprm {
-            let p = line.point(i);
-            poles3d.push(p.value());
-            let (u1, v1) = p.parameters_on_s1();
-            poles2d_s1.push(occt_core::gp::GpPnt2d::new(u1, v1));
-            let (u2, v2) = p.parameters_on_s2();
-            poles2d_s2.push(occt_core::gp::GpPnt2d::new(u2, v2));
-        }
-        let n = poles3d.len();
-        let mut knots = Vec::with_capacity(n + 2);
-        knots.push(0.0);
-        for i in 0..n {
-            knots.push(i as f64);
-        }
-        knots.push((n - 1) as f64);
-        let c3 = if self.data.approx_xyz {
-            int_ss_make_bspline(line, ifprm, ilprm)
-        } else {
-            None
-        };
-        let c1 = if self.data.approx_u1v1 {
-            int_ss_make_bspline2d(line, ifprm, ilprm, true)
-        } else {
-            None
-        };
-        let c2 = if self.data.approx_u2v2 {
-            int_ss_make_bspline2d(line, ifprm, ilprm, false)
-        } else {
-            None
-        };
-        if c3.is_none() && c1.is_none() && c2.is_none() {
-            return;
-        }
-        self.curves.push(MultiBSpCurve {
-            curve3d: c3,
-            curve2d_s1: c1,
-            curve2d_s2: c2,
-            poles3d,
-            poles2d_s1,
-            poles2d_s2,
-            knots,
-        });
-        self.update_tol_reached();
-        self.done = true;
+        self.perform_line(
+            line,
+            approx_xyz,
+            approx_u1v1,
+            approx_u2v2,
+            indicemin,
+            indicemax,
+        );
     }
 
-    fn fill_data(&mut self, line: &WLine) {
-        if line.nb_pnts() < 1 {
-            return;
-        }
-        let p = line.point(1);
-        self.data.xo = p.p.x();
-        self.data.yo = p.p.y();
-        self.data.zo = p.p.z();
-        self.data.u1o = p.u1;
-        self.data.v1o = p.v1;
-        self.data.u2o = p.u2;
-        self.data.v2o = p.v2;
-        let _ = self.data.bezier_approx;
-    }
-
-    fn prepare_ds(
-        &mut self,
-        approx_xyz_par: bool,
-        approx_u1v1_par: bool,
-        approx_u2v2_par: bool,
-        indicemin: i32,
-        indicemax: i32,
-    ) {
-        self.data.approx_xyz = approx_xyz_par;
-        self.data.approx_u1v1 = approx_u1v1_par;
-        self.data.approx_u2v2 = approx_u2v2_par;
-        self.data.indicemin = indicemin;
-        self.data.indicemax = indicemax;
-    }
-
-    fn update_tol_reached(&mut self) {
-        self.tol_reached3d = self.tol3d;
-        self.tol_reached2d = self.tol2d;
-    }
-
+    /// `IsDone()` (`gxx:472-483`).
     pub fn is_done(&self) -> bool {
-        self.done
+        self.driver.is_done()
     }
 
+    /// `TolReached3d()` (`gxx:458-462`).
     pub fn tol_reached_3d(&self) -> f64 {
-        self.tol_reached3d
+        self.driver.tol_reached_3d()
     }
 
+    /// `TolReached2d()` (`gxx:464-468`).
     pub fn tol_reached_2d(&self) -> f64 {
-        self.tol_reached2d
+        self.driver.tol_reached_2d()
     }
 
+    /// `NbMultiCurves()` (`gxx:432-435`).
     pub fn nb_multi_curves(&self) -> i32 {
-        self.curves.len() as i32
+        if self.cached.is_some() {
+            self.driver.nb_multi_curves()
+        } else {
+            0
+        }
     }
 
-    pub fn value(&self, index: i32) -> Option<&MultiBSpCurve> {
-        self.curves.get((index as usize).saturating_sub(1))
+    /// `Value(Index)` (`gxx:486-498`): `Index` is unused in ApproxInt.
+    pub fn value(&self, _index: i32) -> Option<&MultiBSpCurve> {
+        self.cached.as_ref()
+    }
+
+    /// The underlying `ApproxInt_Approx` driver.
+    pub fn driver(&self) -> &ApproxIntApprox {
+        &self.driver
     }
 }
 
@@ -265,4 +222,78 @@ impl Default for WlApprox {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Project `AppParCurves_MultiBSpCurve` into the GeomInt payload shape.
+fn project_multi(
+    mbsp: &AppMultiBSpCurve,
+    approx_xyz: bool,
+    approx_u1v1: bool,
+    approx_u2v2: bool,
+) -> MultiBSpCurve {
+    let base = mbsp.base();
+    let knots = mbsp.knots().to_vec();
+    let mults = mbsp.multiplicities().to_vec();
+    let degree = mbsp.degree();
+    let deg = degree.max(0) as usize;
+
+    let mut cu = 1i32;
+    let mut poles3d = Vec::new();
+    let mut curve3d = None;
+    if approx_xyz {
+        poles3d = base.curve3d(cu);
+        curve3d = GeomBSplineCurve::from_poles_knots_mults(
+            poles3d.clone(),
+            knots.clone(),
+            mults.clone(),
+            deg,
+        )
+        .ok()
+        .map(|c| Arc::new(c) as Arc<dyn Curve>);
+        cu += 1;
+    }
+
+    let mut poles2d_s1 = Vec::new();
+    let mut curve2d_s1 = None;
+    if approx_u1v1 {
+        poles2d_s1 = base.curve2d(cu);
+        curve2d_s1 = geom2d_from_poles_knots_mults(&poles2d_s1, &knots, &mults, deg)
+            .map(|c| Arc::new(c) as Arc<dyn Curve2d>);
+        cu += 1;
+    }
+
+    let mut poles2d_s2 = Vec::new();
+    let mut curve2d_s2 = None;
+    if approx_u2v2 {
+        poles2d_s2 = base.curve2d(cu);
+        curve2d_s2 = geom2d_from_poles_knots_mults(&poles2d_s2, &knots, &mults, deg)
+            .map(|c| Arc::new(c) as Arc<dyn Curve2d>);
+    }
+
+    MultiBSpCurve {
+        curve3d,
+        curve2d_s1,
+        curve2d_s2,
+        poles3d,
+        poles2d_s1,
+        poles2d_s2,
+        knots,
+        mults,
+        degree,
+    }
+}
+
+fn geom2d_from_poles_knots_mults(
+    poles: &[GpPnt2d],
+    knots: &[f64],
+    mults: &[i32],
+    degree: usize,
+) -> Option<Geom2dBSplineCurve> {
+    if poles.len() < 2 {
+        return None;
+    }
+    let flat = occt_core::bspl::banded_interp::knot_sequence(knots, mults, degree as i32);
+    let xs: Vec<f64> = poles.iter().map(|p| p.x()).collect();
+    let ys: Vec<f64> = poles.iter().map(|p| p.y()).collect();
+    Geom2dBSplineCurve::new(xs, ys, flat, degree).ok()
 }

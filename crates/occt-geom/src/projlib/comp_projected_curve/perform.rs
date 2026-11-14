@@ -1,7 +1,8 @@
 //! `ProjLib_CompProjectedCurve::ShallowCopy` / `Perform`.
 //!
 //! Source: `ModelingData/TKGeomBase/ProjLib/ProjLib_CompProjectedCurve.cxx`
-//! `ShallowCopy` `cxx:630-656`, `Perform` `cxx:1229-1408` (OCCT 8.0.0).
+//! `ShallowCopy` `cxx:630-656`, `Perform` `cxx:1229-1408`, `Trim`
+//! `cxx:2095-2103` (OCCT 8.0.0).
 //!
 //! `Perform` walks the continuous parts built by [`super::init::Init`]:
 //!
@@ -40,6 +41,7 @@ use crate::approx::curve_on_surface::ApproxCurveOnSurface;
 use crate::curve::Curve;
 use crate::rectangular_trimmed::GeomRectangularTrimmedSurface;
 use crate::surface::Surface;
+use crate::trimmed::GeomTrimmedCurveBasis;
 
 use super::adaptor::ProjectedCurve2d;
 use super::CompProjectedCurve;
@@ -77,6 +79,24 @@ impl CompProjectedCurve {
             result_3d_curve: Vec::new(),
             result_2d_curve: Vec::new(),
         }
+    }
+
+    /// `Trim(First, Last, Tol)` (`cxx:2095-2103`):
+    /// `HCompProjectedCurve(*this)` then `Load(mySurface)` and
+    /// `Load(myCurve->Trim(First, Last, Tol))`, returned as
+    /// `Adaptor2d_Curve2d` ([`ProjectedCurve2d`]).
+    ///
+    /// `Tol` is unused by `GeomAdaptor_Curve::Trim` (`GeomAdaptor_Curve.cxx:302-315`);
+    /// the port keeps the parameter for call-site parity.
+    pub fn trim(&self, first: f64, last: f64, _tol: f64) -> ProjectedCurve2d {
+        let mut hcs = self.shallow_copy();
+        if let Some(s) = self.surface.clone() {
+            hcs.load_surface(s);
+        }
+        if let Some(c) = self.curve.clone() {
+            hcs.load_curve(Arc::new(GeomTrimmedCurveBasis::new(c, first, last)));
+        }
+        ProjectedCurve2d::new(hcs)
     }
 
     /// `Perform()` (`cxx:1229-1408`).

@@ -1,0 +1,13 @@
+---
+description: Prefer codegraph over whole-repo graphify for navigation
+alwaysApply: true
+---
+
+# Code navigation
+
+- Use **codegraph** (`codegraph_explore`) for architecture, "where is X", and
+  pre-edit orientation. Do not require `graphify query` / `graphify update`.
+- Do **not** run `graphify update .` on the whole repo after edits. Whole-repo
+  `graphify-out/graph.json` is too large and expensive for this monorepo.
+- If graphify is used at all, scope to one crate and skip cluster/viz; prefer
+  deleting stale `graphify-out/` over rebuilding it.

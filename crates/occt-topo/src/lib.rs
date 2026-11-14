@@ -93,6 +93,8 @@ pub mod brep_sweep;
 pub mod brep_measure;
 // Phase 4 modules.
 pub mod brep_builder_api;
+pub mod brep_builder_api_gtransform;
+pub mod brep_builder_api_nurbs_convert;
 pub mod brep_fillet_api;
 pub mod fillet_surf;
 pub mod fillet;

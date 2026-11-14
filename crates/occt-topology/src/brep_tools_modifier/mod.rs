@@ -16,12 +16,16 @@
 //! pcurves of the rebuilt edges through `NewCurve2d`
 //! (`BRepTools_Modifier.cxx:397-587`).
 
+mod gtrsf_modification;
 mod modification;
 mod modifier;
 mod new_info;
+mod nurbs_convert_modification;
 mod rebuild;
 mod trsf_modification;
 
+pub use gtrsf_modification::*;
 pub use modification::*;
 pub use modifier::*;
+pub use nurbs_convert_modification::*;
 pub use trsf_modification::*;

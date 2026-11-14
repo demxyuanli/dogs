@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 pub mod adaptor_surface_of_linear_extrusion;
+pub mod adaptor_surface_of_revolution;
+pub mod geom_hash;
 pub mod curve;
 pub mod bspline_curve;
 pub mod interp_curve;
@@ -65,6 +67,10 @@ pub use offset_surface::GeomOffsetSurface;
 pub mod rectangular_trimmed;
 pub use rectangular_trimmed::GeomRectangularTrimmedSurface;
 pub mod geom_adaptor_local;
+pub mod geom_adaptor_transformed_curve;
+pub mod geom_adaptor_transformed_surface;
+pub use geom_adaptor_transformed_curve::GeomAdaptorTransformedCurve;
+pub use geom_adaptor_transformed_surface::GeomAdaptorTransformedSurface;
 pub mod geom_abs_curve_type;
 pub mod projlib_project_on_plane;
 pub mod geom_bnd_lib;
@@ -84,6 +90,11 @@ pub mod extrema_ss;
 pub mod intana;
 pub mod gcpnts;
 pub mod convert_bspl;
+pub mod geom_convert;
+pub use geom_convert::{
+    compute_curve, ConvType, CurveToAnaCurve, FuncConeLSDist, FuncCylinderLSDist,
+    FuncSphereLSDist, SurfToAnaSurf,
+};
 pub mod convert_approx_curve;
 pub use convert_approx_curve::GeomConvertApproxCurve;
 pub mod convert_approx_surface;
@@ -102,6 +113,7 @@ pub use approx_curvilinear_parameter::CurvilinearParameter;
 pub mod approx_sweep_approximation;
 pub use approx_sweep_approximation::ApproxSweepApproximation;
 pub mod geom_api_points_to_bspline;
+pub mod geom_api_points_to_bspline_surface;
 pub mod geom_lib;
 pub mod geom_proj_lib;
 pub mod geom_lib_extend_curve;
@@ -111,6 +123,8 @@ pub mod geom_lib_extend_surf;
 pub mod geom_lib_check_bspline;
 pub mod geom_lib_is_planar_surface;
 pub mod geom_lib_same_range_2d;
+pub mod geom_lib_g_transform_2d;
+pub use geom_lib_g_transform_2d::g_transform_2d;
 pub mod geom_lprop;
 pub mod gprop_pequation;
 pub mod hermit;
@@ -122,6 +136,11 @@ pub mod app_def;
 pub mod approx;
 pub mod check_curve_on_surface;
 pub use check_curve_on_surface::CheckCurveOnSurface;
+pub use geom_hash::{
+    AxisPlacementHasher, CurveHasher, DirectionHasher, PointHasher, Polygon2DHasher,
+    Polygon3DHasher, PolygonOnTriHashKey, PolygonOnTriHasher, SurfaceHasher, TriangulationHasher,
+    VectorHasher,
+};
 pub mod law;
 pub mod plate;
 pub mod geom_plate;

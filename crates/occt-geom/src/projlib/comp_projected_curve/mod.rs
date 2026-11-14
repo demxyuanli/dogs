@@ -17,16 +17,14 @@
 //!   (`cxx:1810-2092`),
 //! - [`adaptor`]: the `Adaptor2d_Curve2d` view of the projection that
 //!   `Perform` hands to `Approx_CurveOnSurface`,
-//! - [`perform`]: `ShallowCopy` and `Perform` (`cxx:630-656`,
-//!   `cxx:1229-1408`).
+//! - [`perform`]: `ShallowCopy`, `Perform`, and `Trim` (`cxx:630-656`,
+//!   `cxx:1229-1408`, `cxx:2095-2103`).
 //!
 //! `mySequence` holds one `NCollection_HSequence<gp_Pnt>` per continuous part
 //! (`hxx:255`); the port stores `Vec<Vec<GpPnt>>`, with OCCT's 1-based
 //! `Value(i)` at `[i - 1]`.
 //!
 //! UNPORTED sections, with the OCCT lines they occupy:
-//! - `Trim` (`cxx:2095-2103`): needs `Adaptor2d_Curve2d`, which the port does
-//!   not model.
 //! - `GetSequence` (`cxx:1758-1762`) has no Rust analogue; [`CompProjectedCurve::part`]
 //!   exposes one part at a time.
 

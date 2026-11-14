@@ -15,10 +15,6 @@
 //!   SurfaceOfExtrusion` block (`cxx:676-692`), so with `myMaxDist <= 0` the
 //!   extrema-based initial point search is skipped entirely (`cxx:744`). The
 //!   port keeps that structure verbatim.
-//! - `Extrema_ExtCS::IsParallel()` (`cxx:744`) is UNPORTED (the port's
-//!   curve-surface extrema do not carry the flag, see
-//!   `extrema_surf::curve_surface_extrema_all`); the port takes the
-//!   non-parallel arm.
 //! - `mySequence` indices are 1-based in OCCT; `[i - 1]` here.
 
 use occt_core::gp::GpPnt;
@@ -26,7 +22,7 @@ use occt_core::kernel::geomabs::SurfaceType;
 use occt_core::precision::{CONFUSION, PCONFUSION};
 
 use crate::approx_same_parameter::{u_resolution, v_resolution};
-use crate::extrema_surf::curve_surface_extrema_all;
+use crate::extrema_cs::ExtCS;
 use crate::projlib::projected_curve::surface_type;
 use crate::projlib::prj_resolve::PrjResolve;
 
@@ -54,17 +50,18 @@ impl CompProjectedCurve {
         let c = curve.as_ref();
 
         // `Extrema_ExtCS CExt(*myCurve, *mySurface, aTolExt, aTolExt)`
-        // (`cxx:669`). `CExt.IsDone() && CExt.NbExt()` is a non-empty result.
-        let cext = curve_surface_extrema_all(c, s);
+        // (`cxx:669`). `aTolExt = Precision::PConfusion()` (`cxx:668`).
+        let a_tol_ext = PCONFUSION;
+        let cext = ExtCS::with_curve_surface(c, s, a_tol_ext, a_tol_ext);
         let mut nend = 0usize;
-        if !cext.is_empty() {
+        if cext.is_done() && cext.nb_ext() > 0 {
             // Search for the minimum solution. Avoid usage of extrema result
             // that can be wrong for extrusion (`cxx:673-693`).
             if self.max_dist > 0.0 && surface_type(s) != SurfaceType::SurfaceOfExtrusion {
-                let mut min_val2 = cext[0].distance * cext[0].distance;
-                nend = cext.len();
-                for e in cext.iter().skip(1) {
-                    let d2 = e.distance * e.distance;
+                let mut min_val2 = cext.square_distance(1);
+                nend = cext.nb_ext();
+                for i in 2..=nend {
+                    let d2 = cext.square_distance(i);
                     if d2 < min_val2 {
                         min_val2 = d2;
                     }
@@ -113,12 +110,12 @@ impl CompProjectedCurve {
                 let mut cpoint = GpPnt::zero();
 
                 // Search an initial point in the list of Extrema Curve-Surface
-                // (`cxx:744-765`). `Extrema_ExtCS::IsParallel` is UNPORTED.
-                if nend != 0 {
-                    for e in cext.iter().take(nend) {
-                        let par_t = e.u1;
-                        let par_u = e.u2;
-                        let par_v = e.v2.unwrap_or(0.0);
+                // (`cxx:744-765`): gated by `!CExt.IsParallel()`.
+                if nend != 0 && !cext.is_parallel() {
+                    for i in 1..=nend {
+                        let (p1, p2) = cext.points(i);
+                        let par_t = p1.parameter();
+                        let (par_u, par_v) = p2.parameter();
                         a_prj_ps.perform(
                             par_t,
                             par_u,
@@ -136,7 +133,7 @@ impl CompProjectedCurve {
                             t = par_t;
                             u = par_u;
                             v = par_v;
-                            cpoint = e.p1;
+                            cpoint = *p1.value();
                             initpoint = true;
                             break;
                         }

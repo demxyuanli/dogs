@@ -17,12 +17,12 @@
 //! representation list stays in lockstep with the parameter writes that used to
 //! live in unrelated modules.
 //!
-//! `TopLoc_Location` is unported, so the `L` of the OCCT signatures has no
-//! counterpart: `IsCurveOnSurface(S, L)` reduces to the surface handle identity
-//! and the representation entries carry no location of their own.
+//! Point-representation locations follow OCCT: `L = E.Location().Predivided(V.Location())`
+//! then `LGCloc = L * GC->Location()` (`cxx:1238`, `:1288-1299`).
 
 use std::sync::Arc;
 
+use occt_core::toploc::TopLocLocation;
 use occt_geom::Surface;
 
 use crate::abs::{Orientation, ShapeType};
@@ -68,15 +68,22 @@ pub fn update_vertex_on_edge(
         Orientation::Forward => reg.set_ranges_all(e, par, last),
         Orientation::Reversed => reg.set_ranges_all(e, first, par),
         _ => {
+            // `cxx:1238`: `L = E.Location().Predivided(V.Location())`.
+            let edge_rel = e.location().predivided(v.location());
             // `cxx:1272-1304`: every representation of the edge.
             let core = v.tshape.write().expect("poisoned TShape lock");
             let mut core = core;
             let vertex_core = core.vertex_core_mut();
             if let Some(c) = reg.edge_curve(e) {
-                vertex_core.update_point_on_curve(par, &c);
+                // `cxx:1288-1293`: `LGCloc = L * GC->Location()`.
+                let gc_loc = reg.edge_curve3d_location(e);
+                let lgcloc = edge_rel.multiplied(&gc_loc);
+                vertex_core.update_point_on_curve(par, &c, lgcloc);
             }
-            for (surface, pc, _, _) in reg.edge_pcurve_reps(e) {
-                vertex_core.update_point_on_curve_on_surface(par, &pc, &surface);
+            for (surface, pc, _, _, gc_loc) in reg.edge_pcurve_reps_with_location(e) {
+                // `cxx:1288-1299`: `LGCloc = L * GCloc`.
+                let lgcloc = edge_rel.multiplied(&gc_loc);
+                vertex_core.update_point_on_curve_on_surface(par, &pc, &surface, lgcloc);
             }
             drop(core);
             reg.set_vertex_parameter_on_edge(e, v, par);
@@ -109,10 +116,9 @@ pub fn update_vertex_on_edge(
 /// that reaches the end throws `Standard_DomainError("BRep_Builder:: no
 /// pcurve")` (`cxx:1400-1403`), the `Err` of the port.
 ///
-/// In the port the p-curve representations are keyed by the surface handle
-/// (`GeometryRegistry::edge_pcurves`), so `IsCurveOnSurface(S, L)` is that
-/// handle identity, and the range write goes through
-/// `set_pcurve_range_on_surface`.
+/// Convenience form of [`update_vertex_on_edge_on_surface_at`]: matches by
+/// surface handle only (historical port behaviour) and stores the point
+/// representation with `E.Location().Predivided(V.Location()) * GC.Location()`.
 pub fn update_vertex_on_edge_on_surface(
     v: &TopoShape,
     par: f64,
@@ -126,8 +132,9 @@ pub fn update_vertex_on_edge_on_surface(
     }
     let reg = GeometryRegistry::global();
     let ori = vertex_orientation_in_edge(v, e);
+    let edge_rel = e.location().predivided(v.location());
     let mut matched = false;
-    for (rep_surface, pc, first, last) in reg.edge_pcurve_reps(e) {
+    for (rep_surface, pc, first, last, gc_loc) in reg.edge_pcurve_reps_with_location(e) {
         if !Arc::ptr_eq(&rep_surface, surface) {
             continue;
         }
@@ -135,8 +142,62 @@ pub fn update_vertex_on_edge_on_surface(
             Orientation::Forward => reg.set_pcurve_range_on_surface(e, surface, par, last),
             Orientation::Reversed => reg.set_pcurve_range_on_surface(e, surface, first, par),
             _ => {
+                let lgcloc = edge_rel.multiplied(&gc_loc);
                 let mut ts = v.tshape.write().expect("poisoned TShape lock");
-                ts.vertex_core_mut().update_point_on_curve_on_surface(par, &pc, surface);
+                ts.vertex_core_mut()
+                    .update_point_on_curve_on_surface(par, &pc, surface, lgcloc);
+                drop(ts);
+                v.tshape.write().expect("poisoned TShape lock").set_modified(true);
+            }
+        }
+        matched = true;
+        break;
+    }
+    // `cxx:1400-1403`.
+    if !matched {
+        return Err("BRep_Builder:: no pcurve".into());
+    }
+    // `cxx:1405-1407`.
+    reg.raise_vertex_tolerance(v, tol);
+    e.tshape.write().expect("poisoned TShape lock").set_modified(true);
+    Ok(())
+}
+
+/// `UpdateVertex(V, Par, E, S, L, Tol)` with absolute `L`
+/// (`BRep_Builder.cxx:1314-1408`): match `IsCurveOnSurface(S, L)` (`cxx:1380`),
+/// store with `L.Predivided(V.Location())` (`cxx:1332`, `:1394`).
+pub fn update_vertex_on_edge_on_surface_at(
+    v: &TopoShape,
+    par: f64,
+    e: &TopoShape,
+    surface: &Arc<dyn Surface>,
+    location: TopLocLocation,
+    tol: f64,
+) -> Result<(), String> {
+    // `cxx:1327-1330`.
+    if occt_core::precision::Precision::is_infinite(par) {
+        return Err("BRep_Builder::Infinite parameter".into());
+    }
+    let reg = GeometryRegistry::global();
+    let ori = vertex_orientation_in_edge(v, e);
+    let relative = location.predivided(v.location());
+    let mut matched = false;
+    for (rep_surface, pc, first, last, gc_loc) in reg.edge_pcurve_reps_with_location(e) {
+        // `cxx:1380`: `IsCurveOnSurface(S, L)` compares absolute `L`.
+        if !Arc::ptr_eq(&rep_surface, surface) || !gc_loc.is_equal(&location) {
+            continue;
+        }
+        match ori {
+            Orientation::Forward => reg.set_pcurve_range_on_surface(e, surface, par, last),
+            Orientation::Reversed => reg.set_pcurve_range_on_surface(e, surface, first, par),
+            _ => {
+                let mut ts = v.tshape.write().expect("poisoned TShape lock");
+                ts.vertex_core_mut().update_point_on_curve_on_surface(
+                    par,
+                    &pc,
+                    surface,
+                    relative.clone(),
+                );
                 drop(ts);
                 v.tshape.write().expect("poisoned TShape lock").set_modified(true);
             }
@@ -169,9 +230,12 @@ pub fn update_vertex_on_face(
     let Some(surface) = BRepTool::face_surface(&crate::shape::Face(face.clone())) else {
         return Err("BRep_Builder::UpdateVertex: face has no surface".into());
     };
+    // `cxx:1430-1432`: `L = Surface(F, L).Predivided(Ve.Location())`.
+    let relative = face.location().predivided(v.location());
     {
         let mut ts = v.tshape.write().expect("poisoned TShape lock");
-        ts.vertex_core_mut().update_point_on_surface(u, vv, &surface);
+        ts.vertex_core_mut()
+            .update_point_on_surface(u, vv, &surface, relative);
     }
     let reg = GeometryRegistry::global();
     reg.raise_vertex_tolerance(v, tol);

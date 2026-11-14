@@ -126,6 +126,28 @@ impl Modifier {
                     reg.set_same_parameter(out, reg.same_parameter(s));
                     reg.set_same_range(out, reg.same_range(s));
                 }
+                // `cxx:313-327`: `NewPolygon` write-back. Runs after the
+                // `NewCurve` arm so a polygon-only edge can still rebuild
+                // (`cxx:321-325`) and an already-copied edge is updated in
+                // place (`cxx:317-319`).
+                if let Some(poly) = m.new_polygon(s) {
+                    if rebuild {
+                        let edge = Edge(
+                            result
+                                .clone()
+                                .expect("NewCurve arm always builds a shape when rebuild"),
+                        );
+                        // `B.UpdateEdge(result, aPolygon, S.Location())` (`cxx:319`).
+                        b.update_edge_polygon3d_at(&edge, Some(poly), s.location().clone());
+                    } else {
+                        // `B.MakeEdge(result, aPolygon); result.Location(S.Location())`
+                        // (`cxx:323-324`).
+                        let mut edge = b.make_edge_polygon(poly);
+                        edge.0.set_location(s.location());
+                        result = Some(edge.0);
+                    }
+                    rebuild = true;
+                }
             }
             _ => {}
         }
@@ -252,6 +274,7 @@ impl Modifier {
         m: &dyn Modification,
     ) -> Result<(), String> {
         let reg = GeometryRegistry::global();
+        let b = TopoBuilder::new();
         let face = s;
         // `cxx:402-406`: `fcor` is the *source* face orientation with
         // INTERNAL/EXTERNAL folded to FORWARD.
@@ -260,16 +283,18 @@ impl Modifier {
             fcor = Orientation::Forward;
         }
         let out_face_key = GeometryRegistry::shape_key(out);
-        let Some(out_surface) = reg.face_surface(out) else {
-            return Ok(());
-        };
+        // Surface is optional: a triangulation-only face still runs the
+        // polygon-on-triangulation arm (`cxx:540-577`).
+        let out_surface = reg.face_surface(out);
         for edge in explorer_shapes(&face.oriented(fcor), ShapeType::Edge) {
             let mapped_edge = self
                 .mapped(&edge)
                 .ok_or_else(|| "BRepTools_Modifier::Rebuild: unbound edge".to_string())?;
-            // `cxx:416-422`.
+            // `cxx:408-538`.
             if the_new_geom {
-                if let Some(curve2d) = m.new_curve2d(&edge, face, &mapped_edge, out) {
+                if let (Some(out_surface), Some(curve2d)) =
+                    (out_surface.as_ref(), m.new_curve2d(&edge, face, &mapped_edge, out))
+                {
                     // `cxx:433-473`: a true seam edge of this face, or an edge
                     // shared by two faces built on the same surface (OCC21772).
                     let mut is_closed = false;
@@ -308,14 +333,19 @@ impl Modifier {
                         } else {
                             vec![curve2d, first_pc]
                         };
-                        reg.set_edge_pcurves_on_surface(&cur_e, &out_surface, pair, 0.0);
+                        reg.set_edge_pcurves_on_surface(&cur_e, out_surface, pair, 0.0);
                         // `currcurv = BRep_Tool::CurveOnSurface(CurE, CurF, f, l); B.Range(CurE, f, l);`
                         if let Some((f, l)) = reg.pcurve_range(&cur_e, out_face_key) {
                             reg.set_ranges_all(&cur_e, f, l);
                         }
                     } else {
                         // `cxx:508`: `B.UpdateEdge(myMap(ex.Current()), curve2d, result, 0.)`.
-                        reg.update_edge_pcurve_on_surface(&mapped_edge, &out_surface, Some(curve2d), 0.0);
+                        reg.update_edge_pcurve_on_surface(
+                            &mapped_edge,
+                            out_surface,
+                            Some(curve2d),
+                            0.0,
+                        );
                     }
 
                     // `cxx:511-545`: a pcurve-only edge has no 3D curve, so
@@ -329,18 +359,76 @@ impl Modifier {
                             }
                             let local_v = self
                                 .mapped(&vertex)
-                                .ok_or_else(|| "BRepTools_Modifier::Rebuild: unbound vertex".to_string())?
+                                .ok_or_else(|| {
+                                    "BRepTools_Modifier::Rebuild: unbound vertex".to_string()
+                                })?
                                 .oriented(vtxrelat);
                             update_vertex(&local_v, param, &mapped_edge, tol);
                         }
                     }
                 }
             }
-            // `cxx:548-585`: "Copy polygon on triangulation" — UNPORTED. The
-            // port keeps no `Poly_PolygonOnTriangulation`
-            // (`BRepTools_Modification.hxx:91-94`, see `modification.rs`), so
-            // `NewPolygonOnTriangulation` and the two `B.UpdateEdge` seam
-            // overloads have no counterpart.
+            // `cxx:540-577`: "Copy polygon on triangulation".
+            let mut poly1 = m.new_polygon_on_triangulation(&edge, face);
+            let mut poly2 = None;
+            let mut a_new_pon_t = poly1.is_some();
+            let src_edge = Edge(edge.clone());
+            let src_face = Face(face.clone());
+            if crate::brep_tools::is_really_closed(&src_edge, &src_face) {
+                // `cxx:543-554`: reverse the source edge to fetch the seam dual.
+                let mut edge_rev = edge.clone();
+                edge_rev.reverse();
+                poly2 = m.new_polygon_on_triangulation(&edge_rev, face);
+                a_new_pon_t = a_new_pon_t || poly2.is_some();
+                if poly1.is_none() {
+                    if let Some(p2) = poly2.take() {
+                        poly1 = Some(p2);
+                    }
+                }
+            }
+            if a_new_pon_t {
+                // `cxx:558-560`: triangulation of the *mapped* face; this port
+                // keeps no separate triangulation location on `FaceGeomCore`,
+                // so `aLocation` is the face location (`BRep_Tool::Triangulation`
+                // answers `F.Location()` when the TFace location is identity).
+                let Some(mapped_face) = Face::wrap(out.clone()) else {
+                    continue;
+                };
+                let Some(new_face_tria) = BRepTool::face_triangulation(&mapped_face) else {
+                    continue;
+                };
+                let a_location = out.location().clone();
+                let Some(new_edge) = Edge::wrap(mapped_edge.clone()) else {
+                    continue;
+                };
+                match (poly1, poly2) {
+                    (Some(p1), None) => {
+                        // `cxx:562-564`.
+                        b.update_edge_polygon_on_triangulation_at(
+                            &new_edge,
+                            p1,
+                            new_face_tria,
+                            a_location,
+                        );
+                    }
+                    (Some(p1), Some(p2)) => {
+                        // `cxx:568-575`: FORWARD keeps (p1, p2); REVERSED swaps.
+                        let (a, b_poly) = if edge.orientation() == Orientation::Forward {
+                            (p1, p2)
+                        } else {
+                            (p2, p1)
+                        };
+                        b.update_edge_polygons_on_triangulation_at(
+                            &new_edge,
+                            a,
+                            Some(b_poly),
+                            new_face_tria,
+                            a_location,
+                        );
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(())
     }

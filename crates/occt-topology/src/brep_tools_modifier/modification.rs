@@ -8,21 +8,18 @@
 //! default "not modified" (`BRepTools_Modification.cxx:20-40`) are trait
 //! defaults here.
 //!
-//! UNPORTED (no data model in this port):
-//! - `NewPolygon` (`BRepTools_Modification.hxx:87`) — `EdgeGeom` keeps no
-//!   `Poly_Polygon3D` (`tgeometry::EdgeGeom`), the same gap recorded in
-//!   `bop_bop.rs:135-137`.
-//! - `NewPolygonOnTriangulation` (`BRepTools_Modification.hxx:91-94`) —
-//!   `EdgePcurves` keeps no `Poly_PolygonOnTriangulation`.
-//! Their consumers, `BRepTools_Modifier.cxx:318-332` (copy polygon on the
-//! edge) and `cxx:548-585` (copy polygon on triangulation), are marked at the
-//! corresponding place in `rebuild.rs`.
+//! Mesh consumers in `rebuild.rs` write `NewPolygon` /
+//! `NewPolygonOnTriangulation` back through `TopoBuilder::update_edge_polygon3d`
+//! / `update_edge_polygon_on_triangulation*` (`BRepTools_Modifier.cxx:318-332`,
+//! `:548-585`). `TrsfModification` fills the trait methods when `myCopyMesh` is
+//! set; default bodies answer "not modified"
+//! (`BRepTools_Modification.cxx:20-40`).
 
 use std::sync::Arc;
 
 use occt_core::gp::GpPnt;
 use occt_core::kernel::geomabs::Shape as GeomAbsShape;
-use occt_core::poly::Triangulation;
+use occt_core::poly::{PolyPolygonOnTriangulation, Polygon3D, Triangulation};
 use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, Surface};
 use occt_geom2d::curve::Curve2d;
@@ -100,6 +97,24 @@ pub trait Modification {
 
     /// `NewCurve` (`BRepTools_Modification.hxx:78-81`), pure virtual.
     fn new_curve(&self, e: &TopoShape) -> Option<NewCurveInfo>;
+
+    /// `NewPolygon` (`BRepTools_Modification.hxx:87`). Default "not modified"
+    /// (`BRepTools_Modification.cxx:30-33`).
+    fn new_polygon(&self, e: &TopoShape) -> Option<Arc<Polygon3D>> {
+        let _ = e;
+        None
+    }
+
+    /// `NewPolygonOnTriangulation` (`BRepTools_Modification.hxx:91-94`). Default
+    /// "not modified" (`BRepTools_Modification.cxx:35-40`).
+    fn new_polygon_on_triangulation(
+        &self,
+        e: &TopoShape,
+        f: &TopoShape,
+    ) -> Option<Arc<PolyPolygonOnTriangulation>> {
+        let _ = (e, f);
+        None
+    }
 
     /// `NewPoint` (`BRepTools_Modification.hxx:102`), pure virtual.
     fn new_point(&self, v: &TopoShape) -> Option<NewPointInfo>;

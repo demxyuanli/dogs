@@ -70,8 +70,8 @@ pub(in crate::shhealing) fn project_inside(
 /// (`cxx:1890`, `:1896`, `:1906`, `:1919`) are not modelled, as no caller of
 /// this port reads them.
 pub(in crate::shhealing) struct NotchedCheck {
-    short_num: usize,
-    param: f64,
+    pub(in crate::shhealing) short_num: usize,
+    pub(in crate::shhealing) param: f64,
 }
 
 

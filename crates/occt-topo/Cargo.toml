@@ -28,3 +28,7 @@ path = "examples/mesh_diagnostics.rs"
 [[example]]
 name = "export_data_obj"
 path = "examples/export_data_obj.rs"
+
+[[example]]
+name = "brep_graph_roundtrip"
+path = "examples/brep_graph_roundtrip.rs"

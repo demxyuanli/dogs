@@ -356,12 +356,17 @@ impl Default for VertexGeomCore {
 
 impl VertexGeomCore {
     /// `UpdatePoints(lpr, p, C, L)` (`BRep_Builder.cxx:407-433`): rewrite the
-    /// `Parameter` of the first representation that is a point on `c`, or
+    /// `Parameter` of the first representation that is a point on `(c, L)`, or
     /// append a fresh `BRep_PointOnCurve`.
-    pub fn update_point_on_curve(&mut self, p: f64, c: &Arc<dyn Curve>) {
+    pub fn update_point_on_curve(
+        &mut self,
+        p: f64,
+        c: &Arc<dyn Curve>,
+        location: TopLocLocation,
+    ) {
         use crate::brep_point_representation::PointRepresentation;
         for pr in self.points.iter_mut() {
-            if pr.is_point_on_curve_of(c) {
+            if pr.is_point_on_curve_of(c, &location) {
                 pr.set_parameter(p);
                 return;
             }
@@ -369,6 +374,7 @@ impl VertexGeomCore {
         self.points.push(PointRepresentation::OnCurve {
             curve: Arc::clone(c),
             parameter: p,
+            location,
         });
     }
 
@@ -378,10 +384,11 @@ impl VertexGeomCore {
         p: f64,
         pc: &Arc<dyn occt_geom2d::curve::Curve2d>,
         s: &Arc<dyn Surface>,
+        location: TopLocLocation,
     ) {
         use crate::brep_point_representation::PointRepresentation;
         for pr in self.points.iter_mut() {
-            if pr.is_point_on_curve_on_surface_of(pc, s) {
+            if pr.is_point_on_curve_on_surface_of(pc, s, &location) {
                 pr.set_parameter(p);
                 return;
             }
@@ -390,16 +397,23 @@ impl VertexGeomCore {
             pcurve: Arc::clone(pc),
             surface: Arc::clone(s),
             parameter: p,
+            location,
         });
     }
 
     /// `UpdatePoints(lpr, p1, p2, S, L)` (`BRep_Builder.cxx:466-497`): the
     /// first parameter is written back to the matched representation and the
     /// second through `Parameter2`.
-    pub fn update_point_on_surface(&mut self, p1: f64, p2: f64, s: &Arc<dyn Surface>) {
+    pub fn update_point_on_surface(
+        &mut self,
+        p1: f64,
+        p2: f64,
+        s: &Arc<dyn Surface>,
+        location: TopLocLocation,
+    ) {
         use crate::brep_point_representation::PointRepresentation;
         for pr in self.points.iter_mut() {
-            if pr.is_point_on_surface_of(s) {
+            if pr.is_point_on_surface_of(s, &location) {
                 pr.set_parameter(p1);
                 pr.set_parameter2(p2);
                 return;
@@ -409,6 +423,7 @@ impl VertexGeomCore {
             surface: Arc::clone(s),
             parameter: p1,
             parameter2: p2,
+            location,
         });
     }
 }
@@ -435,6 +450,11 @@ pub struct EdgeGeomCore {
     /// (`Adaptor3d_CurveOnSurface`), because `BRepMesh` tessellates through
     /// `BRepAdaptor_Curve(E, F)` rather than `BRep_Tool::Curve`.
     pub curve3d_null: bool,
+    /// Relative location on the `BRep_Curve3D` representation
+    /// (`BRep_Builder::UpdateEdge(E, C, L)` stores `L.Predivided(E.Location())`,
+    /// `cxx:645-647`). `BRep_Tool::Curve(E, L, ...)` answers
+    /// `E.Location() * GC->Location()` (`cxx:221`).
+    pub curve3d_location: TopLocLocation,
     pub first: f64,
     pub last: f64,
     pub tolerance: f64,
@@ -450,8 +470,13 @@ pub struct EdgeGeomCore {
     /// glTF line primitives create exactly this kind of edge —
     /// `aBuilder.MakeEdge(anEdge, aPoly)` (`RWGltf_GltfJsonParser.cxx:1994-1996`,
     /// `.lxx:43-47`). `BRep_Tool::Curve` stays null for such an edge; the
-    /// polygon is read through `BRep_Tool::Polygon3D` (`BRep_Tool.cxx:723-741`).
+    /// polygon is read through `BRep_Tool::Polygon3D` (`BRep_Tool.cxx:306-325`).
     pub polygon3d: Option<Arc<occt_core::poly::Polygon3D>>,
+    /// Relative location on the `BRep_Polygon3D` representation
+    /// (`BRep_Builder::UpdateEdge(E, P, L)` stores `L.Predivided(E.Location())`,
+    /// `cxx:781-783`). `BRep_Tool::Polygon3D` answers
+    /// `E.Location() * GC->Location()` (`cxx:318`).
+    pub polygon3d_location: TopLocLocation,
     /// The `BRep_PolygonOnTriangulation` / `BRep_PolygonOnClosedTriangulation`
     /// representations, in `BRep_TEdge::myCurves` append order
     /// (`BRep_Builder::UpdateEdge(E, P, T, L)`, `BRep_Builder.cxx:790-832`, and
@@ -469,6 +494,9 @@ pub struct EdgeGeomCore {
     /// reading this slot answers `None` exactly as OCCT does for an edge that
     /// was never meshed.
     pub polygons_on_triangulation: Vec<PolygonOnTriangulationRepr>,
+    /// `BRep_PolygonOnSurface` / `BRep_PolygonOnClosedSurface` representations
+    /// (`BRep_Builder::UpdateEdge(E, P, S, L)`, `BRep_Builder.cxx:897-937`).
+    pub polygons_on_surface: Vec<PolygonOnSurfaceRepr>,
     /// `BRep_CurveOn2Surfaces` entries in `BRep_TEdge::myCurves`
     /// (`BRep_Builder::Continuity` / `UpdateCurves`, `BRep_Builder.cxx:376-405`).
     /// Matched by surface handles plus locations relative to the edge
@@ -530,15 +558,41 @@ impl CurveOn2SurfacesRepr {
 /// `myPolygon2`.
 ///
 /// OCCT keys the representation by `(Poly_Triangulation, TopLoc_Location)`
-/// (`BRep_PolygonOnTriangulation::IsPolygonOnTriangulation`, `.cxx:36-49`);
-/// this crate's shapes carry no location on the representation, so the
-/// triangulation handle is the whole key. `polygon2` is `Some` for the closed
-/// (seam) form only.
+/// (`BRep_PolygonOnTriangulation::IsPolygonOnTriangulation`, `.cxx:47-51`).
+/// `location` is relative (`L.Predivided(E.Location())` at write time).
+/// `polygon2` is `Some` for the closed (seam) form only.
 #[derive(Clone)]
 pub struct PolygonOnTriangulationRepr {
     pub triangulation: Arc<Triangulation>,
+    pub location: TopLocLocation,
     pub polygon: Arc<occt_core::poly::PolyPolygonOnTriangulation>,
     pub polygon2: Option<Arc<occt_core::poly::PolyPolygonOnTriangulation>>,
+}
+
+impl PolygonOnTriangulationRepr {
+    /// `IsPolygonOnTriangulation(T, L)` (`cxx:47-51`) with relative `L`.
+    pub fn matches(&self, triangulation: &Arc<Triangulation>, relative: &TopLocLocation) -> bool {
+        Arc::ptr_eq(&self.triangulation, triangulation) && self.location.is_equal(relative)
+    }
+}
+
+/// `BRep_PolygonOnSurface` (`BRep_PolygonOnSurface.hxx`) with optional
+/// closed-surface second polygon (`BRep_PolygonOnClosedSurface`).
+///
+/// Keyed by `(Geom_Surface, TopLoc_Location)` relative to the edge.
+#[derive(Clone)]
+pub struct PolygonOnSurfaceRepr {
+    pub surface: Arc<dyn Surface>,
+    pub location: TopLocLocation,
+    pub polygon: Arc<occt_core::poly::Polygon2D>,
+    pub polygon2: Option<Arc<occt_core::poly::Polygon2D>>,
+}
+
+impl PolygonOnSurfaceRepr {
+    /// `IsPolygonOnSurface(S, L)` with relative `L`.
+    pub fn matches(&self, surface: &Arc<dyn Surface>, relative: &TopLocLocation) -> bool {
+        Arc::ptr_eq(&self.surface, surface) && self.location.is_equal(relative)
+    }
 }
 
 impl fmt::Debug for PolygonOnTriangulationRepr {
@@ -569,6 +623,7 @@ impl Default for EdgeGeomCore {
         Self {
             curve: None,
             curve3d_null: false,
+            curve3d_location: TopLocLocation::identity(),
             first: f64::NEG_INFINITY,
             last: f64::INFINITY,
             tolerance: occt_core::precision::REAL_EPSILON,
@@ -577,7 +632,9 @@ impl Default for EdgeGeomCore {
             degenerated: false,
             vertex_params: Vec::new(),
             polygon3d: None,
+            polygon3d_location: TopLocLocation::identity(),
             polygons_on_triangulation: Vec::new(),
+            polygons_on_surface: Vec::new(),
             regularities: Vec::new(),
         }
     }

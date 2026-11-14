@@ -37,7 +37,6 @@ use occt_geom2d::parabola::Geom2dParabola;
 
 use crate::curve::Curve;
 use crate::extrema::ExtremaPair;
-use crate::extrema_cc::curve_curve_extrema_all_range;
 use crate::extrema_ss::ExtremaExtSS;
 use crate::projlib;
 use crate::surface::Surface;
@@ -124,8 +123,9 @@ pub fn project_point_on_surface(s: &dyn Surface, p: &GpPnt, tol: f64) -> Option<
 /// `Parameters` and `Distance` answer for the index their caller passes
 /// (`cxx:152-236`).
 ///
-/// UNPORTED: the `LowerDistance*`, `NearestPoints` and `Total*` accessors
-/// (`cxx:238-330`), which have no consumer in this port.
+/// `NearestPoints` / `LowerDistance*` (`cxx:189-212`) and `Total*`
+/// (`cxx:228-479`) are available; `TotalPerform` needs the two curve
+/// references because this port does not retain `myC1`/`myC2` adaptors.
 pub struct ExtremaCurveCurve {
     /// The `myExtCC` solution vector. `Extrema_ExtCC` keeps its solutions in
     /// the order its `Perform` produced them; `myIndex` only records *which*
@@ -135,20 +135,33 @@ pub struct ExtremaCurveCurve {
     is_done: bool,
     /// `myIndex` (`cxx:120`), 1-based; `0` while `!myIsDone`.
     index: i32,
+    /// `myExtCC.IsParallel()` retained for `TotalPerform` (`cxx:297`, `:319`).
+    is_parallel: bool,
+    /// `myTotalExt` (`hxx`): `TotalPerform` has been run.
+    total_ext: bool,
+    /// `myIsInfinite` (`hxx`).
+    is_infinite: bool,
+    /// `myTotalPoints[0..1]` (`hxx`).
+    total_points: [GpPnt; 2],
+    /// `myTotalPars[0..1]` (`hxx`).
+    total_pars: [f64; 2],
+    /// `myTotalDist` (`hxx`).
+    total_dist: f64,
 }
 
 impl ExtremaCurveCurve {
     /// `GeomAPI_ExtremaCurveCurve(C1, C2)` (`cxx:42-46`): the two curves' own
     /// ranges (`cxx:63-93`).
     pub fn new(c1: &dyn Curve, c2: &dyn Curve) -> Self {
-        Self::from_solutions(curve_curve_extrema_all_range(
+        let (extrema, is_parallel) = crate::extrema_cc::curve_curve_extrema_all_range_ex(
             c1,
             c2,
             c1.first_parameter(),
             c1.last_parameter(),
             c2.first_parameter(),
             c2.last_parameter(),
-        ))
+        );
+        Self::from_solutions(extrema, is_parallel)
     }
 
     /// `GeomAPI_ExtremaCurveCurve(C1, C2, U1min, U1max, U2min, U2max)`
@@ -162,13 +175,14 @@ impl ExtremaCurveCurve {
         u2min: f64,
         u2max: f64,
     ) -> Self {
-        Self::from_solutions(curve_curve_extrema_all_range(
+        let (extrema, is_parallel) = crate::extrema_cc::curve_curve_extrema_all_range_ex(
             c1, c2, u1min, u1max, u2min, u2max,
-        ))
+        );
+        Self::from_solutions(extrema, is_parallel)
     }
 
     /// `cxx:115-131`: `myIsDone` and `myIndex`.
-    fn from_solutions(extrema: Vec<ExtremaPair>) -> Self {
+    fn from_solutions(extrema: Vec<ExtremaPair>, is_parallel: bool) -> Self {
         let is_done = !extrema.is_empty();
         let mut index = 0;
         if is_done {
@@ -182,7 +196,17 @@ impl ExtremaCurveCurve {
                 }
             }
         }
-        Self { extrema, is_done, index }
+        Self {
+            extrema,
+            is_done,
+            index,
+            is_parallel,
+            total_ext: false,
+            is_infinite: false,
+            total_points: [GpPnt::zero(), GpPnt::zero()],
+            total_pars: [0.0, 0.0],
+            total_dist: 0.0,
+        }
     }
 
     /// `NbExtrema()` (`cxx:136-148`): `myExtCC.NbExt()` while done, else `0`.
@@ -227,6 +251,171 @@ impl ExtremaCurveCurve {
             "GeomAPI_ExtremaCurveCurve::Distance: Standard_OutOfRange"
         );
         self.extrema[index as usize - 1].distance
+    }
+
+    /// `NearestPoints(P1, P2)` (`cxx:189-194`).
+    pub fn nearest_points(&self) -> (GpPnt, GpPnt) {
+        assert!(
+            self.is_done,
+            "GeomAPI_ExtremaCurveCurve::NearestPoints: StdFail_NotDone"
+        );
+        self.points(self.index)
+    }
+
+    /// `TotalNearestPoints` (`cxx:228-247`): runs [`Self::total_perform`] once.
+    /// Returns `None` when `myIsInfinite` (`cxx:238-241`).
+    pub fn total_nearest_points(
+        &mut self,
+        c1: &dyn Curve,
+        c2: &dyn Curve,
+    ) -> Option<(GpPnt, GpPnt)> {
+        if !self.total_ext {
+            self.total_perform(c1, c2);
+            self.total_ext = true;
+        }
+        if self.is_infinite {
+            return None;
+        }
+        Some((self.total_points[0], self.total_points[1]))
+    }
+
+    /// `TotalPerform` (`cxx:281-479`).
+    pub fn total_perform(&mut self, c1: &dyn Curve, c2: &dyn Curve) {
+        use occt_core::precision::{Precision, CONFUSION};
+
+        let u11 = c1.first_parameter();
+        let u12 = c1.last_parameter();
+        let u21 = c2.first_parameter();
+        let u22 = c2.last_parameter();
+
+        let infinite = Precision::is_infinite(u11)
+            && Precision::is_infinite(u12)
+            && Precision::is_infinite(u21)
+            && Precision::is_infinite(u22);
+
+        self.is_infinite = false;
+
+        // `if (infinite && myExtCC.IsParallel())` (`cxx:297-308`).
+        if infinite && self.is_parallel {
+            self.is_infinite = true;
+            let pon_c1 = c1.d0(0.0);
+            if let Some(proj) = project_point_on_curve(c2, &pon_c1, CONFUSION) {
+                self.total_dist = proj.distance;
+            }
+            return;
+        }
+
+        self.total_dist = f64::MAX;
+
+        // `if (myIsDone && !myExtCC.IsParallel())` (`cxx:319-332`).
+        if self.is_done && !self.is_parallel {
+            let (p1, p2) = self.points(self.index);
+            let (par1, par2) = self.parameters(self.index);
+            self.total_points = [p1, p2];
+            self.total_pars = [par1, par2];
+            self.total_dist = self.distance(self.index);
+            if self.total_dist <= CONFUSION {
+                return;
+            }
+        }
+
+        let p11 = c1.d0(u11);
+        let p12 = c1.d0(u12);
+        let p21 = c2.d0(u21);
+        let p22 = c2.d0(u22);
+        let d11 = p11.square_distance(&p21);
+        let d12 = p11.square_distance(&p22);
+        let d21 = p12.square_distance(&p21);
+        let d22 = p12.square_distance(&p22);
+
+        // OCCT keeps `aTotalDist2` from the initial `myTotalDist` (`cxx:330`).
+        let a_total_dist2 = self.total_dist * self.total_dist;
+        if a_total_dist2 > d11 {
+            self.total_dist = d11.sqrt();
+            self.total_points = [p11, p21];
+            self.total_pars = [u11, u21];
+            if self.total_dist <= CONFUSION {
+                return;
+            }
+        }
+        if a_total_dist2 > d12 {
+            self.total_dist = d12.sqrt();
+            self.total_points = [p11, p22];
+            self.total_pars = [u11, u22];
+            if self.total_dist <= CONFUSION {
+                return;
+            }
+        }
+        if a_total_dist2 > d21 {
+            self.total_dist = d21.sqrt();
+            self.total_points = [p12, p21];
+            self.total_pars = [u12, u21];
+            if self.total_dist <= CONFUSION {
+                return;
+            }
+        }
+        if a_total_dist2 > d22 {
+            self.total_dist = d22.sqrt();
+            self.total_points = [p12, p22];
+            self.total_pars = [u12, u22];
+            if self.total_dist <= CONFUSION {
+                return;
+            }
+        }
+
+        if !Precision::is_infinite(u11) {
+            if let Some(proj) =
+                crate::extrema_pc::point_curve_extrema_range(c2, &p11, u21, u22)
+            {
+                if self.total_dist > proj.distance {
+                    self.total_dist = proj.distance;
+                    self.total_points = [p11, proj.p2];
+                    self.total_pars = [u11, proj.u1];
+                    if self.total_dist <= CONFUSION {
+                        return;
+                    }
+                }
+            }
+        }
+        if !Precision::is_infinite(u12) {
+            if let Some(proj) =
+                crate::extrema_pc::point_curve_extrema_range(c2, &p12, u21, u22)
+            {
+                if self.total_dist > proj.distance {
+                    self.total_dist = proj.distance;
+                    self.total_points = [p12, proj.p2];
+                    self.total_pars = [u12, proj.u1];
+                    if self.total_dist <= CONFUSION {
+                        return;
+                    }
+                }
+            }
+        }
+        if !Precision::is_infinite(u21) {
+            if let Some(proj) =
+                crate::extrema_pc::point_curve_extrema_range(c1, &p21, u11, u12)
+            {
+                if self.total_dist > proj.distance {
+                    self.total_dist = proj.distance;
+                    self.total_points = [proj.p2, p21];
+                    self.total_pars = [proj.u1, u21];
+                    if self.total_dist <= CONFUSION {
+                        return;
+                    }
+                }
+            }
+        }
+        if !Precision::is_infinite(u22) {
+            if let Some(proj) =
+                crate::extrema_pc::point_curve_extrema_range(c1, &p22, u11, u12)
+            {
+                if self.total_dist > proj.distance {
+                    self.total_dist = proj.distance;
+                    self.total_points = [proj.p2, p22];
+                    self.total_pars = [proj.u1, u22];
+                }
+            }
+        }
     }
 }
 

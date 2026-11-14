@@ -20,6 +20,7 @@
 
 pub mod abs;
 pub mod adaptor;
+pub mod brep_graph;
 pub mod brep_bnd_lib;
 pub mod brep_builder_transfert;
 pub mod brep_builder_update_vertex;

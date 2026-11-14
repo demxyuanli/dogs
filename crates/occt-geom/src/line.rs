@@ -37,6 +37,10 @@ impl Curve for GeomLine {
         }
         u * t.scale_factor().abs()
     }
+    /// `Geom_Line::ParametricTransformation` (`Geom_Line.cxx:236-239`).
+    fn parametric_transformation(&self, t: &GpTrsf) -> f64 {
+        t.scale_factor().abs()
+    }
     fn clone_dyn(&self) -> Box<dyn Curve> { Box::new(self.clone()) }
     /// `GeomAdaptor_Curve::Resolution`'s `GeomAbs_Line` arm
     /// (`GeomAdaptor_Curve.cxx:1116-1121`): a line's parameter is arc length, so

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use occt_core::gp::GpPnt;
 use occt_core::poly::Triangulation;
+use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, Surface};
 
 use crate::abs::ShapeType;
@@ -40,43 +41,75 @@ impl BRepTool {
         ts.face_triangulations().to_vec()
     }
 
-    /// `BRep_Tool::Polygon3D(theEdge, theLocation)`
-    /// (`BRep_Tool.cxx:723-741`): the polygon of a polygon-backed edge, i.e. the
-    /// `BRep_Polygon3D` representation `BRep_Builder::UpdateEdge(E, P, L)`
-    /// installs. `None` for an edge that carries only a curve.
+    /// `BRep_Tool::Polygon3D(theEdge, theLocation)` (`BRep_Tool.cxx:306-325`):
+    /// the polygon of a polygon-backed edge. `None` for an edge that carries
+    /// only a curve. Location out-arg is ignored here; use
+    /// [`Self::edge_polygon3d_with_location`].
     pub fn edge_polygon3d(edge: &Edge) -> Option<Arc<occt_core::poly::Polygon3D>> {
-        let ts = edge.0.tshape.read().unwrap();
-        ts.edge_core().and_then(|c| c.polygon3d.clone())
+        Self::edge_polygon3d_with_location(edge).map(|(p, _)| p)
     }
 
-    /// `BRep_Tool::PolygonOnTriangulation(E, T, L)` (`BRep_Tool.cxx:683-712`):
-    /// the polygon of `theEdge` in the parametric space of the face whose
-    /// triangulation is `tri`, i.e. the `BRep_PolygonOnTriangulation`
-    /// representation `BRep_Builder::UpdateEdge(E, P, T, L)` installs.
-    ///
-    /// The OCCT loop matches `cr->IsPolygonOnTriangulation(T, l)` and then, for
-    /// a closed-triangulation representation with a reversed edge, answers
-    /// `PolygonOnTriangulation2()` instead of `PolygonOnTriangulation()`
-    /// (`cxx:698-707`). `reversed` is that `Eisreversed`
-    /// (`cxx:689`, `E.Orientation() == TopAbs_REVERSED`), passed in because
-    /// `HLRBRep_PolyAlgo::InitBiPointsWithConnexity` reverses a *local copy* of
-    /// the edge (`HLRBRep_PolyAlgo.cxx:1076`) before the second lookup
-    /// (`:1079`).
-    ///
-    /// UNPORTED: `TopLoc_Location` — the representation carries no location in
-    /// this crate, so `L.Predivided(E.Location())` has nothing to compare and
-    /// the triangulation handle is the whole key.
+    /// `BRep_Tool::Polygon3D(E, L)` with `L = E.Location() * GC->Location()`
+    /// (`cxx:318`).
+    pub fn edge_polygon3d_with_location(
+        edge: &Edge,
+    ) -> Option<(Arc<occt_core::poly::Polygon3D>, TopLocLocation)> {
+        let ts = edge.0.tshape.read().unwrap();
+        let core = ts.edge_core()?;
+        let poly = core.polygon3d.clone()?;
+        let loc = edge.0.location().multiplied(&core.polygon3d_location);
+        Some((poly, loc))
+    }
+
+    /// `BRep_Tool::PolygonOnTriangulation(E, T, L)` (`BRep_Tool.cxx:721-751`):
+    /// matches `IsPolygonOnTriangulation(T, L.Predivided(E.Location()))`.
+    /// `reversed` is `Eisreversed` (`cxx:727`); closed-triangulation
+    /// representations answer `PolygonOnTriangulation2` when reversed
+    /// (`cxx:738-745`).
     pub fn polygon_on_triangulation(
         edge: &Edge,
         tri: &Arc<occt_core::poly::Triangulation>,
+        location: &TopLocLocation,
         reversed: bool,
     ) -> Option<Arc<occt_core::poly::PolyPolygonOnTriangulation>> {
+        let relative = location.predivided(edge.0.location());
         let ts = edge.0.tshape.read().unwrap();
         let core = ts.edge_core()?;
         let repr = core
             .polygons_on_triangulation
             .iter()
-            .find(|r| Arc::ptr_eq(&r.triangulation, tri))?;
+            .find(|r| r.matches(tri, &relative))?;
+        if reversed {
+            if let Some(p2) = &repr.polygon2 {
+                return Some(p2.clone());
+            }
+        }
+        Some(repr.polygon.clone())
+    }
+
+    /// `BRep_Tool::PolygonOnSurface(E, F)` (`BRep_Tool.cxx:585-598`).
+    ///
+    /// When the face is REVERSED the edge is locally reversed before lookup
+    /// (`cxx:590-592`), which selects `Polygon2` on a closed-surface
+    /// representation (`cxx:626-629`). Absolute surface location is the face
+    /// location (`Surface(F, l)`).
+    pub fn polygon_on_surface(
+        edge: &Edge,
+        face: &Face,
+    ) -> Option<Arc<occt_core::poly::Polygon2D>> {
+        let surface = Self::face_surface(face)?;
+        let mut local = edge.clone();
+        if face.orientation() == crate::abs::Orientation::Reversed {
+            local.0.reverse();
+        }
+        let relative = face.0.location().predivided(local.0.location());
+        let reversed = local.orientation() == crate::abs::Orientation::Reversed;
+        let ts = local.0.tshape.read().unwrap();
+        let core = ts.edge_core()?;
+        let repr = core
+            .polygons_on_surface
+            .iter()
+            .find(|r| r.matches(&surface, &relative))?;
         if reversed {
             if let Some(p2) = &repr.polygon2 {
                 return Some(p2.clone());
@@ -122,6 +155,14 @@ impl BRepTool {
     /// The curve underlying an edge (`Handle(Geom_Curve)`), if registered.
     pub fn edge_curve(e: &Edge) -> Option<Arc<dyn Curve>> {
         GeometryRegistry::global().edge_curve(&e.0)
+    }
+
+    /// `BRep_Tool::Curve(E, L, First, Last)` (`cxx:206-230`) with absolute
+    /// `L = E.Location() * GC->Location()`.
+    pub fn edge_curve_with_location(
+        e: &Edge,
+    ) -> Option<(Arc<dyn Curve>, TopLocLocation)> {
+        GeometryRegistry::global().edge_curve_with_location(&e.0)
     }
 
     /// Parameter range of an edge. Unregistered edges report the unbounded

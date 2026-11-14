@@ -17,17 +17,14 @@
 //!     points projected by Extrema_ExtPS, cut down to min + max
 //! ```
 //!
-//! **UNPORTED** — `cxx:155-197`: for a `GeomAbs_Line` that falls through to the
-//! generic arm, OCCT shrinks `[cfirst, clast]` to the span of the curve's line
-//! over the surface's bounding box (`Bnd_Box` + `BndLib_AddSurface::Add`,
-//! `cxx:165-197`). The `BndLib_AddSurface` port lives in `occt-topo`
-//! (`crates/occt-topo/src/geom_bnd_lib_surface3d.rs:769`), which depends on
-//! `occt-geom`, so this crate cannot call it. The window therefore stays the
-//! caller's `[uinf, usup]` — a superset of OCCT's, so the generic engine
-//! searches at least the same interval.
+//! Line fall-through (`cxx:155-197`): when the surface UV window is finite,
+//! `[cfirst, clast]` is clipped to the parameter span of the line over the
+//! eight corners of `BndLib_AddSurface::Add` (`box_surface` +
+//! `ElCLib::Parameter`).
 
 use crate::extrema_pc::{extrema_curve_type, GeomAbsCurveType};
 use crate::extrema_surf::ExtPs;
+use crate::geom_bnd_lib::surface3d::box_surface;
 use occt_core::kernel::geomabs::Shape;
 use occt_core::precision::Precision;
 
@@ -416,20 +413,45 @@ impl<'a> ExtCS<'a> {
         let Some(s) = self.s else {
             return;
         };
-        // `cxx:158-197` would shrink `[cfirst, clast]` here (UNPORTED, see the
-        // module note), so the pair stays immutable.
-        let cfirst = self.ucinf;
-        let clast = self.ucsup;
+        // `cxx:155-159`.
+        let mut cfirst = self.ucinf;
+        let mut clast = self.ucsup;
         let (ufirst, ulast) = s.u_range();
         let (vfirst, vlast) = s.v_range();
 
-        // `cxx:158-197`: UNPORTED bounding-box clip of `[cfirst, clast]` (see
-        // the module note). The test itself is kept so the sampling counts and
-        // the degenerate-interval branch stay on the same path as OCCT.
-        let _surf_unbounded = Precision::is_infinite(ufirst)
+        // `cxx:161-197`: clip `[cfirst, clast]` to the line's parameter span
+        // over the surface bounding-box corners when the UV window is finite.
+        if !(Precision::is_infinite(ufirst)
             || Precision::is_infinite(ulast)
             || Precision::is_infinite(vfirst)
-            || Precision::is_infinite(vlast);
+            || Precision::is_infinite(vlast))
+        {
+            // `BndLib_AddSurface::Add(*myS, ufirst, ulast, vfirst, vlast,
+            // Precision::Confusion(), aSurfBox)` (`cxx:165-166`).
+            let a_surf_box = box_surface(s, ufirst, ulast, vfirst, vlast, CONFUSION);
+            if let Some((xmin, xmax, ymin, ymax, zmin, zmax)) = a_surf_box.get() {
+                let a_lin = c.gp_line().expect("GeomAbs_Line without gp_Lin");
+                let corners = [
+                    GpPnt::new(xmin, ymin, zmin),
+                    GpPnt::new(xmax, ymin, zmin),
+                    GpPnt::new(xmin, ymax, zmin),
+                    GpPnt::new(xmax, ymax, zmin),
+                    GpPnt::new(xmin, ymin, zmax),
+                    GpPnt::new(xmax, ymin, zmax),
+                    GpPnt::new(xmin, ymax, zmax),
+                    GpPnt::new(xmax, ymax, zmax),
+                ];
+                let mut tmin = Precision::INFINITE;
+                let mut tmax = -tmin;
+                for p in &corners {
+                    let a_par = clib::line_parameter(&a_lin, p);
+                    tmin = tmin.min(a_par);
+                    tmax = tmax.max(a_par);
+                }
+                cfirst = cfirst.max(tmin);
+                clast = clast.min(tmax);
+            }
+        }
 
         if s.is_u_periodic() {
             *nb_u = 13;

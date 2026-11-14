@@ -74,10 +74,9 @@ pub(super) fn transform_pcurves(
         }
 
         let source_curves = registry.edge_pcurves(&edge.0, face_key);
+        // OCCT 8.0.1 (`cxx:1197-1202`): null source pcurves skip the edge.
         if source_curves.is_empty() {
-            return Err("TransformPCurves: source edge has no stored pcurve; \
-                 OCCT lines 1182-1186 require one"
-                .into());
+            continue;
         }
         let curve_count = source_curves.len().min(2);
         let mut transformed = Vec::with_capacity(curve_count);
