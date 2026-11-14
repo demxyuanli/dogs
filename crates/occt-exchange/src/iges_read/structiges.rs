@@ -16,6 +16,9 @@ pub(in crate::iges_read) struct DirPart {
     pub tra: i32,
     pub blk: i32,
     pub form: i32,
+    /// Directory field 3 Structure DE pointer (`iges_Dsect` `_pdef` at col 17-24).
+    /// Zero means no Structure (`IGESData_IGESEntity::HasStructure`).
+    pub structure: i32,
     pub params: Vec<RawParam>,
 }
 
@@ -57,6 +60,7 @@ impl IgesTables {
             tra: 0,
             blk: 0,
             form: 0,
+            structure: 0,
             params: Vec::new(),
         });
         self.cur_index = Some(self.parts.len() - 1);

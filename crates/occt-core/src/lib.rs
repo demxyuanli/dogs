@@ -12,7 +12,7 @@ pub use occt_foundation::{kernel, message, precision, quantity};
 
 pub use occt_gp::{
     approx, bnd, bspl, convert, cslib, elib, gcpnts, gp, gprop, hull,
-    int, intana2d, intres2d, math_bracketed_root, math_bullard, math_direct_poly_roots, math_fn,
+    int, intana, intana2d, intres2d, math_bracketed_root, math_bullard, math_direct_poly_roots, math_fn,
     math_function_all_roots, math_function_roots, math_function_sample, math_newton_function_root,
     math_trig_roots, numeric, poly, toploc,
 };

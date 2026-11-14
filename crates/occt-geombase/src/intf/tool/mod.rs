@@ -14,31 +14,28 @@
 //! * `Parab2dBox`                         `Intf_Tool.cxx:477-638`
 //! * `Inters2d(gp_Parab2d, Bnd_Box2d)`    `Intf_Tool.cxx:642-742`
 //! * `LinBox`                             `Intf_Tool.cxx:746-963`
+//! * `HyprBox`                            `Intf_Tool.cxx:967-1119`
+//! * `Inters3d(gp_Hypr)`                  `Intf_Tool.cxx:1123-1302`
+//! * `Inters3d(gp_Parab)`                 `Intf_Tool.cxx:1306-1485`
+//! * `ParabBox`                           `Intf_Tool.cxx:1489-1630`
 //! * `NbSegments`                         `Intf_Tool.cxx:1634-1637`
 //! * `BeginParam`                         `Intf_Tool.cxx:1641-1645`
 //! * `EndParam`                           `Intf_Tool.cxx:1649-1653`
 //!
-//! UNPORTED members:
-//! * `HyprBox`              `Intf_Tool.cxx:967-1119`
-//! * `Inters3d(gp_Hypr)`    `Intf_Tool.cxx:1123-1302`
-//! * `Inters3d(gp_Parab)`   `Intf_Tool.cxx:1306-1485`
-//! * `ParabBox`             `Intf_Tool.cxx:1489-1630`
-//!
-//! Reason: all four call `IntAna_IntConicQuad(gp_Hypr/gp_Parab, gp_Pln,
-//! Tolang)` (`Intf_Tool.cxx:1133`..) plus `ElCLib::D1/Value` 3D. Those
-//! now exist in `occt-geom` / `occt-gp`, but `occt-geombase` cannot take
-//! an `occt-geom` dependency without a cycle through `occt-core`. Bodies
-//! stay absent rather than approximated; lift Intf 3d or IntAna plane
-//! into a shared lower crate to finish.
+//! 3D conic paths call `occt_gp::intana::IntAnaIntConicQuad::{hyperbola,parabola}_plane`
+//! (plane helpers lifted beside `IntAna2d` so this crate stays free of
+//! `occt-geom`).
 //!
 //! Note: the surrounding `intf::mod` prose mentions `LinTetra` /
 //! `LinSphere`, but neither symbol exists in this class - the real member
-//! list is the ten entries above (`Intf_Tool.hxx:42-66`).
+//! list is the fourteen entries above (`Intf_Tool.hxx:42-66`).
 mod helpers;
 mod hyperbola2d;
+mod hyperbola3d;
 mod lin2d;
 mod lin3d;
 mod parabola2d;
+mod parabola3d;
 mod segments;
 mod structure;
 

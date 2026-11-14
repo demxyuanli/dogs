@@ -1,9 +1,10 @@
 use crate::iges_read::iges_data_param_reader::IgesParam;
+use crate::iges_read::iges_defs::DefsEntity;
 
 use super::entities::EntityData;
 use super::parse::parse_own;
 use super::pointers::pointer_targets;
-use super::units::unit_flag_value;
+use super::units::{de_pointer_to_entity, unit_flag_value};
 
 #[derive(Clone, Debug)]
 pub(in crate::iges_read) struct IgesEntity {
@@ -15,6 +16,8 @@ pub(in crate::iges_read) struct IgesEntity {
     pub blank_status: i32,
     /// Directory field 7. Zero means no 124 matrix.
     pub transform: i32,
+    /// Directory field 3 Structure DE pointer (`IGESData_IGESEntity::Structure`).
+    pub structure: i32,
     pub data: EntityData,
     pub shared: bool,
 }
@@ -42,6 +45,8 @@ pub(in crate::iges_read) struct DirLine {
     pub form_number: i32,
     pub blank_status: i32,
     pub transform: i32,
+    /// Directory field 3 Structure DE pointer; 0 = none.
+    pub structure: i32,
     pub de_seq: i32,
 }
 
@@ -74,6 +79,7 @@ pub(in crate::iges_read) fn build_model(
         form_number: 0,
         blank_status: 0,
         transform: 0,
+        structure: 0,
         data: EntityData::Raw,
         shared: false,
     });
@@ -85,13 +91,35 @@ pub(in crate::iges_read) fn build_model(
                 dir.de_seq
             )
         })?;
-        let data = parse_own(dir.type_number, dir.form_number, tokens)?;
+        // `IGESDefs_AttributeTable::Definition` is Structure cast to AttributeDef
+        // (`IGESDefs_AttributeTable.cxx:65-67`); resolve before ReadOwnParams.
+        let attr_def = if dir.type_number == 422 {
+            match de_pointer_to_entity(dir.structure)? {
+                Some(ix) => match entities.get(ix).map(|e| &e.data) {
+                    Some(EntityData::Defs(d)) => match d.as_ref() {
+                        DefsEntity::AttributeDef(ad) => Some(ad.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        let data = parse_own(
+            dir.type_number,
+            dir.form_number,
+            tokens,
+            attr_def.as_ref(),
+        )?;
         entities.push(IgesEntity {
             index,
             type_number: dir.type_number,
             form_number: dir.form_number,
             blank_status: dir.blank_status,
             transform: dir.transform,
+            structure: dir.structure,
             data,
             shared: false,
         });
@@ -99,6 +127,15 @@ pub(in crate::iges_read) fn build_model(
 
     let mut shared = vec![false; entities.len()];
     for ent in entities.iter().skip(1) {
+        if ent.structure != 0 {
+            if let Some(p) = de_pointer_to_entity(ent.structure)? {
+                if p < shared.len() {
+                    shared[p] = true;
+                } else {
+                    return Err(format!("IGES Structure pointer to entity {p} is out of range"));
+                }
+            }
+        }
         for p in pointer_targets(&ent.data) {
             if p < shared.len() {
                 shared[p] = true;

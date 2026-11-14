@@ -19,6 +19,7 @@ pub fn read_own_params(
     cn: i32,
     form_number: i32,
     pr: &mut ParamReader<'_>,
+    attribute_def: Option<&super::entities::AttributeDef>,
 ) -> Result<DefsEntity, String> {
     match cn {
         1 => Ok(DefsEntity::AssociativityDef(read_associativity_def(pr)?)),
@@ -26,6 +27,7 @@ pub fn read_own_params(
         3 => Ok(DefsEntity::AttributeTable(read_attribute_table(
             form_number,
             pr,
+            attribute_def,
         )?)),
         4 => Ok(DefsEntity::GenericData(read_generic_data(pr)?)),
         5 => Ok(DefsEntity::MacroDef(read_macro_def(pr)?)),

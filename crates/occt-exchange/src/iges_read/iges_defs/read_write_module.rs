@@ -32,7 +32,14 @@ pub fn read_own_params(
     if cn <= 0 {
         return Ok(None);
     }
-    Ok(Some(tools::read_own_params(cn, form_number, pr)?))
+    // Standalone CaseIGES path has no Structure AttributeDef; table cells need
+    // `parse_defs_own` / `build_model` which pass the Definition.
+    Ok(Some(tools::read_own_params(
+        cn,
+        form_number,
+        pr,
+        None,
+    )?))
 }
 
 /// `WriteOwnParams` (`cxx:155-234`).

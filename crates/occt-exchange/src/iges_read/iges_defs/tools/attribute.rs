@@ -1,7 +1,8 @@
 //! `IGESDefs_ToolAssociativityDef` / `ToolAttributeDef` / `ToolAttributeTable`.
 
 use super::super::entities::{
-    AssociativityClass, AssociativityDef, AttrValue, AttributeDef, AttributeDefEntry, AttributeTable,
+    AssociativityClass, AssociativityDef, AttrValue, AttributeDef, AttributeDefEntry,
+    AttributeTable, AttributeTableCell,
 };
 use crate::iges_read::iges_data_param_reader::ParamReader;
 
@@ -284,24 +285,80 @@ pub fn own_shared_attribute_def(e: &AttributeDef) -> Vec<usize> {
 
 /// `IGESDefs_ToolAttributeTable::ReadOwnParams` (`cxx:44-171`).
 ///
-/// Structure/`AttributeDef` is not available on `DirLine` yet
-/// (`cxx:52-58` fails without Definition). Retain form + row count; cells empty.
+/// `ab = ent->Definition()` is Structure cast to AttributeDef
+/// (`IGESDefs_AttributeTable.cxx:65-67`). Without it, OCCT `AddFail`s
+/// (`cxx:54-58`); the port returns the same failure.
 pub fn read_attribute_table(
     form_number: i32,
     pr: &mut ParamReader<'_>,
+    attribute_def: Option<&AttributeDef>,
 ) -> Result<AttributeTable, String> {
-    let nb_rows = if form_number == 1 {
-        pr.read_integer().unwrap_or(1)
-    } else {
-        1
+    let Some(ab) = attribute_def else {
+        return Err("No Attribute Definition as Structure".into());
     };
-    // Unported without Structure AttributeDef: remaining params left unread
-    // (`IGESDefs_ToolAttributeTable.cxx:52-58`).
-    let _ = pr;
+    let na = ab.attributes.len() as i32;
+    let mut nb_rows = 1;
+    if form_number == 1 {
+        nb_rows = pr.read_integer().unwrap_or(1);
+    }
+    let mut cells = Vec::with_capacity((na.max(0) as usize) * (nb_rows.max(0) as usize));
+    // AttributeDef repeated once (Form 0) or <nr> times (Form 1) (`cxx:70-168`).
+    for _k in 1..=nb_rows.max(0) {
+        for attr in &ab.attributes {
+            let avc = attr.value_count;
+            let atype = attr.data_type;
+            let values = match atype {
+                0 | 5 => {
+                    for _ in 0..avc.max(0) {
+                        pr.skip(1);
+                    }
+                    AttrValue::None
+                }
+                1 => {
+                    let mut v = Vec::with_capacity(avc.max(0) as usize);
+                    for _ in 0..avc.max(0) {
+                        v.push(pr.read_integer().unwrap_or(0));
+                    }
+                    AttrValue::Integer(v)
+                }
+                2 => {
+                    let mut v = Vec::with_capacity(avc.max(0) as usize);
+                    for _ in 0..avc.max(0) {
+                        v.push(pr.read_real().unwrap_or(0.0));
+                    }
+                    AttrValue::Real(v)
+                }
+                3 => {
+                    let mut v = Vec::with_capacity(avc.max(0) as usize);
+                    for _ in 0..avc.max(0) {
+                        v.push(pr.read_text().unwrap_or_default());
+                    }
+                    AttrValue::String(v)
+                }
+                4 => {
+                    let mut v = Vec::with_capacity(avc.max(0) as usize);
+                    for _ in 0..avc.max(0) {
+                        v.push(pr.read_entity(true).unwrap_or(None));
+                    }
+                    AttrValue::Entity(v)
+                }
+                6 => {
+                    // Stored as HArray1<int> 0/1 in OCCT; Logical matches AttrValue.
+                    let mut v = Vec::with_capacity(avc.max(0) as usize);
+                    for _ in 0..avc.max(0) {
+                        v.push(pr.read_integer().unwrap_or(0) != 0);
+                    }
+                    AttrValue::Logical(v)
+                }
+                _ => AttrValue::None,
+            };
+            cells.push(AttributeTableCell { values });
+        }
+    }
     Ok(AttributeTable {
         form_number,
         nb_rows,
-        cells: Vec::new(),
+        cells,
     })
 }
 

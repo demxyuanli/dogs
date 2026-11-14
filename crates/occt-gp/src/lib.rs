@@ -24,6 +24,7 @@ pub mod gp;
 pub mod gprop;
 pub mod hull;
 pub mod int;
+pub mod intana;
 pub mod intana2d;
 pub mod intres2d;
 pub mod math_bracketed_root;

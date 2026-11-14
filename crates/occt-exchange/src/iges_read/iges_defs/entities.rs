@@ -89,10 +89,9 @@ pub struct AttributeTableCell {
 
 /// Type 422.
 ///
-/// `ReadOwnParams` needs `Structure` -> `AttributeDef`
-/// (`IGESDefs_ToolAttributeTable.cxx:52-58`). Directory Structure is not yet
-/// on `DirLine`, so value layout cannot be resolved; the entity is retained
-/// with form/rows and empty cells (gap marked).
+/// Cell layout follows `AttributeDef` from directory Structure
+/// (`IGESDefs_ToolAttributeTable.cxx:52-58`, `IGESDefs_AttributeTable.cxx:65-67`).
+/// `cells` are stored row-major: for each row `k`, attributes `1..na`.
 #[derive(Clone, Debug)]
 pub struct AttributeTable {
     pub form_number: i32,

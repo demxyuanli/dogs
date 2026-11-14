@@ -93,6 +93,7 @@ pub(super) fn parse_own(
     type_number: i32,
     form_number: i32,
     tokens: &[IgesParam],
+    attribute_def: Option<&crate::iges_read::iges_defs::entities::AttributeDef>,
 ) -> Result<EntityData, String> {
     if tokens.is_empty() {
         return Err(format!("IGES entity {type_number} has no parameters"));
@@ -130,9 +131,12 @@ pub(super) fn parse_own(
     }
     // `IGESDefs_ReadWriteModule::CaseIGES` (resource protocol is IGESGraph).
     // Claims 302/306/316/322/422 and 406 forms 11/27.
-    if let Some(data) =
-        crate::iges_read::iges_defs::parse_defs_own(type_number, form_number, &mut pr)?
-    {
+    if let Some(data) = crate::iges_read::iges_defs::parse_defs_own(
+        type_number,
+        form_number,
+        &mut pr,
+        attribute_def,
+    )? {
         return Ok(data);
     }
     // `IGESGraph_ReadWriteModule::CaseIGES` (resource protocol is IGESBasic).

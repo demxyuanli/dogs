@@ -15,9 +15,7 @@ pub struct IntfTool {
     pub(super) xint: [f64; 12],
     /// `yint[12]` (`Intf_Tool.hxx:82`).
     pub(super) yint: [f64; 12],
-    /// `zint[12]` (`Intf_Tool.hxx:83`). Written by the 3D conic paths
-    /// only, which are UNPORTED (see the module header).
-    #[allow(dead_code)]
+    /// `zint[12]` (`Intf_Tool.hxx:83`). Written by the 3D conic paths.
     pub(super) zint: [f64; 12],
     /// `parint[12]` (`Intf_Tool.hxx:84`).
     pub(super) parint: [f64; 12],

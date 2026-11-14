@@ -3,14 +3,14 @@
 //! Source: `TKDEIGES/IGESDefs/*.cxx`. Registration mirrors `IGESDefs::Init`
 //! (`IGESDefs.cxx:30-41`). The resource protocol is IGESGraph.
 
-mod entities;
+pub(in crate::iges_read) mod entities;
 mod general_module;
 mod protocol;
 mod read_write_module;
 mod specific_module;
 pub(in crate::iges_read) mod tools;
 
-pub(in crate::iges_read) use entities::DefsEntity;
+pub(in crate::iges_read) use entities::{AttributeDef, DefsEntity};
 pub(in crate::iges_read) use general_module::own_shared_case;
 pub(in crate::iges_read) use read_write_module::case_iges;
 
@@ -41,12 +41,13 @@ pub(in crate::iges_read) fn parse_defs_own(
     type_number: i32,
     form_number: i32,
     pr: &mut ParamReader<'_>,
+    attribute_def: Option<&AttributeDef>,
 ) -> Result<Option<EntityData>, String> {
     init();
     let cn = case_iges(type_number, form_number);
     if cn == 0 {
         return Ok(None);
     }
-    let data = tools::read_own_params(cn, form_number, pr)?;
+    let data = tools::read_own_params(cn, form_number, pr, attribute_def)?;
     Ok(Some(EntityData::Defs(Box::new(data))))
 }

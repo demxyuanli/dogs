@@ -105,6 +105,7 @@ pub(in crate::iges_read) fn igesread(data: &[u8]) -> Result<IgesRead, String> {
             form_number: part.form,
             blank_status: part.blk & 15,
             transform: part.tra,
+            structure: part.structure,
             de_seq: part.numpart,
         });
         let tokens = part

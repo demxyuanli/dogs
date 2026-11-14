@@ -56,7 +56,8 @@ pub(in crate::iges_read) fn iges_dsect(tables: &mut IgesTables, dstat: &mut i32,
             cur.tra = iges_decode(line, 48, 8);
             cur.blk = iges_decode(line, 64, 2);
             let _poi = iges_decode(line, 8, 8);
-            let _pdef = iges_decode(line, 16, 8);
+            // Directory field 3: Structure (`IGESData_IGESEntity::theStructure`).
+            cur.structure = iges_decode(line, 16, 8);
             let _niv = iges_decode(line, 32, 8);
             let _vue = iges_decode(line, 40, 8);
             let _aff = iges_decode(line, 56, 8);
