@@ -478,6 +478,37 @@ impl IntAnaIntConicQuad {
     }
 
     // -----------------------------------------------------------------------
+    // Parabola / Hyperbola - plane (`cxx:426-434`, `:567-575`):
+    // `Perform(C, Pln)` forwards to `Perform(C, IntAna_Quadric(Pln))`.
+    // -----------------------------------------------------------------------
+
+    /// Ctor `IntAna_IntConicQuad(const gp_Parab&, const gp_Pln&, Tolang)`
+    /// (`cxx:426-429`). `Tolang` is unused by the OCCT body.
+    pub fn parabola_plane(p: &GpParab, pln: &GpPln, _tol_ang: f64) -> Self {
+        let mut r = Self::new();
+        r.perform_parabola_plane(p, pln, _tol_ang);
+        r
+    }
+
+    /// `Perform(const gp_Parab&, const gp_Pln&, Tolang)` (`cxx:567-570`).
+    pub fn perform_parabola_plane(&mut self, p: &GpParab, pln: &GpPln, _tol_ang: f64) {
+        self.perform_parabola_quadric(p, &IntAnaQuadric::from_plane(pln));
+    }
+
+    /// Ctor `IntAna_IntConicQuad(const gp_Hypr&, const gp_Pln&, Tolang)`
+    /// (`cxx:431-434`).
+    pub fn hyperbola_plane(h: &GpHypr, pln: &GpPln, _tol_ang: f64) -> Self {
+        let mut r = Self::new();
+        r.perform_hyperbola_plane(h, pln, _tol_ang);
+        r
+    }
+
+    /// `Perform(const gp_Hypr&, const gp_Pln&, Tolang)` (`cxx:572-575`).
+    pub fn perform_hyperbola_plane(&mut self, h: &GpHypr, pln: &GpPln, _tol_ang: f64) {
+        self.perform_hyperbola_quadric(h, &IntAnaQuadric::from_plane(pln));
+    }
+
+    // -----------------------------------------------------------------------
     // Accessors (`IntAna_IntConicQuad.lxx:19-89`)
     // -----------------------------------------------------------------------
 

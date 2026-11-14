@@ -162,6 +162,7 @@ pub mod shhealing;
 pub mod shape_process;
 pub mod shape_extend;
 pub mod brep_builder_full;
+pub mod brep_lib_extend_face;
 pub mod brep_lib_find_surface;
 pub mod brep_lib_make_face;
 pub mod brep_lib_make_wire;

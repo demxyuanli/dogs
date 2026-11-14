@@ -4,11 +4,10 @@
 //! `PrepareFeatures` (connexity of requested faces) → `RemoveFeatures` /
 //! `RemoveFeature` → `UpdateHistory` → `SimplifyResult` → `PostTreat`.
 //!
-//! Adjacent-face extension (`FillGap` / `ExtendAdjacent` / `TrimFaces`,
-//! `BOPAlgo_RemoveFeatures.cxx:364-898`) is not ported yet — when a feature
-//! has adjacent faces the port rebuilds with MakerVolume / BuilderSolid by
-//! avoiding feature faces only (no gap fill), matching the
-//! `bFuseShapes = false` internal-part path and a reduced adjacent path.
+//! Adjacent-face extension/trim is [`fill_gap::FillGap`]
+//! (`BOPAlgo_RemoveFeatures.cxx:364-898`).
+
+mod fill_gap;
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +20,9 @@ use crate::builder::TopoBuilder;
 use crate::builder_solid::BuilderSolid;
 use crate::shape::TopoShape;
 use crate::shhealing::UnifySameDomain;
-use crate::topo_tools::{faces_of, map_shapes_and_ancestors, shape_map_key, ShapeMapKey};
+use crate::topo_tools::{faces_of, map_shapes_and_ancestors, ShapeMapKey};
+
+use fill_gap::FillGap;
 
 /// `BOPAlgo_RemoveFeatures`.
 #[derive(Debug, Clone)]
@@ -210,7 +211,7 @@ impl RemoveFeatures {
             AlgoTools::make_connexity_blocks_in(&compound, ShapeType::Edge, ShapeType::Face);
     }
 
-    /// `RemoveFeatures` (`cxx:901-988`) — without FillGap adjacent rebuild.
+    /// `RemoveFeatures` (`cxx:901-988`) with `FillGap` adjacent rebuild.
     fn remove_features(&mut self) {
         let Some(input) = self.input.clone() else {
             return;
@@ -227,45 +228,17 @@ impl RemoveFeatures {
         let features = self.features.clone();
         let n = features.len();
         for (i, feature) in features.into_iter().enumerate() {
-            let feature_faces: HashSet<ShapeMapKey> = explore(&feature, ShapeType::Face)
-                .into_iter()
-                .map(|f| shape_key(&f))
-                .collect();
+            let mut fill = FillGap::new();
+            fill.set_feature(feature.clone());
+            fill.set_ef_map(ef_map.clone());
+            fill.set_fs_map(fs_map.clone());
+            fill.perform();
 
-            // Solids participating via FS map (`FillGap::Solids` uses FSMap).
-            let mut solids: Vec<TopoShape> = Vec::new();
-            let mut solid_fence: HashSet<ShapeMapKey> = HashSet::new();
-            for f in explore(&feature, ShapeType::Face) {
-                if let Some(list) = fs_map.get(&shape_map_key(&f)) {
-                    for sol in list {
-                        if solid_fence.insert(shape_key(sol)) {
-                            solids.push(sol.clone());
-                        }
-                    }
-                }
-            }
-
-            // Adjacent faces via EF map, excluding feature faces.
-            let mut adj_faces: HashMap<ShapeMapKey, TopoShape> = HashMap::new();
-            for f in explore(&feature, ShapeType::Face) {
-                for e in explore(&f, ShapeType::Edge) {
-                    if let Some(list) = ef_map.get(&shape_map_key(&e)) {
-                        for af in list {
-                            let k = shape_key(af);
-                            if !feature_faces.contains(&k) {
-                                adj_faces.entry(k).or_insert_with(|| af.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            let has_adjacent = !adj_faces.is_empty();
-            // Unported: FillGap extension/trim (`cxx:364-898`). Adjacent faces
-            // are passed through unchanged (identity images).
-            let adj_list: Vec<(TopoShape, Vec<TopoShape>)> = adj_faces
-                .into_values()
-                .map(|f| (f.clone(), vec![f]))
-                .collect();
+            let feature_faces = fill.feature_faces_map().clone();
+            let solids = fill.solids().to_vec();
+            let has_adjacent = fill.has_adjacent_faces();
+            let adj_list = fill.faces().to_vec();
+            let adj_hist = fill.history().clone();
 
             let solids_history_needed = self.fill_history || i + 1 < n;
             self.remove_feature(
@@ -274,7 +247,7 @@ impl RemoveFeatures {
                 &feature_faces,
                 has_adjacent,
                 &adj_list,
-                &BopHistory::new(),
+                &adj_hist,
                 solids_history_needed,
             );
         }

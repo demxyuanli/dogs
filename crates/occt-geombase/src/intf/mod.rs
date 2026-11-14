@@ -24,13 +24,14 @@
 //!   (`Intf_Tool.cxx:967-1119`), `Inters3d(gp_Hypr)`
 //!   (`Intf_Tool.cxx:1123-1302`), `Inters3d(gp_Parab)`
 //!   (`Intf_Tool.cxx:1306-1485`), `ParabBox`
-//!   (`Intf_Tool.cxx:1489-1630`). They need `IntAna_IntConicQuad`
-//!   and the 3D `ElCLib::D1(gp_Hypr/gp_Parab)` overloads, neither of which
-//!   is ported; see `tool.rs`.
+//!   (`Intf_Tool.cxx:1489-1630`). `ElCLib` 3D hypr/parab and
+//!   `IntAna_IntConicQuad::{hyperbola,parabola}_plane` now live in
+//!   `occt-geom` / `occt-gp`, but this crate cannot depend on `occt-geom`
+//!   (cycle through `occt-core`); see `tool/mod.rs`.
 //! * the `Extrema_ExtElC` proximity tail of both
 //!   `Intf_InterferencePolygonPolyhedron::Intersect` overloads
 //!   (`Intf_InterferencePolygonPolyhedron.gxx:981-1052` and
-//!   `:1296-1367`); `Extrema_ExtElC` is not ported.
+//!   `:1296-1367`); `Extrema_ExtElC` is not ported here.
 //! * the `#if 0` `Intersect` overload
 //!   (`Intf_InterferencePolygonPolyhedron.gxx:630-739`) is dead code in
 //!   OCCT and is not compiled there either.

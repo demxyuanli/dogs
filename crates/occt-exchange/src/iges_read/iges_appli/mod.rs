@@ -1,8 +1,7 @@
 //! `IGESAppli` package — Tools + General / ReadWrite / Specific modules + Protocol.
 //!
 //! Source: `TKDEIGES/IGESAppli/*.cxx`. Registration mirrors `IGESAppli::Init`
-//! (`IGESAppli.cxx:30-42`). Resources are IGESDefs + IGESDraw; Defs Init is not
-//! ported yet (gap), Draw Init is called here.
+//! (`IGESAppli.cxx:30-42`). Resources are IGESDefs + IGESDraw.
 
 mod entities;
 mod general_module;
@@ -24,11 +23,10 @@ static APPLI_INIT: Once = Once::new();
 
 /// `IGESAppli::Init` (`IGESAppli.cxx:30-42`).
 ///
-/// Calls `IGESDraw::Init` (`cxx:33`). `IGESDefs::Init` (`cxx:32`) is not yet
-/// ported — marked unported (`IGESAppli.cxx:32`).
+/// Calls `IGESDefs::Init` (`cxx:32`) then `IGESDraw::Init` (`cxx:33`).
 pub(in crate::iges_read) fn init() {
     APPLI_INIT.call_once(|| {
-        // Unported: `IGESDefs::Init()` (`IGESAppli.cxx:32`).
+        super::iges_defs::init();
         super::iges_draw::init();
         let _ = (
             protocol::nb_resources(),

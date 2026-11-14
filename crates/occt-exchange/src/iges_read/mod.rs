@@ -18,6 +18,7 @@ mod iges_control_reader;
 mod iges_data_iges_model;
 mod iges_data_param_reader;
 mod iges_appli;
+mod iges_defs;
 mod iges_dimen;
 mod iges_draw;
 mod iges_graph;

@@ -128,6 +128,13 @@ pub(super) fn parse_own(
     {
         return Ok(data);
     }
+    // `IGESDefs_ReadWriteModule::CaseIGES` (resource protocol is IGESGraph).
+    // Claims 302/306/316/322/422 and 406 forms 11/27.
+    if let Some(data) =
+        crate::iges_read::iges_defs::parse_defs_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
     // `IGESGraph_ReadWriteModule::CaseIGES` (resource protocol is IGESBasic).
     // Claims 304/310/312/314 and 406 forms 1/13/16-22 (Dimen keeps 406/28-31).
     if let Some(data) =

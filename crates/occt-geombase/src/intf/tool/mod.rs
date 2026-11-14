@@ -24,14 +24,12 @@
 //! * `Inters3d(gp_Parab)`   `Intf_Tool.cxx:1306-1485`
 //! * `ParabBox`             `Intf_Tool.cxx:1489-1630`
 //!
-//! Reason: all four call `IntAna_IntConicQuad` (`Intf_Tool.cxx:1133, 1156,
-//! 1179, 1202, 1225, 1248, 1316, 1339, 1362, 1385, 1408, 1431`) together with
-//! the 3D `ElCLib::D1(gp_Hypr/gp_Parab, ...)` (`Intf_Tool.cxx:1015,
-//! 1534`). Neither `IntAna_IntConicQuad` nor the 3D conic
-//! `ElCLib::D1`/`Value` overloads exist in this crate yet (only
-//! `IntAna2d` and the 2D `elib::clib2d` overloads are ported), so no
-//! faithful body can be written. They are deliberately absent rather than
-//! approximated.
+//! Reason: all four call `IntAna_IntConicQuad(gp_Hypr/gp_Parab, gp_Pln,
+//! Tolang)` (`Intf_Tool.cxx:1133`..) plus `ElCLib::D1/Value` 3D. Those
+//! now exist in `occt-geom` / `occt-gp`, but `occt-geombase` cannot take
+//! an `occt-geom` dependency without a cycle through `occt-core`. Bodies
+//! stay absent rather than approximated; lift Intf 3d or IntAna plane
+//! into a shared lower crate to finish.
 //!
 //! Note: the surrounding `intf::mod` prose mentions `LinTetra` /
 //! `LinSphere`, but neither symbol exists in this class - the real member

@@ -272,6 +272,8 @@ pub(in crate::iges_read) enum EntityData {
     Appli(Box<crate::iges_read::iges_appli::AppliEntity>),
     /// `IGESGraph` package entity (`IGESGraph_ReadWriteModule::CaseIGES`).
     Graph(Box<crate::iges_read::iges_graph::GraphEntity>),
+    /// `IGESDefs` package entity (`IGESDefs_ReadWriteModule::CaseIGES`).
+    Defs(Box<crate::iges_read::iges_defs::DefsEntity>),
     /// 502. `IGESSolid_ToolVertexList::ReadOwnParams` (`cxx:46-91`).
     VertexList { vertices: Vec<[f64; 3]> },
     /// 504. `IGESSolid_ToolEdgeList::ReadOwnParams` (`cxx:47-297`).

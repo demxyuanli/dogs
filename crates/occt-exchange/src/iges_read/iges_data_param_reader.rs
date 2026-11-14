@@ -129,6 +129,26 @@ impl<'a> ParamReader<'a> {
         matches!(self.params.get(self.curr), Some(IgesParam::Text(_)))
     }
 
+    /// Current field is `Interface_ParamReal` (`IGESDefs_ToolTabularData.cxx:113`).
+    pub(crate) fn is_param_real(&self) -> bool {
+        matches!(self.params.get(self.curr), Some(IgesParam::Real(_)))
+    }
+
+    /// `IGESData_ParamReader::NbParams` — total list length including type.
+    pub(crate) fn nb_params(&self) -> usize {
+        self.params.len()
+    }
+
+    /// `IGESData_ParamReader::CurrentNumber` — 0-based index of the next field.
+    pub(crate) fn current_number(&self) -> usize {
+        self.curr
+    }
+
+    /// `IGESData_ParamReader::SetCurrentNumber`.
+    pub(crate) fn set_current_number(&mut self, n: usize) {
+        self.curr = n;
+    }
+
     /// Resolve a negative DE stored as a font / charset code
     /// (`IGESDimen_ToolGeneralNote.cxx:128-136`, `ParamEntity(IR, curnum)`).
     pub(crate) fn entity_from_negative_de(de: i32) -> Result<Option<usize>, String> {
