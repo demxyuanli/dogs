@@ -285,6 +285,22 @@ impl ShapeFixFace {
         s
     }
 
+    /// `SetContext(Context())` (`ShapeFix_Shell.cxx:108`).
+    pub fn set_context(&mut self, context: crate::shape_fix_compose_shell::SharedReShape) {
+        self.context = context;
+    }
+
+    /// `Init(face)` (`ShapeFix_Face.cxx:181-224` body used by Shell's per-face
+    /// loop at `ShapeFix_Shell.cxx:123-124`).
+    pub fn init(&mut self, face: &Face) {
+        self.face = Some(face.clone());
+        self.surf = BRepTool::face_surface(face);
+        self.status = 0;
+        self.result = None;
+        self.map_wires.clear();
+        self.fwd = face.0.orientation() != Orientation::Reversed;
+    }
+
     /// `ShapeFix_Face(face)` + `mySurf = ShapeAnalysis_Surface(surface)`
     /// (`ShapeFix_Face.cxx:181-224`).
     pub fn with_face(face: &Face) -> Self {

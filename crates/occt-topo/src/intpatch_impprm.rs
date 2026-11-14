@@ -26,7 +26,7 @@ pub(crate) mod curve_transition;
 
 use curve_transition::CurveTransition;
 use iwalking::{iwalking_perform, lines_to_wlines, WalkStart};
-use search_inside::search_inside;
+use search_inside::{search_inside, search_inside_at};
 use surf_func::SurfFunction;
 
 #[path = "intpatch_impprm_ends.rs"]
@@ -35,6 +35,14 @@ use ends::attach_wline_ends;
 #[path = "intpatch_impprm_restriction.rs"]
 mod restriction;
 use restriction::place_restriction_vertices;
+#[path = "intpatch_impprm_helpers.rs"]
+mod helpers;
+#[path = "intpatch_impprm_coincide.rs"]
+mod coincide;
+use coincide::remove_coinciding_lines;
+#[path = "intpatch_impprm_decompose.rs"]
+mod decompose;
+use decompose::maybe_decompose_slin;
 
 /// Analytic types accepted as the implicit side (`ImpPrm` Quadric switch).
 fn is_impprm_quadric(s: &dyn Surface) -> bool {
@@ -50,6 +58,12 @@ pub struct ImpPrmIntersection {
     done: bool,
     empty: bool,
     slin: Vec<GeomIntLine>,
+    /// `myIsStartPnt` (`IntPatch_ImpPrmIntersection.cxx:184`).
+    my_is_start_pnt: bool,
+    /// `myUStart` (`cxx:185`).
+    my_u_start: f64,
+    /// `myVStart` (`cxx:186`).
+    my_v_start: f64,
 }
 
 impl ImpPrmIntersection {
@@ -58,7 +72,17 @@ impl ImpPrmIntersection {
             done: false,
             empty: true,
             slin: Vec::new(),
+            my_is_start_pnt: false,
+            my_u_start: 0.0,
+            my_v_start: 0.0,
         }
+    }
+
+    /// `SetStartPoint(U, V)` (`IntPatch_ImpPrmIntersection.cxx:212-215`).
+    pub fn set_start_point(&mut self, u: f64, v: f64) {
+        self.my_is_start_pnt = true;
+        self.my_u_start = u;
+        self.my_v_start = v;
     }
 
     /// `Perform(S1, D1, S2, D2, TolArc, TolTang, Fleche, Pas)`.
@@ -121,8 +145,14 @@ impl ImpPrmIntersection {
             search_ins = plane_needs_interior(&mut func, prm, d_prm);
         }
 
+        // `cxx:818-836`: when `myIsStartPnt`, `solins.Perform(Func, Surf, U, V)`
+        // on the parametric surface; otherwise the domain sample search.
         let seqpins = if search_ins {
-            search_inside(&mut func, prm, d_prm, tol_tang)
+            if self.my_is_start_pnt {
+                search_inside_at(&mut func, prm, self.my_u_start, self.my_v_start)
+            } else {
+                search_inside(&mut func, prm, d_prm, tol_tang)
+            }
         } else {
             Vec::new()
         };
@@ -186,8 +216,38 @@ impl ImpPrmIntersection {
             tol_tang,
         );
 
+        // `cxx:1810-1815`: aTol3d / aQSurf / anOtherSurf for the coincide and
+        // decompose passes that follow restriction placement.
+        let a_q_surf: &dyn Surface = if reversed { s2 } else { s1 };
+        let an_other_surf: &dyn Surface = if reversed { s1 } else { s2 };
+
+        // `cxx:1817-1913`: drop walking/restriction lines that coincide with a
+        // restriction isoline on the parametric surface.
+        remove_coinciding_lines(&mut self.slin, &mut func, an_other_surf, tol_tang);
+
+        // `cxx:1915-1916`: empt / done (spnt is empty in this port).
         self.empty = self.slin.is_empty();
         self.done = true;
+
+        if self.slin.is_empty() {
+            eprintln!("IMPPRM-PROBE lines={}", self.slin.len());
+            return;
+        }
+
+        // `cxx:1923-1963`: seam / pole decompose for cone/sphere/cylinder/torus.
+        let p_domain = if reversed { d1 } else { d2 };
+        let a_tol3d = func.tolerance().max(tol_tang);
+        maybe_decompose_slin(
+            &mut self.slin,
+            reversed,
+            &quad,
+            p_domain,
+            a_q_surf,
+            an_other_surf,
+            tol_arc,
+            a_tol3d,
+        );
+        self.empty = self.slin.is_empty();
         eprintln!("IMPPRM-PROBE lines={}", self.slin.len());
     }
 

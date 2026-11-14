@@ -20,6 +20,47 @@ pub(crate) struct InteriorPoint {
     pub d2d: GpDir2d,
 }
 
+/// `IntStart_SearchInside::Perform(Func, PS, UStart, VStart)`
+/// (`IntStart_SearchInside.gxx:270-313`): single Newton root from a UV seed.
+pub(crate) fn search_inside_at(
+    func: &mut SurfFunction<'_>,
+    surf: &dyn Surface,
+    u_start: f64,
+    v_start: f64,
+) -> Vec<InteriorPoint> {
+    let mut list = Vec::new();
+    let (umin0, umax0) = surf.u_range();
+    let (vmin0, vmax0) = surf.v_range();
+    let (umin, umax) = finite_pair(umin0, umax0);
+    let (vmin, vmax) = finite_pair(vmin0, vmax0);
+    let toler1 = u_resolution(surf, CONFUSION);
+    let toler2 = v_resolution(surf, CONFUSION);
+    // `cxx:287-288`: UStart/VStart inside the surface window within resolution.
+    if u_start - umin > -toler1
+        && u_start - umax < toler1
+        && v_start - vmin > -toler2
+        && v_start - vmax < toler2
+    {
+        let binf = (umin, vmin);
+        let bsup = (umax, vmax);
+        if let Some((u, v)) =
+            function_set_root(func, (u_start, v_start), binf, bsup, (toler1, toler2))
+        {
+            let tol = func.tolerance();
+            if func.root().abs() <= tol && !func.is_tangent() {
+                list.push(InteriorPoint {
+                    p: func.point(),
+                    u,
+                    v,
+                    d3d: func.direction3d(),
+                    d2d: func.direction2d(),
+                });
+            }
+        }
+    }
+    list
+}
+
 /// `IntStart_SearchInside::Perform(Func, PS, T, Epsilon)`.
 pub(crate) fn search_inside(
     func: &mut SurfFunction<'_>,

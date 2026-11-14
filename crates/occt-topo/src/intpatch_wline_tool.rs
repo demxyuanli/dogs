@@ -1,4 +1,4 @@
-//! `IntPatch_WLineTool::ComputePurgedWLine`.
+//! `IntPatch_WLineTool::ComputePurgedWLine` / `JoinWLines` / `ExtendTwoWLines`.
 
 use occt_core::gp::{GpPnt, GpPnt2d, GpVec, GpVec2d};
 use occt_core::precision::{CONFUSION, RESOLUTION};
@@ -8,6 +8,10 @@ use crate::brep_surface::{classify_surface, SurfaceKind};
 use crate::fclass2d::FaceState;
 use crate::geom_int::TopolTool;
 use crate::int_tools_wline::{u_resolution, v_resolution, WLine};
+
+#[path = "intpatch_wline_tool_join.rs"]
+mod join;
+pub use join::{extend_two_wlines, join_wlines};
 
 /// `IntPatch_WLineTool::ComputePurgedWLine`.
 pub fn compute_purged_wline(

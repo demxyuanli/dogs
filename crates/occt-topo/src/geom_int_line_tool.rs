@@ -2,7 +2,7 @@
 
 use occt_core::gp::{GpPnt, GpPnt2d, GpVec2d};
 use occt_core::precision::{Precision, ANGULAR, PCONFUSION};
-use occt_geom::geom_api::project_point_on_surface;
+use occt_geom::extrema_surf::ExtPs;
 use occt_geom::Surface;
 
 use crate::geom_int::types::{GeomIntLine, IntPatchIType};
@@ -14,49 +14,69 @@ mod decomp;
 
 /// `GeomInt_LineTool` anonymous `ProjectPointOnSurf` (`GeomInt_LineTool.cxx:35-123`).
 ///
-/// Thin Extrema_ExtPS wrapper: `Init` records the surface window; `Perform`
+/// Thin `Extrema_ExtPS` wrapper: `Init` records the surface window; `Perform`
 /// projects with `Precision::PConfusion()` (`cxx:72-76`, `:103-107`) and keeps
 /// the lowest-distance UV (`cxx:81-98`).
-#[derive(Default)]
 pub(crate) struct ProjectPointOnSurf<'a> {
     done: bool,
-    u: f64,
-    v: f64,
-    dist: f64,
-    surface: Option<&'a dyn Surface>,
+    index: usize,
+    ext_ps: ExtPs<'a>,
+}
+
+impl<'a> Default for ProjectPointOnSurf<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<'a> ProjectPointOnSurf<'a> {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            done: false,
+            index: 0,
+            ext_ps: ExtPs::new(),
+        }
     }
 
     /// `Init(Surface, Umin, Usup, Vmin, Vsup)` (`cxx:66-77`).
     pub(crate) fn init(
         &mut self,
         surface: &'a dyn Surface,
-        _umin: f64,
-        _umax: f64,
-        _vmin: f64,
-        _vmax: f64,
+        umin: f64,
+        umax: f64,
+        vmin: f64,
+        vmax: f64,
     ) {
-        self.surface = Some(surface);
+        // `myExtPS.Initialize(myGeomAdaptor, Umin, Usup, Vmin, Vsup, Tol, Tol)`
+        // (`cxx:72-75`).
+        self.ext_ps
+            .initialize(surface, umin, umax, vmin, vmax, PCONFUSION, PCONFUSION);
         self.done = false;
+        self.index = 0;
+    }
+
+    /// Private `Init()` distance pick (`cxx:81-98`).
+    fn pick_lowest(&mut self) {
+        self.done = self.ext_ps.is_done() && self.ext_ps.nb_ext() > 0;
+        if !self.done {
+            return;
+        }
+        let mut dist2_min = self.ext_ps.square_distance(1);
+        self.index = 1;
+        for i in 2..=self.ext_ps.nb_ext() {
+            let dist2 = self.ext_ps.square_distance(i);
+            if dist2 < dist2_min {
+                dist2_min = dist2;
+                self.index = i;
+            }
+        }
     }
 
     /// `Perform(P)` (`cxx:103-107`) then the private `Init()` distance pick
     /// (`cxx:81-98`).
     pub(crate) fn perform(&mut self, p: &GpPnt) {
-        self.done = false;
-        let Some(surface) = self.surface else {
-            return;
-        };
-        if let Some(proj) = project_point_on_surface(surface, p, PCONFUSION) {
-            self.done = true;
-            self.u = proj.u;
-            self.v = proj.v;
-            self.dist = proj.distance;
-        }
+        self.ext_ps.perform(p);
+        self.pick_lowest();
     }
 
     pub(crate) fn is_done(&self) -> bool {
@@ -65,12 +85,13 @@ impl<'a> ProjectPointOnSurf<'a> {
 
     /// `LowerDistanceParameters` (`cxx:111-115`).
     pub(crate) fn lower_distance_parameters(&self) -> (f64, f64) {
-        (self.u, self.v)
+        let (u, v, _) = self.ext_ps.point(self.index);
+        (u, v)
     }
 
     /// `LowerDistance` (`cxx:119-123`).
     pub(crate) fn lower_distance(&self) -> f64 {
-        self.dist
+        self.ext_ps.square_distance(self.index).sqrt()
     }
 }
 
@@ -212,13 +233,14 @@ pub fn vertex(l: &GeomIntLine, i: i32) -> PatchPoint {
     }
 }
 
-/// `GeomInt_LineTool::FirstParameter`.
+/// `GeomInt_LineTool::FirstParameter` (`cxx:317-366`).
 pub fn line_tool_first_parameter(l: &GeomIntLine) -> f64 {
     match l.arc_type() {
         IntPatchIType::Analytic => {
             let a = l.as_aline().expect("analytic");
+            // `alin->HasFirstPoint() ? FirstPoint().ParameterOnLine()` (`cxx:324-326`).
             if a.has_first_point {
-                a.vertex(1).parameter_on_line()
+                a.first_point().parameter_on_line()
             } else {
                 let mut firstp = a.curve.first_parameter();
                 firstp += firstp.abs() * f64::EPSILON;
@@ -227,8 +249,9 @@ pub fn line_tool_first_parameter(l: &GeomIntLine) -> f64 {
         }
         IntPatchIType::Restriction => {
             let r = l.as_rline().expect("rline");
+            // `cxx:340`: `HasFirstPoint() ? FirstPoint().ParameterOnLine()`.
             if r.has_first_point {
-                r.vertex(1).parameter_on_line()
+                r.first_point().parameter_on_line()
             } else {
                 -Precision::INFINITE
             }
@@ -244,16 +267,17 @@ pub fn line_tool_first_parameter(l: &GeomIntLine) -> f64 {
         }
         IntPatchIType::Lin | IntPatchIType::Parabola | IntPatchIType::Hyperbola => {
             let g = l.as_gline().expect("gline");
-            if g.has_first_point && !g.vertices.is_empty() {
-                g.vertex(1).parameter_on_line()
+            // `cxx:351-353`: `HasFirstPoint() ? FirstPoint().ParameterOnLine()`.
+            if g.has_first_point {
+                g.first_point().parameter_on_line()
             } else {
                 -Precision::INFINITE
             }
         }
         IntPatchIType::Circle | IntPatchIType::Ellipse => {
             let g = l.as_gline().expect("gline");
-            if g.has_first_point && !g.vertices.is_empty() {
-                g.vertex(1).parameter_on_line()
+            if g.has_first_point {
+                g.first_point().parameter_on_line()
             } else {
                 0.0
             }
@@ -261,13 +285,14 @@ pub fn line_tool_first_parameter(l: &GeomIntLine) -> f64 {
     }
 }
 
-/// `GeomInt_LineTool::LastParameter`.
+/// `GeomInt_LineTool::LastParameter` (`cxx:370-421`).
 pub fn line_tool_last_parameter(l: &GeomIntLine) -> f64 {
     match l.arc_type() {
         IntPatchIType::Analytic => {
             let a = l.as_aline().expect("analytic");
-            if a.has_last_point && a.nb_vertex() > 0 {
-                a.vertex(a.nb_vertex()).parameter_on_line()
+            // `alin->HasLastPoint() ? LastPoint().ParameterOnLine()` (`cxx:377-379`).
+            if a.has_last_point {
+                a.last_point().parameter_on_line()
             } else {
                 let mut lastp = a.curve.last_parameter();
                 lastp -= lastp.abs() * f64::EPSILON;
@@ -276,8 +301,8 @@ pub fn line_tool_last_parameter(l: &GeomIntLine) -> f64 {
         }
         IntPatchIType::Restriction => {
             let r = l.as_rline().expect("rline");
-            if r.has_last_point && r.nb_vertex() > 0 {
-                r.vertex(r.nb_vertex()).parameter_on_line()
+            if r.has_last_point {
+                r.last_point().parameter_on_line()
             } else {
                 Precision::INFINITE
             }
@@ -293,16 +318,16 @@ pub fn line_tool_last_parameter(l: &GeomIntLine) -> f64 {
         }
         IntPatchIType::Lin | IntPatchIType::Parabola | IntPatchIType::Hyperbola => {
             let g = l.as_gline().expect("gline");
-            if g.has_last_point && g.nb_vertex() > 0 {
-                g.vertex(g.nb_vertex()).parameter_on_line()
+            if g.has_last_point {
+                g.last_point().parameter_on_line()
             } else {
                 Precision::INFINITE
             }
         }
         IntPatchIType::Circle | IntPatchIType::Ellipse => {
             let g = l.as_gline().expect("gline");
-            if g.has_last_point && g.nb_vertex() > 0 {
-                g.vertex(g.nb_vertex()).parameter_on_line()
+            if g.has_last_point {
+                g.last_point().parameter_on_line()
             } else {
                 2.0 * std::f64::consts::PI
             }

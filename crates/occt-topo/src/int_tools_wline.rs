@@ -269,6 +269,36 @@ impl WLine {
         }
     }
 
+    /// `IntPatch_WLine::AddVertex(Pnt, theIsPrepend)` (`IntPatch_WLine.lxx:21-27`).
+    pub fn add_vertex(&mut self, pnt: PatchPoint, prepend: bool) {
+        if prepend {
+            self.vertices.insert(0, pnt);
+        } else {
+            self.vertices.push(pnt);
+        }
+    }
+
+    /// `IntPatch_WLine::ClearVertexes()` (`IntPatch_WLine.lxx:119-122`).
+    pub fn clear_vertexes(&mut self) {
+        self.vertices.clear();
+    }
+
+    /// `IntPatch_WLine::RemoveVertex(theIndex)` (`IntPatch_WLine.lxx:124-129`), 1-based.
+    pub fn remove_vertex(&mut self, index: i32) {
+        let i = (index as usize).saturating_sub(1);
+        if i < self.vertices.len() {
+            self.vertices.remove(i);
+        }
+    }
+
+    /// `IntSurf_LineOn2S::Value(Index, Pnt)` — overwrite 1-based sample.
+    pub fn set_point(&mut self, i1: i32, p: PntOn2S) {
+        let i = (i1 as usize).saturating_sub(1);
+        if i < self.points.len() {
+            self.points[i] = p;
+        }
+    }
+
     /// `GetCreatingWay`.
     pub fn creating_way(&self) -> WLineWay {
         self.creating_way

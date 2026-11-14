@@ -43,6 +43,16 @@ pub struct PatchIntersection {
     fleche: f64,
     /// `myUVMaxStep` (`:1084`, `:190`).
     uv_max_step: f64,
+    /// `myIsStartPnt` (`hxx:250`): analytic arm of the UV `Perform` overload.
+    my_is_start_pnt: bool,
+    /// `myU1Start` (`hxx:251`).
+    my_u1_start: f64,
+    /// `myV1Start` (`hxx:252`).
+    my_v1_start: f64,
+    /// `myU2Start` (`hxx:253`).
+    my_u2_start: f64,
+    /// `myV2Start` (`hxx:254`).
+    my_v2_start: f64,
 }
 
 impl PatchIntersection {
@@ -58,6 +68,11 @@ impl PatchIntersection {
             tol_tang: 1.0e-8,
             fleche: 0.01,
             uv_max_step: 0.01,
+            my_is_start_pnt: false,
+            my_u1_start: 0.0,
+            my_v1_start: 0.0,
+            my_u2_start: 0.0,
+            my_v2_start: 0.0,
         }
     }
 
@@ -176,7 +191,16 @@ impl PatchIntersection {
                 self.run_prmprm(s1, d1, s2, d2, tol_arc, tol_tang, start_points);
             }
         } else if ip1 != ip2 {
+            // `GeomParamPerfom` (`cxx:1909-1927`): when `myIsStartPnt`, seed the
+            // ImpPrm search on the parametric surface (`ts1 == 0` => U1/V1).
             let mut ip = ImpPrmIntersection::new();
+            if self.my_is_start_pnt {
+                if !ip1 {
+                    ip.set_start_point(self.my_u1_start, self.my_v1_start);
+                } else {
+                    ip.set_start_point(self.my_u2_start, self.my_v2_start);
+                }
+            }
             ip.perform(
                 s1,
                 d1,
@@ -236,16 +260,36 @@ impl PatchIntersection {
         }
     }
 
+    /// `GeomGeomPerfom` post-process after ImpImp (`IntPatch_Intersection.cxx:1770-1904`):
+    /// convert ALines, then `JoinWLines` (cyl/cyl) and `ExtendTwoWLines` when any
+    /// walking line was produced from analytics.
     fn take_impimp(&mut self, imp: &ImpImpIntersection, s1: &dyn Surface, s2: &dyn Surface) {
         self.done = true;
         self.empty = imp.is_empty();
         self.tangent_faces = imp.tangent_faces();
         self.opposite = imp.opposite_faces();
+        let mut is_wl_exist = false;
+        for line in imp.lines() {
+            if matches!(line, GeomIntLine::Analytic(_)) {
+                is_wl_exist = true;
+                break;
+            }
+        }
         self.slin.extend(convert_alines(imp.lines(), s1, s2));
         for i in 1..=imp.nb_pnts() {
             if let Some(p) = imp.point(i) {
                 self.spnt.push(p.clone());
             }
+        }
+        // `cxx:1845-1848`: JoinWLines for cylinder/cylinder.
+        if classify_surface(s1) == SurfaceKind::Cylinder
+            && classify_surface(s2) == SurfaceKind::Cylinder
+        {
+            wline_tool::join_wlines(&mut self.slin, &mut self.spnt, s1, s2, self.tol_tang);
+        }
+        // `cxx:1850-1903`: ExtendTwoWLines when analytic lines were converted.
+        if is_wl_exist {
+            geom_geom_extend_two_wlines(&mut self.slin, s1, s2, self.tol_tang);
         }
     }
 
@@ -414,6 +458,66 @@ impl PatchIntersection {
         self.spnt.len() as i32
     }
 
+    /// `Perform(S1, D1, TolArc, TolTang)` (`IntPatch_Intersection.cxx:177-248`):
+    /// surface against itself. Analytic types leave the result empty; otherwise
+    /// `IntPatch_PrmPrmIntersection::Perform(S1, D1, ...)`
+    /// (`perform_self_surface`, `cxx:232-245`).
+    pub fn perform_self(
+        &mut self,
+        s1: &dyn Surface,
+        d1: &TopolTool,
+        tol_arc: f64,
+        tol_tang: f64,
+    ) {
+        if self.fleche == 0.0 {
+            self.fleche = 0.01;
+        }
+        if self.uv_max_step == 0.0 {
+            self.uv_max_step = 0.01;
+        }
+        self.done = true;
+        self.spnt.clear();
+        self.slin.clear();
+        self.empty = true;
+        self.tangent_faces = false;
+        self.opposite = false;
+
+        // `cxx:201-230`: Plane/Cylinder/Sphere/Cone/Torus break with empty
+        // result. SurfaceOfExtrusion early-exit via ProjLib self-intersect of
+        // the projected basis curve is UNPORTED (`cxx:209-230`); fall through
+        // to PrmPrm self as the `[[fallthrough]]` default arm does when that
+        // check does not break.
+        // Torus is a break in OCCT (`cxx:206`) alongside Plane/Cylinder/
+        // Sphere/Cone. SurfaceOfExtrusion ProjLib early-exit (`cxx:209-230`)
+        // is UNPORTED; without that break the `[[fallthrough]]` lands on
+        // PrmPrm self, which is what this arm does.
+        if matches!(
+            classify_surface(s1),
+            SurfaceKind::Plane
+                | SurfaceKind::Cylinder
+                | SurfaceKind::Sphere
+                | SurfaceKind::Cone
+        ) || s1.gp_torus().is_some()
+        {
+            return;
+        }
+        let mut pp = PrmPrmIntersection::new();
+        pp.perform_self_surface(
+            s1,
+            d1,
+            tol_tang,
+            tol_arc,
+            self.fleche,
+            self.uv_max_step,
+        );
+        if pp.is_done() {
+            self.done = true;
+            self.tangent_faces = false;
+            self.empty = pp.is_empty();
+            self.slin.extend(pp.lines().iter().cloned());
+        }
+    }
+
     /// `Perform(S1, D1, S2, D2, U1, V1, U2, V2, TolArc, TolTang)`
     /// (`IntPatch_Intersection.cxx:2030-2071`): start-UV overload used by
     /// `GeomInt_IntSS::InternalPerform` (`GeomInt_IntSS.cxx:146`).
@@ -432,16 +536,52 @@ impl PatchIntersection {
         tol_tang: f64,
     ) {
         // Analytic arm (`:2043-2053`) sets `myIsStartPnt` then falls into the
-        // ordinary Perform; the port feeds the UV as a `PntOn2S` seed into the
-        // same start-point path both branches share after dispatch.
-        let mut start = vec![PntOn2S {
-            p: GpPnt::zero(),
-            u1,
-            v1,
-            u2,
-            v2,
-        }];
-        self.perform_with_start_points(s1, d1, s2, d2, tol_arc, tol_tang, &mut start);
+        // ordinary Perform so GeomParam can `SetStartPoint` on ImpPrm.
+        let analytic = |s: &dyn Surface| {
+            matches!(
+                classify_surface(s),
+                SurfaceKind::Plane
+                    | SurfaceKind::Cylinder
+                    | SurfaceKind::Sphere
+                    | SurfaceKind::Cone
+            )
+        };
+        if analytic(s1) || analytic(s2) {
+            self.my_is_start_pnt = true;
+            self.my_u1_start = u1;
+            self.my_v1_start = v1;
+            self.my_u2_start = u2;
+            self.my_v2_start = v2;
+            self.perform(s1, d1, s2, d2, tol_arc, tol_tang);
+            self.my_is_start_pnt = false;
+        } else {
+            // `:2033-2038` then `:2055-2069`: PrmPrm from the given UV depart.
+            self.done = false;
+            self.spnt.clear();
+            self.slin.clear();
+            self.empty = true;
+            self.tangent_faces = false;
+            self.opposite = false;
+            let mut pp = PrmPrmIntersection::new();
+            pp.perform_from_point(
+                s1,
+                d1,
+                s2,
+                d2,
+                [u1, v1, u2, v2],
+                tol_tang,
+                tol_arc,
+                self.fleche,
+                self.uv_max_step,
+            );
+            if pp.is_done() {
+                self.done = true;
+                self.tangent_faces = false;
+                self.empty = pp.is_empty();
+                self.slin.extend(pp.lines().iter().cloned());
+            }
+            self.post_wline_processing(s1, d1, s2, d2);
+        }
     }
 
     /// `CheckSingularPoints` (`IntPatch_Intersection.cxx:2286-2368`).
@@ -639,6 +779,81 @@ impl Default for PatchIntersection {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// `IntPatch_Intersection.cxx:1852-1903` ExtendTwoWLines setup (boxes, periods,
+/// cone apex / sphere poles as critical points).
+fn geom_geom_extend_two_wlines(
+    slin: &mut Vec<GeomIntLine>,
+    s1: &dyn Surface,
+    s2: &dyn Surface,
+    tol_tang: f64,
+) {
+    use occt_core::bnd::BndBox2d;
+    let (u1f, u1l) = s1.u_range();
+    let (v1f, v1l) = s1.v_range();
+    let (u2f, u2l) = s2.u_range();
+    let (v2f, v2l) = s2.v_range();
+    let mut bx1 = BndBox2d::new();
+    bx1.add_point(&GpPnt2d::new(u1f, v1f));
+    bx1.add_point(&GpPnt2d::new(u1l, v1f));
+    bx1.add_point(&GpPnt2d::new(u1l, v1l));
+    bx1.add_point(&GpPnt2d::new(u1f, v1l));
+    let mut bx2 = BndBox2d::new();
+    bx2.add_point(&GpPnt2d::new(u2f, v2f));
+    bx2.add_point(&GpPnt2d::new(u2l, v2f));
+    bx2.add_point(&GpPnt2d::new(u2l, v2l));
+    bx2.add_point(&GpPnt2d::new(u2f, v2l));
+    bx1.enlarge(PCONFUSION);
+    bx2.enlarge(PCONFUSION);
+    let periods = [
+        if s1.is_u_periodic() {
+            s1.u_period()
+        } else {
+            0.0
+        },
+        if s1.is_v_periodic() {
+            s1.v_period()
+        } else {
+            0.0
+        },
+        if s2.is_u_periodic() {
+            s2.u_period()
+        } else {
+            0.0
+        },
+        if s2.is_v_periodic() {
+            s2.v_period()
+        } else {
+            0.0
+        },
+    ];
+    let mut critical: Vec<occt_core::gp::GpPnt> = Vec::new();
+    match classify_surface(s1) {
+        SurfaceKind::Cone => {
+            if let Some(c) = s1.gp_cone() {
+                critical.push(c.apex());
+            }
+        }
+        SurfaceKind::Sphere => {
+            critical.push(s1.d0(0.0, FRAC_PI_2));
+            critical.push(s1.d0(0.0, -FRAC_PI_2));
+        }
+        _ => {}
+    }
+    match classify_surface(s2) {
+        SurfaceKind::Cone => {
+            if let Some(c) = s2.gp_cone() {
+                critical.push(c.apex());
+            }
+        }
+        SurfaceKind::Sphere => {
+            critical.push(s2.d0(0.0, FRAC_PI_2));
+            critical.push(s2.d0(0.0, -FRAC_PI_2));
+        }
+        _ => {}
+    }
+    wline_tool::extend_two_wlines(slin, s1, s2, tol_tang, &periods, &bx1, &bx2, &critical);
 }
 
 fn convert_alines(lines: &[GeomIntLine], s1: &dyn Surface, s2: &dyn Surface) -> Vec<GeomIntLine> {

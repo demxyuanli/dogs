@@ -11,8 +11,7 @@ use crate::geom_int::intss_make;
 use crate::geom_int::line_ctor::LineConstructor;
 use crate::geom_int::topol::TopolTool;
 use crate::geom_int::types::GeomIntLine;
-use crate::int_tools_wline::WLine;
-use crate::intpatch::{self, IntersectionCurve, PatchIntersection, SurfaceIntersection};
+use crate::intpatch::PatchIntersection;
 
 /// One `GeomInt_IntSS` result line (3D + pcurves on S1 / S2).
 #[derive(Clone)]
@@ -174,17 +173,15 @@ impl IntSS {
                 inter.set_tolerances(tol_arc, tol_tang, uv_max_step, deflection);
 
                 if Arc::ptr_eq(a_hs1, a_hs2) {
-                    // `cxx:130-132`: self-intersection Perform(S, D, TolArc, TolTang).
-                    // The port reuses the existing same-surface curve path.
-                    match intpatch::surface_surface_intersection(
-                        a_hs1.as_ref(),
-                        a_hs1.as_ref(),
-                        tol,
-                    ) {
-                        SurfaceIntersection::Curves(ics) => {
-                            self.emit_curves(&ics, approx, approx_s1, approx_s2, tol);
+                    // `cxx:130-132`: `myIntersector.Perform(aHS1, aDom1, TolArc, TolTang)`.
+                    inter.perform_self(a_hs1.as_ref(), &a_dom1, tol_arc, tol_tang);
+                    if inter.is_done() {
+                        self.tangent_faces = inter.tangent_faces();
+                        if !inter.tangent_faces() {
+                            for line in inter.lines() {
+                                self.make_curve(line, approx, approx_s1, approx_s2, tol);
+                            }
                         }
-                        SurfaceIntersection::Coincident | SurfaceIntersection::None => {}
                     }
                 } else if !use_start {
                     // `cxx:134-136`.
@@ -236,20 +233,6 @@ impl IntSS {
             }
         }
         self.done = true;
-    }
-
-    fn emit_curves(
-        &mut self,
-        ics: &[IntersectionCurve],
-        approx: bool,
-        approx_s1: bool,
-        approx_s2: bool,
-        tol: f64,
-    ) {
-        for ic in ics {
-            let line = line_from_intersection_curve(ic);
-            self.make_curve(&line, approx, approx_s1, approx_s2, tol);
-        }
     }
 
     /// `GeomInt_IntSS::MakeCurve`.
@@ -353,8 +336,4 @@ impl Default for IntSS {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn line_from_intersection_curve(ic: &IntersectionCurve) -> GeomIntLine {
-    GeomIntLine::Walking(WLine::from_intersection_curve(ic))
 }

@@ -1,7 +1,7 @@
-//! `ShapeFix_Shell::FixFaceOrientation` / `GetShells` and the single-shell arm
-//! of `ShapeFix_Solid::Perform` / `SolidFromShell`.
+//! `ShapeFix_Shell::Perform` / `FixFaceOrientation` / `GetShells` and the
+//! single-shell arm of `ShapeFix_Solid::Perform` / `SolidFromShell`.
 //!
-//! `ShapeFix_Shell.cxx:308-648`, `:656-1421`, `:1425-1653` and
+//! `ShapeFix_Shell.cxx:101-173`, `:308-648`, `:656-1421`, `:1425-1653` and
 //! `ShapeFix_Solid.cxx:520-570`, `:655-702`.
 
 mod get_shells;
@@ -15,9 +15,13 @@ use crate::brep_class3d::SolidClassifier;
 use crate::brep_tool::BRepTool;
 use crate::builder::TopoBuilder;
 use crate::fclass2d::FaceState;
-use crate::shape::{Shell, TopoShape};
+use crate::shape::{Face, Shell, TopoShape};
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
-use crate::topo_tools::{is_same, map_shapes_and_ancestors, shape_map_key, ShapeMapKey};
+use crate::shhealing::shape_fix_face::ShapeFixFace;
+use crate::shhealing::shape_fix_shape_modes::ShapeFixShellModes;
+use crate::topo_tools::{
+    explorer_shapes, is_same, map_shapes_and_ancestors, shape_map_key, ShapeMapKey,
+};
 
 use get_shells::get_shells;
 use helpers::{
@@ -35,6 +39,120 @@ pub enum ShellFaceOrientationStatus {
     MultiConnected,
     Disconnected,
     Mobius,
+}
+
+/// `ShapeFix_Shell` (`ShapeFix_Shell.hxx` / `cxx:101-173` `Perform`).
+pub struct ShapeFixShell {
+    /// `myShell`.
+    pub shell: Option<TopoShape>,
+    /// `ShapeFix_Root::myContext`.
+    pub context: SharedReShape,
+    /// Mode fields (`ShapeFix_Shell.hxx:125-128`).
+    pub modes: ShapeFixShellModes,
+    /// `myFixFace`.
+    pub fix_face: ShapeFixFace,
+    /// Aggregated `ShapeExtend_DONE1` from the face loop / orientation.
+    status: bool,
+}
+
+impl Default for ShapeFixShell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShapeFixShell {
+    /// `ShapeFix_Shell()` (`cxx:68-88`).
+    pub fn new() -> Self {
+        Self {
+            shell: None,
+            context: SharedReShape::new(),
+            modes: ShapeFixShellModes::default(),
+            fix_face: ShapeFixFace::default(),
+            status: false,
+        }
+    }
+
+    /// `Init(shell)` / `Load`.
+    pub fn init(&mut self, shell: &TopoShape) {
+        self.shell = Some(shell.clone());
+        self.status = false;
+    }
+
+    /// `SetContext`.
+    pub fn set_context(&mut self, ctx: SharedReShape) {
+        self.context = ctx;
+    }
+
+    /// `Perform` (`ShapeFix_Shell.cxx:101-173`): per-face `myFixFace` loop, then
+    /// orientation and closed-flag write-back.
+    pub fn perform(&mut self) -> bool {
+        let mut status = false;
+        self.fix_face.set_context(self.context.clone());
+
+        if self.modes.need_fix_face() {
+            let Some(shell) = self.shell.clone() else {
+                return false;
+            };
+            // `TopoDS_Shape S = Context()->Apply(myShell);` then
+            // `TopoDS_Iterator` over direct children (`cxx:112-129`).
+            let applied = self.context.apply(&shell);
+            for child in shell_direct_faces(&applied) {
+                self.fix_face.init(&child);
+                if self.fix_face.perform() {
+                    status = true;
+                }
+            }
+        }
+
+        let Some(shell) = self.shell.clone() else {
+            return status;
+        };
+        let newsh = self.context.apply(&shell);
+        if self.modes.need_fix_orientation() && newsh.shape_type() == ShapeType::Shell {
+            // `FixFaceOrientation(TopoDS::Shell(newsh), true, myNonManifold)`
+            // (`cxx:139-143`).
+            let _ = fix_face_orientation_with_context(
+                &newsh,
+                &mut self.context,
+                true,
+                self.modes.non_manifold,
+            );
+        }
+
+        // `cxx:145-163`: closed shells that still expose free edges clear the flag.
+        let a_newsh = self.context.apply(&newsh);
+        if a_newsh.shape_type() == ShapeType::Shell {
+            clear_shell_closed_if_analysis_free(&a_newsh);
+        } else {
+            for sh in explorer_shapes(&a_newsh, ShapeType::Shell) {
+                clear_shell_closed_if_analysis_free(&sh);
+            }
+        }
+
+        self.status = status;
+        status
+    }
+
+    /// Whether the last [`Self::perform`] reported a face-level DONE.
+    pub fn status(&self) -> bool {
+        self.status
+    }
+}
+
+/// Direct face children of a shell after `Context()->Apply` (`TopoDS_Iterator`).
+fn shell_direct_faces(shape: &TopoShape) -> Vec<Face> {
+    let stored = shape
+        .tshape
+        .read()
+        .expect("poisoned TShape lock")
+        .children
+        .clone();
+    stored
+        .into_iter()
+        .filter(|c| c.shape_type() == ShapeType::Face)
+        .filter_map(Face::wrap)
+        .collect()
 }
 
 /// Detailed callable path for the `UnifyEdges` shell-orientation tail.

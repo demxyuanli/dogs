@@ -8,13 +8,21 @@ use crate::brep_surface::{classify_surface, SurfaceKind};
 use crate::geom_int::surface_parameters;
 use crate::int_tools_wline::PntOn2S;
 
-/// Result of inserting a singular / seam point into a walking line.
+/// `IntPatch_SpecPntType` (`IntPatch_SpecPntType.hxx`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecPntType {
+    /// `IntPatch_SPntNone`
     None,
+    /// `IntPatch_SPntPole`
     Pole,
+    /// `IntPatch_SPntSeamU`
     SeamU,
+    /// `IntPatch_SPntSeamV`
+    SeamV,
+    /// `IntPatch_SPntSeamUV`
     SeamUv,
+    /// `IntPatch_SPntPoleSeamU`
+    PoleSeamU,
 }
 
 /// `IntPatch_SpecialPoints::AddSingularPole`.
@@ -100,4 +108,112 @@ fn pack(p: GpPnt, uq: f64, vq: f64, uo: f64, vo: f64, reversed: bool) -> PntOn2S
             v2: vo,
         }
     }
+}
+
+/// `IntPatch_SpecialPoints::AddPointOnUorVIso`
+/// (`IntPatch_SpecialPoints.cxx:300-350`).
+///
+/// Unported: needs `FuncPreciseSeam` + `math_FunctionSetRoot`
+/// (`IntPatch_SpecialPoints.cxx:317-320`). Returns `None` so
+/// `DecomposeResult` keeps the reference point (`ImpPrm.cxx:3481+`).
+pub fn add_point_on_u_or_v_iso(
+    _s_quad: &dyn Surface,
+    _s_other: &dyn Surface,
+    _p_ref: &PntOn2S,
+    _is_u: bool,
+    _iso_parameter: f64,
+    _tol: [f64; 3],
+    _start: [f64; 3],
+    _inf: [f64; 3],
+    _sup: [f64; 3],
+    _reversed: bool,
+) -> Option<PntOn2S> {
+    // UNPORTED: IntPatch_SpecialPoints.cxx:300-350 (FuncPreciseSeam).
+    None
+}
+
+/// `IntPatch_SpecialPoints::ContinueAfterSpecialPoint`
+/// (`IntPatch_SpecialPoints.cxx:990-1078`).
+///
+/// Cone+Pole `ProcessCone` arm (`cxx:1009-1045`) is not ported; the period
+/// adjust path (`cxx:1064-1077`) is.
+pub fn continue_after_special_point(
+    s_quad: &dyn Surface,
+    s_other: &dyn Surface,
+    ref_pt: &PntOn2S,
+    sp_type: SpecPntType,
+    tol2d: f64,
+    new_point: &mut PntOn2S,
+    reversed: bool,
+) -> bool {
+    if sp_type == SpecPntType::None {
+        return false;
+    }
+    if new_point.is_same(ref_pt, CONFUSION, tol2d) {
+        return false;
+    }
+    if sp_type == SpecPntType::Pole && classify_surface(s_quad) == SurfaceKind::Cone {
+        // UNPORTED: ProcessCone path (IntPatch_SpecialPoints.cxx:1009-1045).
+        // Fall through to the period adjust shared with every SpecPntType.
+    }
+    let period = if sp_type == SpecPntType::Pole {
+        std::f64::consts::FRAC_PI_2
+    } else {
+        2.0 * std::f64::consts::PI
+    };
+    let up = if s_other.is_u_periodic() {
+        s_other.u_period()
+    } else {
+        0.0
+    };
+    let uq = if s_quad.is_u_periodic() { period } else { 0.0 };
+    let vp = if s_other.is_v_periodic() {
+        s_other.v_period()
+    } else {
+        0.0
+    };
+    let vq = if s_quad.is_v_periodic() { period } else { 0.0 };
+    let periods = if reversed {
+        [up, vp, uq, vq]
+    } else {
+        [uq, vq, up, vp]
+    };
+    adjust_point_and_vertex(ref_pt, &periods, new_point, None);
+    true
+}
+
+/// `IntPatch_SpecialPoints::AdjustPointAndVertex` (`IntPatch_SpecialPoints.cxx:1082-1128`).
+///
+/// Adjusts `new_point` UV toward `ref_point` by integer periods; optional vertex
+/// parameters mirror the same UV when `vertex` is `Some`.
+pub fn adjust_point_and_vertex(
+    ref_point: &PntOn2S,
+    periods: &[f64; 4],
+    new_point: &mut PntOn2S,
+    vertex: Option<&mut crate::int_tools_wline::PatchPoint>,
+) {
+    let mut par = [new_point.u1, new_point.v1, new_point.u2, new_point.v2];
+    for i in 0..4 {
+        if periods[i] == 0.0 {
+            continue;
+        }
+        let period = periods[i];
+        let half = 0.5 * period;
+        let ref_par = if i < 2 {
+            [ref_point.u1, ref_point.v1]
+        } else {
+            [ref_point.u2, ref_point.v2]
+        };
+        let ref_ind = i % 2;
+        let mut delta = ref_par[ref_ind] - par[i];
+        let incr = if delta >= 0.0 { period } else { -period };
+        while delta > half || delta < -half {
+            par[i] += incr;
+            delta = ref_par[ref_ind] - par[i];
+        }
+    }
+    if let Some(v) = vertex {
+        v.set_parameters(par[0], par[1], par[2], par[3]);
+    }
+    new_point.set_parameters(par[0], par[1], par[2], par[3]);
 }
