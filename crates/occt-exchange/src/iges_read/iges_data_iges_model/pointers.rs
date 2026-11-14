@@ -209,6 +209,12 @@ pub(in crate::iges_read) fn pointer_targets(data: &EntityData) -> Vec<usize> {
                 v.push(*s);
             }
         }
+        EntityData::Dimen(d) => {
+            v.extend(crate::iges_read::iges_dimen::own_shared_case(d));
+        }
+        EntityData::Draw(d) => {
+            v.extend(crate::iges_read::iges_draw::own_shared_case(d));
+        }
     }
     v
 }

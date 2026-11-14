@@ -1,6 +1,6 @@
 /// `IGESData_BasicEditor::UnitFlagValue` (`IGESData_BasicEditor.cxx:492-520`)
 /// divided by the default cascade unit 1 (`IGESData_GlobalSection::UnitValue`).
-pub(in crate::iges_read) fn unit_flag_value(flag: i32) -> f64 {
+pub(crate) fn unit_flag_value(flag: i32) -> f64 {
     match flag {
         1 => 25.4,
         2 => 1.0,
@@ -19,7 +19,7 @@ pub(in crate::iges_read) fn unit_flag_value(flag: i32) -> f64 {
 
 /// Directory sequence (1-based, odd for the first line of a pair) to the
 /// 1-based entity rank. `IGESData_IGESReaderTool` uses `(1 + pointer) / 2`.
-pub(in crate::iges_read) fn de_pointer_to_entity(de: i32) -> Result<Option<usize>, String> {
+pub(crate) fn de_pointer_to_entity(de: i32) -> Result<Option<usize>, String> {
     if de == 0 {
         return Ok(None);
     }

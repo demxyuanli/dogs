@@ -266,6 +266,8 @@ pub(in crate::iges_read) enum EntityData {
     /// Types outside the transferred family. Transfer cites the OCCT arm. The
     /// directory's `TypeNumber` stays on `Entity::type_number`.
     Raw,
+    /// `IGESDraw` package entity (`IGESDraw_ReadWriteModule::CaseIGES`).
+    Draw(Box<crate::iges_read::iges_draw::DrawEntity>),
     /// 502. `IGESSolid_ToolVertexList::ReadOwnParams` (`cxx:46-91`).
     VertexList { vertices: Vec<[f64; 3]> },
     /// 504. `IGESSolid_ToolEdgeList::ReadOwnParams` (`cxx:47-297`).
@@ -300,6 +302,8 @@ pub(in crate::iges_read) enum EntityData {
         #[allow(dead_code)]
         void_flags: Vec<bool>,
     },
+    /// `IGESDimen` package (`IGESDimen_ReadWriteModule::CaseIGES` CN 1..23).
+    Dimen(crate::iges_read::iges_dimen::DimenEntity),
 }
 
 /// One model-space curve of entity 141, with its sense and parameter curves.

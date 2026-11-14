@@ -107,11 +107,24 @@ pub(super) fn parse_own(
         }
     }
     let mut pr = ParamReader::new(tokens);
+    // `IGESDimen_ReadWriteModule::CaseIGES` claims type/form pairs before the
+    // Geom/Basic fallbacks share the same type numbers (106 / 402 / 406).
+    if let Some(data) =
+        crate::iges_read::iges_dimen::parse_dimen_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
+    // `IGESDraw_ReadWriteModule::CaseIGES` (resource protocol is IGESDimen).
+    if let Some(data) =
+        crate::iges_read::iges_draw::parse_draw_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
     match type_number {
         402 => {
             // `IGESBasic_ReadWriteModule::CaseIGES` (`cxx:60-72`): form 9 is
             // `IGESBasic_SingleParent`, forms 1/7/14/15 are the `IGESBasic_Group`
-            // family (one entity list each).
+            // family (one entity list each). Draw forms 3/4/5/16/19 claimed above.
             if form_number == 9 {
                 return parse_single_parent(&mut pr);
             }
