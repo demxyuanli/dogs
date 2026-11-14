@@ -21,12 +21,6 @@
 //! one, so it lives beside `BRepApprox` in `crate::brep_approx` (its
 //! `.gxx` body is not generic over the surface classes beyond those two).
 //!
-//! UNPORTED:
-//! - `ApproxInt_KnotTools::DefineParType` (`cxx:669-848`): builds a
-//!   `GeomInt_TheMultiLineOfWLApprox` over an `IntPatch_WLine` (`cxx:686-699`);
-//!   it is not on the `ApproxInt_Approx` path (`gxx:610` calls only
-//!   `BuildKnots`).
-
 pub mod approx;
 pub mod approx_data;
 pub mod knot_tools;
@@ -36,5 +30,6 @@ pub mod sv_surfaces;
 
 pub use approx::ApproxIntApprox;
 pub use approx_data::ApproxData;
+pub use knot_tools::define_par_type;
 pub use multi_line::{LineSource, MultiLine};
 pub use sv_surfaces::{SolverFlag, SvSurfaces};

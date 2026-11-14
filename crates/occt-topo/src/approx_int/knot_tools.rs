@@ -24,16 +24,22 @@
 //!   OCCT ignores its `ReturnCode` and reads an uninitialised `Results` array
 //!   on failure (`cxx:118`, `:139`, `:160`); the port uses zeros there, which
 //!   is the only value OCCT's caller can be relying on.
-//! - `DefineParType` (`cxx:669-848`) is UNPORTED: it builds a
+//! - `DefineParType` (`cxx:669-848`) builds a
 //!   `GeomInt_TheMultiLineOfWLApprox` over an `IntPatch_WLine` (`cxx:686-699`),
 //!   fills it through that line's `Value` (`cxx:707-744`) and parametrises it
-//!   with `GeomInt_WLApprox::Parameters` (`cxx:794`); none of those are ported
-//!   yet. It is not on the `ApproxInt_Approx` path either — that driver only
-//!   calls `BuildKnots` (`ApproxInt_Approx.gxx:610`).
+//!   with `GeomInt_WLApprox::Parameters` (`cxx:794`). It is not on the
+//!   `ApproxInt_Approx` path (`gxx:610` calls only `BuildKnots`).
 
+use occt_core::approx::ApproxParametrizationType;
 use occt_core::bspl::plib_eval::eval_lagrange_nd;
+use occt_core::gp::{GpPnt, GpPnt2d};
 use occt_core::precision::{epsilon, Precision};
 use occt_math::MathVector;
+
+use crate::approx_int::approx_data::line_values;
+use crate::approx_int::multi_line::MultiLine;
+use crate::approx_int::ApproxIntApprox;
+use crate::int_tools_wline::WLine;
 
 /// `aSinCoeff2 = 0.09549150281252627` (`cxx:28`): `(3 - sqrt(5)) / 8`, the
 /// squared sine of the angle the draft-knot criteria test against.
@@ -568,9 +574,171 @@ pub fn build_knots(
     filter_knots(&mut a_knots, the_min_nb_pnts, the_knots);
 }
 
-/// `Epsilon(1.)` (`Standard_Real.hxx:242-246`), used by the UNPORTED
-/// `DefineParType`; kept so the constant stays named with its OCCT source.
-#[allow(dead_code)]
-fn define_par_type_epsilon() -> f64 {
-    epsilon(1.0)
+/// `MaxParamRatio(thePars)` (`cxx:644-665`): largest adjacent chord-length
+/// ratio along `thePars`, with ratios in `(0, 1)` inverted.
+fn max_param_ratio(the_pars: &MathVector) -> f64 {
+    let mut a_max_ratio = 0.0f64;
+    let lower = the_pars.lower() as i32;
+    let upper = the_pars.upper() as i32;
+    for i in (lower + 1)..upper {
+        let a_denom = the_pars.value(i as usize) - the_pars.value((i - 1) as usize);
+        if a_denom.abs() < Precision::COMPUTATIONAL {
+            continue;
+        }
+        let mut a_rat =
+            (the_pars.value((i + 1) as usize) - the_pars.value(i as usize)) / a_denom;
+        if a_rat > 0.0 && a_rat < 1.0 {
+            a_rat = 1.0 / a_rat;
+        }
+        a_max_ratio = a_max_ratio.max(a_rat);
+    }
+    a_max_ratio
+}
+
+/// `ApproxInt_KnotTools::DefineParType` (`cxx:669-848`).
+///
+/// Chooses chord-length vs centripetal parametrisation from discrete
+/// curvature of the walking-line samples (3D and/or UV).
+pub fn define_par_type(
+    the_wl: &WLine,
+    the_fpar: i32,
+    the_lpar: i32,
+    the_approx_xyz: bool,
+    the_approx_u1v1: bool,
+    the_approx_u2v2: bool,
+) -> ApproxParametrizationType {
+    if the_lpar - the_fpar == 1 {
+        return ApproxParametrizationType::IsoParametric;
+    }
+
+    let nbp3d = if the_approx_xyz { 1 } else { 0 };
+    let nbp2d = (if the_approx_u1v1 { 1 } else { 0 }) + (if the_approx_u2v2 { 1 } else { 0 });
+
+    // `GeomInt_TheMultiLineOfWLApprox aTestLine(theWL, …)` (`cxx:684-698`).
+    let a_test_line = MultiLine::without_surfaces(
+        the_wl.clone(),
+        nbp3d,
+        nbp2d,
+        the_approx_u1v1,
+        the_approx_u2v2,
+        [0.0; 7],
+        the_approx_u1v1,
+        the_fpar,
+        the_lpar,
+    );
+
+    let nb = (the_lpar - the_fpar + 1).max(0) as usize;
+    let mut a_pnt_xyz = vec![GpPnt::zero(); nb];
+    let mut a_pnt_u1v1 = vec![GpPnt2d::new(0.0, 0.0); nb];
+    let mut a_pnt_u2v2 = vec![GpPnt2d::new(0.0, 0.0); nb];
+
+    for i in the_fpar..=the_lpar {
+        let idx = (i - the_fpar) as usize;
+        let (tab_pnt3d, tab_pnt2d) = line_values(&a_test_line, i, nbp3d, nbp2d);
+        if nbp3d > 0 {
+            a_pnt_xyz[idx] = tab_pnt3d[0];
+        }
+        if nbp2d > 1 {
+            a_pnt_u1v1[idx] = tab_pnt2d[0];
+            a_pnt_u2v2[idx] = tab_pnt2d[1];
+        } else if nbp2d > 0 {
+            if the_approx_u1v1 {
+                a_pnt_u1v1[idx] = tab_pnt2d[0];
+            } else {
+                a_pnt_u2v2[idx] = tab_pnt2d[0];
+            }
+        }
+    }
+
+    let mut a_dim = 0i32;
+    if the_approx_xyz {
+        a_dim += 3;
+    }
+    if the_approx_u1v1 {
+        a_dim += 2;
+    }
+    if the_approx_u2v2 {
+        a_dim += 2;
+    }
+
+    let a_length = the_lpar - the_fpar + 1;
+    let mut a_coords = vec![0.0f64; (a_length * a_dim).max(0) as usize];
+    for i in the_fpar..=the_lpar {
+        let mut j = (i - the_fpar) * a_dim;
+        let idx = (i - the_fpar) as usize;
+        if the_approx_xyz {
+            a_coords[j as usize] = a_pnt_xyz[idx].x();
+            j += 1;
+            a_coords[j as usize] = a_pnt_xyz[idx].y();
+            j += 1;
+            a_coords[j as usize] = a_pnt_xyz[idx].z();
+            j += 1;
+        }
+        if the_approx_u1v1 {
+            a_coords[j as usize] = a_pnt_u1v1[idx].x();
+            j += 1;
+            a_coords[j as usize] = a_pnt_u1v1[idx].y();
+            j += 1;
+        }
+        if the_approx_u2v2 {
+            a_coords[j as usize] = a_pnt_u2v2[idx].x();
+            j += 1;
+            a_coords[j as usize] = a_pnt_u2v2[idx].y();
+        }
+    }
+
+    // Analysis of curvature (`cxx:790-847`).
+    const A_CRIT_RAT: f64 = 500.0;
+    const A_CRIT_PAR_RAT: f64 = 100.0;
+    let mut a_pars = MathVector::new(the_fpar as usize, the_lpar as usize);
+    let mut a_par_type = ApproxParametrizationType::ChordLength;
+    ApproxIntApprox::parameters(
+        &a_test_line,
+        the_fpar,
+        the_lpar,
+        a_par_type,
+        &mut a_pars,
+    );
+    let mut a_curv = MathVector::new(a_pars.lower(), a_pars.upper());
+    let mut a_max_curv = 0.0f64;
+    build_curvature(&a_coords, a_dim, &a_pars, &mut a_curv, &mut a_max_curv);
+
+    if a_max_curv < Precision::PCONFUSION || Precision::is_positive_infinite(a_max_curv) {
+        // Linear case (`cxx:800-804`).
+        return a_par_type;
+    }
+
+    let mut a_mid_curv = 0.0f64;
+    let eps = epsilon(1.0);
+    let mut j = 0i32;
+    for i in (a_curv.lower() as i32)..=(a_curv.upper() as i32) {
+        if a_max_curv - a_curv.value(i as usize) < eps {
+            continue;
+        }
+        j += 1;
+        a_mid_curv += a_curv.value(i as usize);
+    }
+
+    if j > 1 {
+        a_mid_curv /= j as f64;
+    }
+
+    if a_mid_curv <= eps {
+        return a_par_type;
+    }
+
+    let a_rat = a_max_curv / a_mid_curv;
+
+    if a_rat > A_CRIT_RAT {
+        if a_rat > 5.0 * A_CRIT_RAT {
+            a_par_type = ApproxParametrizationType::Centripetal;
+        } else {
+            let a_par_rat = max_param_ratio(&a_pars);
+            if a_par_rat > A_CRIT_PAR_RAT {
+                a_par_type = ApproxParametrizationType::Centripetal;
+            }
+        }
+    }
+
+    a_par_type
 }

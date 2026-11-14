@@ -50,14 +50,33 @@ pub fn trace_wire(tag: &str, wire: &Wire) {
 }
 
 
+/// Status bits `ShapeFix_Face::Perform` ORs from the first wire round
+/// (`ShapeFix_Face.cxx:437-444`, `:467-489`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WireFirstRoundStatus {
+    /// `StatusReorder(ShapeExtend_DONE)`.
+    pub reorder_done: bool,
+    /// `StatusReorder(ShapeExtend_DONE5)` — when set, face DONE1 is skipped.
+    pub reorder_done5: bool,
+    /// `StatusSmall|Connected|EdgeCurves|Notches|FixTails|Degenerated|Closed`
+    /// any `DONE` (`cxx:438-444`).
+    pub fixed: bool,
+}
+
+/// First wire round of `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:376-458`
+/// via `ShapeFix_Wire::Perform` with Lacking/SelfIntersection off).
 pub fn perform_wire_first_round(
     wire: &mut Wire,
     face: &Face,
     preci: f64,
     ctx: &mut crate::shape_fix_compose_shell::SharedReShape,
     modes: &WireFixModes,
-) {
-    let mut reorder_ok = fix_reorder_wire(wire, face);
+) -> WireFirstRoundStatus {
+    let mut status = WireFirstRoundStatus::default();
+    let (mut reorder_ok, reorder_st) = fix_reorder_wire_3d(wire);
+    if reorder_st != crate::meshing::wire_order::WireOrderStatus::Same {
+        status.reorder_done = true;
+    }
     let reorder_before_small = reorder_ok;
     if need_fix(modes.fix_small_mode, modes.topo_mode)
         && fix_small_all(
@@ -68,8 +87,13 @@ pub fn perform_wire_first_round(
             !modes.topo_mode || !reorder_ok,
         )
     {
+        status.fixed = true;
         if need_fix(modes.fix_reorder_mode, !reorder_before_small) {
-            reorder_ok = fix_reorder_wire(wire, face);
+            let (ok2, st2) = fix_reorder_wire_3d(wire);
+            reorder_ok = ok2;
+            if st2 != crate::meshing::wire_order::WireOrderStatus::Same {
+                status.reorder_done = true;
+            }
         }
     }
     if need_fix(modes.fix_connected_mode, reorder_ok) {
@@ -86,6 +110,7 @@ pub fn perform_wire_first_round(
             SHAPE_FIX_MAX_TOLERANCE,
             modes.closed_mode,
         );
+        status.fixed |= changed;
         if crate::debug_flags::iges_trace_wire() {
             eprintln!("TRACEWIRE connected-changed={changed}");
             trace_wire("after-connected", wire);
@@ -93,15 +118,18 @@ pub fn perform_wire_first_round(
     }
     let mut cache = crate::pcurve_full::ProjectorCache::new();
     let mut overdegen: Option<usize> = None;
+    let mut edge_curves_changed = false;
     let mut i = 0usize;
     while i < edges_of_wire(wire).len() {
         let edges = edges_of_wire(wire);
         let edge = edges[i].clone();
         let is_seam = is_seam_use(&edges, i);
         cache.done4 = false;
-        let _ = fix_add_pcurve(&edge, face, is_seam, preci, &mut cache);
+        let added = fix_add_pcurve(&edge, face, is_seam, preci, &mut cache);
+        edge_curves_changed |= added;
         if !is_seam && cache.done4 {
             if super::super::singularity::split_edge_over_singularity(wire, face, &edge, i, ctx) {
+                edge_curves_changed = true;
                 continue;
             }
             overdegen = Some(i);
@@ -110,6 +138,7 @@ pub fn perform_wire_first_round(
     }
     if let Some(k) = overdegen {
         super::super::singularity::adjust_overdegen_pcurve(wire, face, k, preci, &mut cache);
+        edge_curves_changed = true;
     }
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:881-918`):
     // `NeedFix(myFixAddCurve3dMode)` is true at the tool default `-1`
@@ -118,7 +147,7 @@ pub fn perform_wire_first_round(
     if need_fix(modes.fix_edge_curves_mode, true)
         && need_fix(modes.fix_add_curve3d_mode, true)
     {
-        fix_add_curve3d_or_drop(wire, face, preci);
+        edge_curves_changed |= fix_add_curve3d_or_drop(wire, face, preci);
     }
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:920-933`): `FixSeam` is
     // NOT PORTED and is NOT REACHED. The gate is
@@ -146,7 +175,7 @@ pub fn perform_wire_first_round(
             modes.fix_shifted_mode
         };
         if need_fix(shifted_mode, true) {
-            let _ = fix_shifted_wire(wire, face);
+            edge_curves_changed |= fix_shifted_wire(wire, face);
         }
     }
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:953-1005`): the gate is
@@ -175,10 +204,12 @@ pub fn perform_wire_first_round(
                 if first.is_finite() && last.is_finite() {
                     if (first - fp2d).abs() > PCONFUSION || (last - lp2d).abs() > PCONFUSION {
                         reg.set_same_range(&edge.0, false);
+                        edge_curves_changed = true;
                     } else if !check_pcurve_range(first, last, c2d.as_ref()) {
                         let is_seam = is_seam_use(&edges, i);
                         reg.remove_pcurves_on_surface(&edge.0, &face.0);
                         let _ = fix_add_pcurve(edge, face, is_seam, preci, &mut cache);
+                        edge_curves_changed = true;
                     }
                 }
             }
@@ -192,15 +223,17 @@ pub fn perform_wire_first_round(
             fix_vertex_tolerance_edge_on_face(&edge, face);
         }
     }
+    status.fixed |= edge_curves_changed;
     // `ShapeFix_Wire::Perform` (`cxx:386-392`): FixDegenerated.
     if need_fix(modes.fix_degenerated_mode, true) {
-        fix_degenerated_all(wire, face, preci);
+        status.fixed |= fix_degenerated_all(wire, face, preci);
     }
     // `ShapeFix_Wire::Perform` (`cxx:400-406`): FixNotchedEdges, then FixShifted.
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
         && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, SHAPE_FIX_MAX_TOLERANCE)
     {
+        status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
     }
     // `ShapeFix_Wire::Perform` (`ShapeFix_Wire.cxx:462-470`): face overload,
@@ -213,6 +246,7 @@ pub fn perform_wire_first_round(
     if crate::debug_flags::iges_trace_wire() {
         trace_wire("end-first", wire);
     }
+    status
 }
 
 

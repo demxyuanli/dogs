@@ -1,12 +1,119 @@
 //! `GeomInt_LineTool`. Source: `GeomInt_LineTool.cxx`.
 
-use occt_core::precision::Precision;
+use occt_core::gp::GpPnt;
+use occt_core::precision::{Precision, PCONFUSION};
+use occt_geom::geom_api::project_point_on_surface;
+use occt_geom::Surface;
 
 use crate::geom_int::types::{GeomIntLine, IntPatchIType};
 use crate::geom_int::LineConstructor;
 use crate::int_tools_wline::{PatchPoint, WLine};
-use occt_geom::Surface;
-use crate::shape::Face;
+
+#[path = "geom_int_line_tool_decomp.rs"]
+mod decomp;
+
+/// `GeomInt_LineTool` anonymous `ProjectPointOnSurf` (`GeomInt_LineTool.cxx:35-123`).
+///
+/// Thin Extrema_ExtPS wrapper: `Init` records the surface window; `Perform`
+/// projects with `Precision::PConfusion()` (`cxx:72-76`, `:103-107`) and keeps
+/// the lowest-distance UV (`cxx:81-98`).
+#[derive(Default)]
+pub(crate) struct ProjectPointOnSurf<'a> {
+    done: bool,
+    u: f64,
+    v: f64,
+    dist: f64,
+    surface: Option<&'a dyn Surface>,
+}
+
+impl<'a> ProjectPointOnSurf<'a> {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// `Init(Surface, Umin, Usup, Vmin, Vsup)` (`cxx:66-77`).
+    pub(crate) fn init(
+        &mut self,
+        surface: &'a dyn Surface,
+        _umin: f64,
+        _umax: f64,
+        _vmin: f64,
+        _vmax: f64,
+    ) {
+        self.surface = Some(surface);
+        self.done = false;
+    }
+
+    /// `Perform(P)` (`cxx:103-107`) then the private `Init()` distance pick
+    /// (`cxx:81-98`).
+    pub(crate) fn perform(&mut self, p: &GpPnt) {
+        self.done = false;
+        let Some(surface) = self.surface else {
+            return;
+        };
+        if let Some(proj) = project_point_on_surface(surface, p, PCONFUSION) {
+            self.done = true;
+            self.u = proj.u;
+            self.v = proj.v;
+            self.dist = proj.distance;
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `LowerDistanceParameters` (`cxx:111-115`).
+    pub(crate) fn lower_distance_parameters(&self) -> (f64, f64) {
+        (self.u, self.v)
+    }
+
+    /// `LowerDistance` (`cxx:119-123`).
+    pub(crate) fn lower_distance(&self) -> f64 {
+        self.dist
+    }
+}
+
+/// `AdjustPeriodic` (`GeomInt_LineTool.cxx:128-147`).
+#[allow(dead_code)]
+pub(crate) fn adjust_periodic(
+    the_parameter: f64,
+    parmin: f64,
+    parmax: f64,
+    the_period: f64,
+) -> (f64, f64) {
+    let mut aresult = the_parameter;
+    let mut the_offset = 0.0;
+    while aresult < parmin {
+        aresult += the_period;
+        the_offset += the_period;
+    }
+    while aresult > parmax {
+        aresult -= the_period;
+        the_offset -= the_period;
+    }
+    (aresult, the_offset)
+}
+
+/// `IsPointOnBoundary` (`GeomInt_LineTool.cxx:151-168`).
+#[allow(dead_code)]
+pub(crate) fn is_point_on_boundary(
+    the_parameter: f64,
+    the_first_boundary: f64,
+    the_second_boundary: f64,
+    the_resolution: f64,
+    is_on_first_boundary: &mut bool,
+) -> bool {
+    *is_on_first_boundary = true;
+    if (the_parameter - the_first_boundary).abs() < the_resolution {
+        return true;
+    }
+    if (the_parameter - the_second_boundary).abs() < the_resolution {
+        *is_on_first_boundary = false;
+        return true;
+    }
+    false
+}
 
 /// `GeomInt_LineTool::NbVertex`.
 pub fn nb_vertex(l: &GeomIntLine) -> i32 {
@@ -14,6 +121,8 @@ pub fn nb_vertex(l: &GeomIntLine) -> i32 {
         GeomIntLine::Analytic(a) => a.nb_vertex(),
         GeomIntLine::Restriction(r) => r.nb_vertex(),
         GeomIntLine::Walking(w) => {
+            // Optional pad: keep the nb_vertex==0 endpoint synthesis used by
+            // First/Last / Vertex consumers when the WLine stores no vertices.
             if w.nb_vertex() > 0 {
                 w.nb_vertex()
             } else if w.nb_pnts() <= 1 {
@@ -143,8 +252,10 @@ pub fn line_tool_last_parameter(l: &GeomIntLine) -> f64 {
     }
 }
 
-/// `GeomInt_LineTool::DecompositionOfWLine` — constructor parts become the
-/// `line_parts` argument of `IntTools_WLineTool::DecompositionOfWLine`.
+/// `GeomInt_LineTool::DecompositionOfWLine` (`cxx:428-1141`).
+///
+/// Uses the GeomInt-local `ProjectPointOnSurf` path and the cda002/I3 arm; see
+/// [`decomp`] module fork notes vs IntTools.
 pub fn decomposition_from_constructor(
     wline: &WLine,
     surface1: &dyn Surface,
@@ -164,16 +275,5 @@ pub fn decomposition_from_constructor(
             line_parts.push((f as i32, l as i32));
         }
     }
-    let dummy = Face::new();
-    crate::int_tools_wline::decomposition_of_wline(
-        wline,
-        surface1,
-        surface2,
-        &dummy,
-        &dummy,
-        &line_parts,
-        false,
-        tol_sum,
-        new_lines,
-    )
+    decomp::decomposition_of_wline(wline, surface1, surface2, &line_parts, tol_sum, new_lines)
 }

@@ -47,7 +47,10 @@ pub use intss_bspline::{int_ss_make_bspline, int_ss_make_bspline2d};
 pub use intss_pcurve::{
     adjust_u_periodic_curve2d, build_pcurves, treat_rline, trim_iline_on_surf_boundaries,
 };
-pub use wl_approx::{MultiBSpCurve, ParametrizationType, WlApprox};
+pub use wl_approx::{
+    MultiBSpCurve, ParametrizationType, TheImpPrmSvSurfacesOfWlApprox,
+    ThePrmPrmSvSurfacesOfWlApprox, WlApprox,
+};
 pub(crate) use quadric::surface_parameters;
 
 use crate::int_tools_wline::wline_adjust_periodic;

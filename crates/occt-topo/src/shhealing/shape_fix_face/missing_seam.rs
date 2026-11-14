@@ -7,8 +7,8 @@ impl ShapeFixFace {
     /// `ShapeFix_Face::FixMissingSeam` (`ShapeFix_Face.cxx:1722-2330`), ported
     /// through the setup and wire-pair selection (`cxx:1722-1898`).
     ///
-    /// UNPORTED: the seam construction and the `w2 != null` merge
-    /// (`cxx:1899-2330`) — port them before wiring `ShapeFix_Face::Perform`.
+    /// Seam construction through `FixReorder` rewrite (`cxx:1899-2045`) is
+    /// ported; remaining gaps are noted inline near Context Apply.
     pub fn fix_missing_seam(&mut self) -> bool {
         let surf = match &self.surf {
             Some(s) => s.clone(),
@@ -281,12 +281,12 @@ impl ShapeFixFace {
             }
         }
 
-        // UNPORTED (cxx:2029-2032): `ShapeFix_Wire::FixReorder` — the port's
-        // `fix_reorder_wire` only reports the 3D order, it does not rewrite the
-        // stored edge list, so `w11`/`w21` keep the original order.
-        let _ = fix_reorder_wire(&w1, &face);
-        let w11 = w1.clone();
-        let w21 = w2.clone();
+        // `cxx:2034-2045`: `ShapeFix_Wire::FixReorder` on both WireData handles,
+        // then `wd1->Wire()` / `wd2->Wire()` rebuild fresh FORWARD wires.
+        let _ = crate::shhealing::fix_reorder_wire_3d(&w1);
+        let _ = crate::shhealing::fix_reorder_wire_3d(&w2);
+        let w11 = TopoBuilder::new().make_wire(&crate::shhealing::stored_manifold_edges(&w1));
+        let w21 = TopoBuilder::new().make_wire(&crate::shhealing::stored_manifold_edges(&w2));
 
         // cxx:2036-2066: rebuild the face, replacing w1/w2 with w11/w21 and
         // orienting the other wires as holes.

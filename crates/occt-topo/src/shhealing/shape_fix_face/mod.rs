@@ -25,7 +25,7 @@ mod prelude {
         Parametrisation, ReShape,
     };
     pub(crate) use crate::shhealing::{
-        adjust_by_period, first_vertex, fix_reorder_wire, last_vertex,
+        adjust_by_period, first_vertex, last_vertex,
     };
     pub(crate) use crate::tgeometry::GeometryRegistry;
     pub(crate) use crate::topo_tools::{edges_of_wire, wires_of_face};
@@ -305,18 +305,9 @@ impl ShapeFixFace {
         }
     }
 
-    /// `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:345-...`) reduced to the
-    /// `FixPeriodicDegenerated` / `FixMissingSeam` tail (`cxx:482-498`):
-    /// `myResult = myFace;` then, when `NeedFix(myFixPeriodicDegenerated)` is
-    /// on, `FixPeriodicDegenerated()` (`cxx:486-489`), then
-    /// `NeedFix(myFixMissingSeamMode)` and its `FixMissingSeam()`
-    /// (`cxx:492-498`).
-    ///
-    /// UNPORTED here: the wire-fixing first part (`cxx:365-480`) and the
-    /// post-`FixMissingSeam` face loop (`cxx:500-736`) live in the reader
-    /// pipelines (`step/read_topology/translate_face.rs`,
-    /// `iges_read/iges_process_shape.rs`,
-    /// `step/read_topology/shape_fix_face_perform.rs`), not in this method.
+    /// `ShapeFix_Face::Perform` tail for periodic / missing-seam only
+    /// (`cxx:493-508`). Full control flow including wire-first EmptyCopied
+    /// rebuild (`cxx:365-491`) is [`Self::perform`].
     pub fn perform_fix_missing_seam(&mut self) -> Option<TopoShape> {
         self.result = self.face.as_ref().map(|f| f.0.clone()); // cxx:482
         if self.modes.need_fix_periodic_degenerated() {

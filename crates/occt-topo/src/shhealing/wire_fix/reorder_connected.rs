@@ -19,7 +19,8 @@ fn oriented_like(v: &Vertex, orientation: Orientation) -> TopoShape {
 /// the checked order could not be applied (`ShapeExtend_FAIL`, which then
 /// disables FixShifted at `cxx:368-374`). A wire that is already ordered
 /// returns true (`FixReorder(sawo)` returns false for status 0 without setting
-/// FAIL).
+/// FAIL). When the order is not `Same`, [`apply_wire_order`] rewrites the
+/// stored edge list in place (`cxx:1387-1399`).
 pub fn fix_reorder_wire(wire: &Wire, _face: &Face) -> bool {
     let (ok, _status) = fix_reorder_wire_3d(wire);
     ok

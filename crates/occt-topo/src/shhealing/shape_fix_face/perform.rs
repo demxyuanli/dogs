@@ -1,5 +1,6 @@
 //! `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:345-736`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_core::precision::CONFUSION;
@@ -7,10 +8,12 @@ use occt_core::precision::CONFUSION;
 use super::prelude::*;
 use super::ShapeFixFace;
 use crate::shape_fix_compose_shell::ReShape;
+use crate::shhealing::face_geom_helpers::empty_copied_face;
 use crate::shhealing::{
     least_edge_size, perform_wire_first_round, perform_wire_second_round,
     split_face_after_removed_segment, split_loop_wires,
 };
+use crate::topo_tools::is_same;
 
 const DONE1: i32 = 0x0001;
 const DONE2: i32 = 0x0002;
@@ -54,15 +57,19 @@ fn stored_faces(shape: &TopoShape) -> Vec<Face> {
     }
 }
 
-fn stored_wires(face: &Face) -> Vec<Wire> {
+fn stored_children(face: &Face) -> Vec<TopoShape> {
     face.0
         .tshape
         .read()
         .expect("poisoned TShape lock")
         .children
-        .iter()
+        .clone()
+}
+
+fn stored_wires(face: &Face) -> Vec<Wire> {
+    stored_children(face)
+        .into_iter()
         .filter(|shape| shape.shape_type() == ShapeType::Wire)
-        .cloned()
         .map(Wire)
         .collect()
 }
@@ -77,13 +84,7 @@ fn apply_face(face: &Face, context: &mut crate::shape_fix_compose_shell::SharedR
 }
 
 fn drop_empty_wires(face: &Face) -> bool {
-    let children = face
-        .0
-        .tshape
-        .read()
-        .expect("poisoned TShape lock")
-        .children
-        .clone();
+    let children = stored_children(face);
     let mut removed = false;
     let kept: Vec<TopoShape> = children
         .into_iter()
@@ -120,55 +121,129 @@ impl ShapeFixFace {
             self.result = None;
             return false;
         };
+        // `cxx:356-363`: skip when Context already removed / replaced this face.
+        {
+            let applied = self.context.apply(&initial_face.0);
+            if applied.is_null() || applied.shape_type() != ShapeType::Face {
+                self.result = Some(applied);
+                return false;
+            }
+        }
+        let a_init_face = initial_face.0.clone();
         let mut face = apply_face(&initial_face, &mut self.context);
         self.face = Some(face.clone());
 
         let saved_precision = self.precision;
-        let wire_precision = if self.modes.need_fix_wire() && self.modes.auto_correct_precision() {
-            let size = least_edge_size(&face.0);
-            let corrected = saved_precision.min(size / 2.0) * 1.00001;
-            if saved_precision > corrected && corrected > CONFUSION {
-                corrected
-            } else {
-                saved_precision
-            }
-        } else {
-            saved_precision
-        };
+        let builder = TopoBuilder::new();
+        // `aMapReorderedWires` (`cxx:373`, OCC21771): reorder-only wire replaces.
+        let mut map_reordered_wires: HashMap<usize, TopoShape> = HashMap::new();
+        let mut is_replaced = false;
+        let mut reorder_done5 = false;
 
         if self.modes.need_fix_wire() {
+            // `cxx:388-395`: Apply then EmptyCopied tmpFace FORWARD.
+            let mut s = face.0.clone();
+            s = self.context.apply(&s);
+            let s_face = if s.is_face() {
+                Face(s.clone())
+            } else {
+                face.clone()
+            };
+            let mut tmp_face = empty_copied_face(&s_face);
+            tmp_face.0.set_orientation(Orientation::Forward);
+
+            // `cxx:398-408`: AutoCorrectPrecisionMode.
+            let wire_precision =
+                if self.modes.auto_correct_precision() {
+                    let size = least_edge_size(&s);
+                    let mut newpreci = saved_precision.min(size / 2.0);
+                    newpreci *= 1.00001;
+                    if saved_precision > newpreci && newpreci > CONFUSION {
+                        self.precision = newpreci;
+                        newpreci
+                    } else {
+                        saved_precision
+                    }
+                } else {
+                    saved_precision
+                };
+
             let first_modes = self.wire_modes.first_wire_round();
-            let wires = stored_wires(&face);
-            let mut changed = false;
-            for mut wire in wires {
+            let mut fixed = false;
+            let mut is_fix_reorder = false;
+
+            for child in stored_children(&s_face) {
+                if child.shape_type() != ShapeType::Wire {
+                    builder.add(&mut tmp_face.0, &child);
+                    continue;
+                }
+                let mut wire = Wire(child.clone());
                 let (manifold, non_manifold) = edge_counts(&wire);
                 if manifold == 0 {
-                    if non_manifold == 0 {
-                        changed = true;
+                    if non_manifold != 0 {
+                        builder.add_wire(&mut tmp_face, &wire);
+                    } else {
+                        fixed = true;
                         self.status |= DONE5;
                     }
                     continue;
                 }
-                let before = wire_state(&wire);
-                perform_wire_first_round(
+                let before_key = shape_key(&wire.0);
+                let before_state = wire_state(&wire);
+                let round = perform_wire_first_round(
                     &mut wire,
-                    &face,
+                    &s_face,
                     wire_precision,
                     &mut self.context,
                     &first_modes,
                 );
-                changed |= before != wire_state(&wire);
+                is_fix_reorder |= round.reorder_done;
+                reorder_done5 |= round.reorder_done5;
+                let wire_fixed = round.fixed;
+                fixed |= wire_fixed;
+                // `cxx:445`: `TopoDS_Wire w = theAdvFixWire->Wire()`.
+                // In-place mutation keeps the same TShape; rebuild a fresh wire
+                // when the edge sequence changed so Replace / Bind see a new
+                // shape the way `ShapeExtend_WireData::Wire()` does.
+                let w = if before_state != wire_state(&wire) {
+                    let edges = edges_of_wire(&wire);
+                    TopoBuilder::new().make_wire(&edges)
+                } else {
+                    wire.clone()
+                };
+                if wire_fixed {
+                    self.context.replace(&child, &w.0);
+                    if edge_counts(&w).0 == 0 && edge_counts(&w).1 == 0 {
+                        self.status |= DONE5;
+                        continue;
+                    }
+                } else if !is_same(&child, &w.0) {
+                    // `cxx:458-460`: reorder-only Bind.
+                    map_reordered_wires.insert(before_key, w.0.clone());
+                }
+                builder.add_wire(&mut tmp_face, &w);
             }
-            if drop_empty_wires(&face) {
-                changed = true;
-                self.status |= DONE5;
+
+            if !self.fwd {
+                tmp_face.0.set_orientation(Orientation::Reversed);
             }
-            if changed {
-                self.status |= DONE1;
+            if fixed {
+                self.context.replace(&s, &tmp_face.0);
+                is_replaced = true;
+            }
+            if fixed || is_fix_reorder {
+                face = tmp_face;
+                self.face = Some(face.clone());
+                // `cxx:486-489`: DONE1 unless StatusReorder(DONE5).
+                if !reorder_done5 {
+                    self.status |= DONE1;
+                }
             }
         }
 
+        // `cxx:493-494`.
         self.result = Some(face.0.clone());
+        let sav_shape = face.0.clone();
         if self.modes.need_fix_periodic_degenerated() {
             self.fix_periodic_degenerated();
         }
@@ -178,6 +253,7 @@ impl ShapeFixFace {
 
         let root = self.result.clone().unwrap_or_else(|| face.0.clone());
         let second_modes = self.wire_modes.second_wire_round();
+        let wire_precision = self.precision;
         for source_face in stored_faces(&root) {
             face = apply_face(&source_face, &mut self.context);
             self.face = Some(face.clone());
@@ -243,7 +319,27 @@ impl ShapeFixFace {
         }
 
         self.precision = saved_precision;
-        let final_root = self.context.apply(&root);
+
+        // `cxx:752-774`: reorder-only Replace chain then Apply(aInitFace).
+        if self.status != 0 && !is_replaced && !is_same(&a_init_face, &sav_shape) {
+            if !map_reordered_wires.is_empty() {
+                for child in stored_children(&Face(a_init_face.clone())) {
+                    let mut cur = child;
+                    let mut guard = 0;
+                    while guard < 64 {
+                        let key = shape_key(&cur);
+                        let Some(next) = map_reordered_wires.get(&key).cloned() else {
+                            break;
+                        };
+                        self.context.replace(&cur, &next);
+                        cur = next;
+                        guard += 1;
+                    }
+                }
+            }
+            self.context.replace(&a_init_face, &sav_shape);
+        }
+        let final_root = self.context.apply(&a_init_face);
         self.result = Some(final_root.clone());
 
         if self.modes.need_fix_small_area_wire() {

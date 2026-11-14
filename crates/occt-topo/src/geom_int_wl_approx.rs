@@ -9,12 +9,13 @@
 //! `TheWLine = IntPatch_WLine` thin wrapper, the same shape as
 //! [`crate::brep_approx::BRepApproxApprox`].
 //!
-//! UNPORTED:
-//! - `GeomInt_ThePrmPrmSvSurfacesOfWLApprox` /
-//!   `GeomInt_TheImpPrmSvSurfacesOfWLApprox` surface-pair densifiers. The
-//!   two-surface `Perform` arm therefore runs the `ptrsvsurf == NULL` path
-//!   (`ApproxInt_Approx.gxx:183-218`) over the existing walking-line samples.
+//! `GeomInt_ThePrmPrmSvSurfacesOfWLApprox` /
+//! `GeomInt_TheImpPrmSvSurfacesOfWLApprox` are the same `ApproxInt_*SvSurfaces`
+//! gxx bodies as BRepApprox's instantiations (`GeomInt_WLApprox_0.cxx:50-59`);
+//! the port reuses [`PrmPrmSvSurfaces`] / [`ImpPrmSvSurfaces`].
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use occt_core::approx::ApproxParametrizationType;
@@ -26,8 +27,18 @@ use occt_geom2d::bspline_curve::Geom2dBSplineCurve;
 use occt_geom2d::curve::Curve2d;
 use occt_geom::Surface;
 
-use crate::approx_int::{ApproxIntApprox, LineSource};
+use crate::approx_int::{ApproxIntApprox, LineSource, SvSurfaces};
+use crate::brep_approx::{ImpPrmSvSurfaces, PrmPrmSvSurfaces, SurfaceTool};
+use crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType;
+use crate::int_surf_quadric::IntSurfQuadric;
 use crate::int_tools_wline::{PntOn2S, WLine};
+use crate::topopebrep::tool::adaptor::SurfaceAdaptor;
+
+/// `GeomInt_ThePrmPrmSvSurfacesOfWLApprox` (`GeomInt_WLApprox_0.cxx:50-51`).
+pub type ThePrmPrmSvSurfacesOfWlApprox = PrmPrmSvSurfaces;
+
+/// `GeomInt_TheImpPrmSvSurfacesOfWLApprox` (`GeomInt_WLApprox_0.cxx:58-59`).
+pub type TheImpPrmSvSurfacesOfWlApprox = ImpPrmSvSurfaces;
 
 /// `Approx_ParametrizationType` as carried by `GeomInt_WLApprox::Approx_Data`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,6 +105,18 @@ pub struct WlApprox {
     cached: Option<MultiBSpCurve>,
 }
 
+/// `GeomAbs_SurfaceType` membership of the `isQuadric` test
+/// (`ApproxInt_Approx.gxx:241-244`): `Plane`, `Cylinder`, `Sphere`, `Cone`.
+fn is_quadric_type(t: GeomAbsSurfaceType) -> bool {
+    matches!(
+        t,
+        GeomAbsSurfaceType::Plane
+            | GeomAbsSurfaceType::Cylinder
+            | GeomAbsSurfaceType::Sphere
+            | GeomAbsSurfaceType::Cone
+    )
+}
+
 impl WlApprox {
     /// `GeomInt_WLApprox()` (`ApproxInt_Approx.gxx:164-181`).
     pub fn new() -> Self {
@@ -148,6 +171,100 @@ impl WlApprox {
             indicemin,
             indicemax,
         );
+        self.cache_if_done(approx_xyz, approx_u1v1, approx_u2v2);
+    }
+
+    /// `Perform(Surf1, Surf2, aLine, …)` (`hxx:80-87`, `gxx:225-345`).
+    ///
+    /// Dual-surface densify: builds
+    /// `GeomInt_ThePrmPrmSvSurfacesOfWLApprox` /
+    /// `GeomInt_TheImpPrmSvSurfacesOfWLApprox` via the shared
+    /// [`PrmPrmSvSurfaces`] / [`ImpPrmSvSurfaces`] bodies and drives
+    /// [`ApproxIntApprox::perform_with_surfaces`] /
+    /// [`ApproxIntApprox::perform_imp_prm`].
+    pub fn perform(
+        &mut self,
+        surf1: &dyn Surface,
+        surf2: &dyn Surface,
+        line: &WLine,
+        approx_xyz: bool,
+        approx_u1v1: bool,
+        approx_u2v2: bool,
+        indicemin: i32,
+        indicemax: i32,
+    ) {
+        self.cached = None;
+        self.driver.reset_tol_reached();
+
+        let a1 = SurfaceAdaptor::of_surface(Arc::from(surf1.clone_dyn()));
+        let a2 = SurfaceAdaptor::of_surface(Arc::from(surf2.clone_dyn()));
+
+        let type_s1 = SurfaceTool::get_type(&a1);
+        let type_s2 = SurfaceTool::get_type(&a2);
+        let is_quadric = is_quadric_type(type_s1) || is_quadric_type(type_s2);
+
+        if is_quadric {
+            // `gxx:248-307`: pick the implicit surface.
+            let mut quad = IntSurfQuadric::new();
+            let mut second_is_implicit = false;
+            match type_s1 {
+                GeomAbsSurfaceType::Plane => quad.set_value_plane(&SurfaceTool::plane(&a1)),
+                GeomAbsSurfaceType::Cylinder => {
+                    quad.set_value_cylinder(&SurfaceTool::cylinder(&a1))
+                }
+                GeomAbsSurfaceType::Sphere => quad.set_value_sphere(&SurfaceTool::sphere(&a1)),
+                GeomAbsSurfaceType::Cone => quad.set_value_cone(&SurfaceTool::cone(&a1)),
+                _ => {
+                    second_is_implicit = true;
+                    match type_s2 {
+                        GeomAbsSurfaceType::Plane => {
+                            quad.set_value_plane(&SurfaceTool::plane(&a2))
+                        }
+                        GeomAbsSurfaceType::Cylinder => {
+                            quad.set_value_cylinder(&SurfaceTool::cylinder(&a2))
+                        }
+                        GeomAbsSurfaceType::Sphere => {
+                            quad.set_value_sphere(&SurfaceTool::sphere(&a2))
+                        }
+                        GeomAbsSurfaceType::Cone => {
+                            quad.set_value_cone(&SurfaceTool::cone(&a2))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // `gxx:296-305`: `Perform(Quad, SecondIsImplicit ? Surf1 : Surf2,
+            // …, !SecondIsImplicit)`.
+            let p_surf = if second_is_implicit { &a1 } else { &a2 };
+            let is_the_quad_first = !second_is_implicit;
+            let evaluator: Rc<RefCell<dyn SvSurfaces>> = if is_the_quad_first {
+                Rc::new(RefCell::new(ImpPrmSvSurfaces::new_implicit_first(
+                    quad,
+                    p_surf.clone(),
+                )))
+            } else {
+                Rc::new(RefCell::new(ImpPrmSvSurfaces::new_param_first(
+                    p_surf.clone(),
+                    quad,
+                )))
+            };
+            self.driver.perform_imp_prm(
+                evaluator, line, approx_xyz, approx_u1v1, approx_u2v2, indicemin, indicemax,
+            );
+            self.cache_if_done(approx_xyz, approx_u1v1, approx_u2v2);
+            return;
+        }
+
+        // Non-analytical case: Param-Param perform (`gxx:312-316`).
+        let sv = Rc::new(RefCell::new(PrmPrmSvSurfaces::new(a1, a2)));
+        self.driver.perform_with_surfaces(
+            sv, line, approx_xyz, approx_u1v1, approx_u2v2, indicemin, indicemax,
+        );
+        self.cache_if_done(approx_xyz, approx_u1v1, approx_u2v2);
+    }
+
+    fn cache_if_done(&mut self, approx_xyz: bool, approx_u1v1: bool, approx_u2v2: bool) {
         if self.driver.is_done() {
             self.cached = Some(project_multi(
                 self.driver.value(),
@@ -156,31 +273,6 @@ impl WlApprox {
                 approx_u2v2,
             ));
         }
-    }
-
-    /// `Perform(Surf1, Surf2, aLine, …)` (`hxx:80-87`).
-    ///
-    /// Surface-pair SvSurfaces densification is UNPORTED; the arm runs the
-    /// line-only `ApproxInt_Approx` path over the walking samples.
-    pub fn perform(
-        &mut self,
-        _surf1: &dyn Surface,
-        _surf2: &dyn Surface,
-        line: &WLine,
-        approx_xyz: bool,
-        approx_u1v1: bool,
-        approx_u2v2: bool,
-        indicemin: i32,
-        indicemax: i32,
-    ) {
-        self.perform_line(
-            line,
-            approx_xyz,
-            approx_u1v1,
-            approx_u2v2,
-            indicemin,
-            indicemax,
-        );
     }
 
     /// `IsDone()` (`gxx:472-483`).
