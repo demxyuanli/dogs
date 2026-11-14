@@ -1,6 +1,6 @@
 //! The two wire-splitting steps of `ShapeFix_Face::Perform`'s second-part
 //! loop: the file-local `SplitWire` (`ShapeFix_Face.cxx:242-341`), run from the
-//! `NeedCheckSplitWire` block (`cxx:629-674`), and
+//! `NeedCheckSplitWire` block (`cxx:640-683`), and
 //! `ShapeFix_Face::FixSplitFace` (`cxx:2905-3009`), run last (`cxx:711-716`).
 
 use occt_core::precision::PCONFUSION;
@@ -131,7 +131,7 @@ pub(in crate::shhealing) fn split_wire(face: &Face, wire: &Wire) -> Vec<Wire> {
     res
 }
 
-/// `NeedCheckSplitWire` (`ShapeFix_Face.cxx:629-674`). Called only when some
+/// `NeedCheckSplitWire` (`ShapeFix_Face.cxx:640-683`). Called only when some
 /// wire's `FixSelfIntersection` removed a segment. Replaces the face when
 /// `SplitWire` produces more wires than the face had.
 pub fn split_face_after_removed_segment(face: &Face, ctx: &mut dyn ReShape) -> bool {

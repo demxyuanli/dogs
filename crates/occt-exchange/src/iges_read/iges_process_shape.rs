@@ -358,7 +358,9 @@ fn perform_face(
                         if manifold_edge_count(&wire) == 0 {
                             continue;
                         }
-                        if perform_wire_second_round(&mut wire, rf, wire_preci, &second_round) {
+                        if perform_wire_second_round(&mut wire, rf, wire_preci, &second_round)
+                            .removed_segment
+                        {
                             removed_segment = true;
                         }
                     }
@@ -391,7 +393,8 @@ fn perform_face(
         if manifold_edge_count(&wire) == 0 {
             continue;
         }
-        if perform_wire_second_round(&mut wire, &face, wire_preci, &second_round) {
+        if perform_wire_second_round(&mut wire, &face, wire_preci, &second_round).removed_segment
+        {
             removed_segment = true;
         }
     }

@@ -6,12 +6,14 @@
 //! in both units. GeomInt-local differences this module keeps:
 //! - `aTol = Precision::Confusion()` (`cxx:471`), not `0.5 * Confusion`
 //! - local `ProjectPointOnSurf` (`cxx:35-123`, used at `:876-898`) with
-//!   `Precision::PConfusion()` Extrema init — no `adjust_by_neighbor`
+//!   `Precision::PConfusion()` Extrema init
 //! - no Face arguments / no `avoid_line_constructor` (`cxx:428-434`)
 //! - GeomInt-only cda002/I3 arm (`cxx:1098-1139`)
+//! - line-end corrector matches `GeomInt_LineTool.cxx:648-899` / `:824-899`
+//!   (no near-boundary epsilon expansion, no `AdjustByNeighbour`)
 //!
-//! IntTools-only arms deliberately omitted: face-tolerance criteria,
-//! `adjust_by_neighbor`, near-boundary epsilon expansion in the corrector.
+//! IntTools-only arms live in `int_tools_wline_decomp.rs`: face-tolerance
+//! criteria, `adjust_by_neighbor`, near-boundary epsilon expansion.
 
 use occt_core::gp::{GpPnt2d, GpVec2d};
 use occt_core::precision::{CONFUSION, PCONFUSION, RESOLUTION};
@@ -19,8 +21,8 @@ use occt_geom::Surface;
 
 use super::ProjectPointOnSurf;
 use crate::int_tools_wline::{
-    adjust_by_neighbor, find_point, is_point_on_boundary, u_period, u_resolution, v_period,
-    v_resolution, wline_adjust_periodic, PntOn2S, WLine,
+    find_point, is_point_on_boundary, u_period, u_resolution, v_period, v_resolution,
+    wline_adjust_periodic, PntOn2S, WLine,
 };
 
 /// `GeomInt_LineTool::DecompositionOfWLine` (`cxx:428-1141`).
@@ -190,8 +192,8 @@ pub fn decomposition_of_wline(
                 } else {
                     new_p.parameters_on_s2()
                 };
+                // `cxx:644-691`: boundary count only — no near-boundary epsilon.
                 let mut nbboundaries = 0i32;
-                let mut b_is_near_boundary = false;
                 let mut b_is_u_boundary = false;
                 let mut b_is_first_boundary = false;
 
@@ -243,17 +245,6 @@ pub fn decomposition_of_wline(
                             b_is_u_boundary = parit == 0;
                             b_is_first_boundary = b_is_on_first_boundary;
                             nbboundaries += 1;
-                        } else {
-                            let mut an_epsilon = resolution * 100.0;
-                            let part = (aupperboundary - alowerboundary) * 0.1;
-                            an_epsilon = if an_epsilon > part { part } else { an_epsilon };
-                            b_is_near_boundary = is_point_on_boundary(
-                                an_adjust_par,
-                                alowerboundary,
-                                aupperboundary,
-                                an_epsilon,
-                                &mut b_is_on_first_boundary,
-                            );
                         }
                     }
                 }
@@ -376,79 +367,41 @@ pub fn decomposition_of_wline(
                             }
                         }
                     }
-                } else if b_is_near_boundary {
-                    b_compute_line_end = true;
                 }
 
+                // `cxx:824-899`: FindPoint + ProjectPointOnSurf (no AdjustByNeighbour).
                 if b_compute_line_end {
-                    let mut anewpoint = GpPnt2d::zero();
-                    let mut found = false;
-                    if b_is_near_boundary {
-                        let (u1, v1, u2, v2) = new_p.parameters();
-                        anewpoint = if surfit == 0 {
-                            GpPnt2d::new(u1, v1)
-                        } else {
-                            GpPnt2d::new(u2, v2)
-                        };
-                        let aneighborpointindex1 = if j == 0 { i_first } else { i_last };
-                        let neighbor_point = wline.point(aneighborpointindex1);
-                        let (n_u1, n_v1) = if surfit == 0 {
-                            neighbor_point.parameters_on_s1()
-                        } else {
-                            neighbor_point.parameters_on_s2()
-                        };
-                        let ap1 = GpPnt2d::new(n_u1, n_v1);
-                        if ga.is_u_periodic() || ga.is_v_periodic() {
-                            let ap2 = adjust_by_neighbor(&ap1, &anewpoint, ga);
-                            if ap2.x() < umin || ap2.x() > umax || ap2.y() < vmin || ap2.y() > vmax
-                            {
-                                if let Some(p) = find_point(&ap1, &ap2, umin, umax, vmin, vmax) {
-                                    anewpoint = p;
-                                    found = true;
-                                }
-                            } else {
-                                anewpoint = ap2;
-                                new_p.set_uv_on(surfit == 0, anewpoint.x(), anewpoint.y());
-                            }
-                        }
+                    let aneighborpointindex1 = if j == 0 { i_first } else { i_last };
+                    let neighbor_point = wline.point(aneighborpointindex1);
+                    let (n_u1, n_v1) = if surfit == 0 {
+                        neighbor_point.parameters_on_s1()
                     } else {
-                        let aneighborpointindex1 = if j == 0 { i_first } else { i_last };
-                        let neighbor_point = wline.point(aneighborpointindex1);
-                        let (n_u1, n_v1) = if surfit == 0 {
-                            neighbor_point.parameters_on_s1()
+                        neighbor_point.parameters_on_s2()
+                    };
+                    let ap1 = GpPnt2d::new(n_u1, n_v1);
+                    let mut ap2 = GpPnt2d::new(n_u1, n_v1);
+                    let mut aneighborpointindex2 = aneighborpointindex1;
+                    while aneighborpointindex2 <= i_last && aneighborpointindex2 >= i_first {
+                        aneighborpointindex2 = if j == 0 {
+                            aneighborpointindex2 + 1
                         } else {
-                            neighbor_point.parameters_on_s2()
+                            aneighborpointindex2 - 1
                         };
-                        let ap1 = GpPnt2d::new(n_u1, n_v1);
-                        let mut ap2 = GpPnt2d::new(n_u1, n_v1);
-                        let mut aneighborpointindex2 = aneighborpointindex1;
-                        while aneighborpointindex2 <= i_last && aneighborpointindex2 >= i_first {
-                            aneighborpointindex2 = if j == 0 {
-                                aneighborpointindex2 + 1
-                            } else {
-                                aneighborpointindex2 - 1
-                            };
-                            if aneighborpointindex2 > i_last || aneighborpointindex2 < i_first {
-                                break;
-                            }
-                            let prev = wline.point(aneighborpointindex2);
-                            let (n_u2, n_v2) = if surfit == 0 {
-                                prev.parameters_on_s1()
-                            } else {
-                                prev.parameters_on_s2()
-                            };
-                            ap2 = GpPnt2d::new(n_u2, n_v2);
-                            if ap1.square_distance(&ap2) > RESOLUTION {
-                                break;
-                            }
+                        if aneighborpointindex2 > i_last || aneighborpointindex2 < i_first {
+                            break;
                         }
-                        if let Some(p) = find_point(&ap2, &ap1, umin, umax, vmin, vmax) {
-                            anewpoint = p;
-                            found = true;
+                        let prev = wline.point(aneighborpointindex2);
+                        let (n_u2, n_v2) = if surfit == 0 {
+                            prev.parameters_on_s1()
+                        } else {
+                            prev.parameters_on_s2()
+                        };
+                        ap2 = GpPnt2d::new(n_u2, n_v2);
+                        if ap1.square_distance(&ap2) > RESOLUTION {
+                            break;
                         }
                     }
-
-                    if found {
+                    if let Some(anewpoint) = find_point(&ap2, &ap1, umin, umax, vmin, vmax) {
                         // GeomInt `cxx:873-898`: `aCriteria = aTolSum`, projector
                         // is the *other* surface (`surfit==0` -> aPrj2).
                         let criteria = tol_sum;

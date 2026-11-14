@@ -216,16 +216,19 @@ impl LineConstructor {
                 }
             }
         }
+        // PKV 22.Apr.2002 (`cxx:265-325`): Plane + Extrusion/Revolution only.
         let nb_parts = self.seqp.len() / 2;
         if nb_parts > 1 {
             let st1 = classify_surface(s1);
             let st2 = classify_surface(s2);
             let mut b_cond = false;
             if st1 == SurfaceKind::Plane
-                && matches!(st2, SurfaceKind::Other)
+                && (s2.is_surface_of_linear_extrusion() || s2.is_surface_of_revolution())
             {
                 b_cond = true;
-            } else if st2 == SurfaceKind::Plane && matches!(st1, SurfaceKind::Other) {
+            } else if st2 == SurfaceKind::Plane
+                && (s1.is_surface_of_linear_extrusion() || s1.is_surface_of_revolution())
+            {
                 b_cond = true;
             }
             if b_cond {

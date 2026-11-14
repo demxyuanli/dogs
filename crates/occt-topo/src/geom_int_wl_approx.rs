@@ -50,7 +50,16 @@ pub enum ParametrizationType {
 }
 
 impl ParametrizationType {
-    fn to_approx(self) -> ApproxParametrizationType {
+    /// Map from `Approx_ParametrizationType` (`ApproxInt_KnotTools::DefineParType`).
+    pub fn from_approx(p: ApproxParametrizationType) -> Self {
+        match p {
+            ApproxParametrizationType::ChordLength => Self::ChordLength,
+            ApproxParametrizationType::Centripetal => Self::Centripetal,
+            ApproxParametrizationType::IsoParametric => Self::IsoParametric,
+        }
+    }
+
+    pub fn to_approx(self) -> ApproxParametrizationType {
         match self {
             Self::ChordLength => ApproxParametrizationType::ChordLength,
             Self::Centripetal => ApproxParametrizationType::Centripetal,

@@ -194,15 +194,10 @@ impl ShapeAnalysisWire {
     }
 
     /// `CheckOrder(sawo, isClosed, theMode3D, theModeBoth)` (`cxx:593-688`).
-    ///
-    /// `WireOrder::perform` in the meshing port does not take `isClosed`; the
-    /// closed-wire gap arm of `ShapeAnalysis_WireOrder::Perform` remains
-    /// UNPORTED there. Dual `Add(xyz,xy)` for `mode_both` is also UNPORTED —
-    /// callers with `mode_both=true` fall back to 3d endpoints only.
     pub fn check_order_into(
         &mut self,
         sawo: &mut WireOrder,
-        _is_closed: bool,
+        is_closed: bool,
         mode3d: bool,
         mode_both: bool,
     ) -> bool {
@@ -211,6 +206,7 @@ impl ShapeAnalysisWire {
             return false;
         }
         self.status = SHAPEEXTEND_OK;
+        sawo.set_mode(mode3d, 0.0, mode_both);
         let Some(wire) = self.wire.clone() else {
             return false;
         };
@@ -258,15 +254,20 @@ impl ShapeAnalysisWire {
                 sawo.add_edge_xyz(p1_xyz.unwrap(), p2_xyz.unwrap());
             } else if !mode3d && !mode_both {
                 sawo.add_edge(p1_xy.unwrap(), p2_xy.unwrap());
+            } else if let (Some(a), Some(b), Some(c), Some(d)) = (p1_xyz, p2_xyz, p1_xy, p2_xy)
+            {
+                // `cxx:662`: `sawo.Add(aP1XYZ, aP2XYZ, aP1XY, aP2XY)`.
+                sawo.add_edge_both(a, b, c, d);
             } else if let (Some(a), Some(b)) = (p1_xyz, p2_xyz) {
-                // UNPORTED: `sawo.Add(aP1XYZ, aP2XYZ, aP1XY, aP2XY)` (`cxx:662`).
-                let _ = (p1_xy, p2_xy);
+                // Missing pcurve under ModeBoth — still record 3d; SetMode below.
                 sawo.add_edge_xyz(a, b);
             }
         }
         // `cxx:666-669`: switch to 3d when both-mode lost a pcurve.
-        let _ = is_all_2d_ok;
-        sawo.perform();
+        if mode_both && !is_all_2d_ok {
+            sawo.set_mode(true, 0.0, false);
+        }
+        sawo.perform_closed(is_closed);
         self.status = match sawo.status() {
             WireOrderStatus::Same => SHAPEEXTEND_OK,
             WireOrderStatus::Reordered => SHAPEEXTEND_DONE1,

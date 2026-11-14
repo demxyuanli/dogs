@@ -8,11 +8,12 @@
 //! A wire whose pcurves split into several closed loops (a seam traversed
 //! twice) is handled by the loop-joining tail of `Perform`.
 //!
-//! Only the 2D mode is needed (`addWire` calls `CheckOrder(..., isClosed=true,
-//! mode3d=false)`), so 3D/both modes are not carried over.
+//! Mode2D / Mode3D / ModeBoth (`ShapeAnalysis_WireOrder::SetMode`). ModeBoth
+//! stores dual `myXYZ` + `myXY` endpoints (`cxx:148-160`) and prefers joints
+//! that connect in both spaces (`cxx:341-390`).
 
 use occt_core::gp::{GpPnt, GpPnt2d};
-use occt_core::precision::{REAL_SMALL, SQUARE_CONFUSION};
+use occt_core::precision::{PCONFUSION, REAL_SMALL, SQUARE_CONFUSION};
 
 /// Result status of the order analysis (mirrors `ShapeAnalysis_WireOrder::Status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +28,20 @@ pub enum WireOrderStatus {
     Shifted,
 }
 
+/// `ShapeAnalysis_WireOrder::ModeType` (`hxx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WireOrderMode {
+    #[default]
+    Mode3D,
+    Mode2D,
+    ModeBoth,
+}
+
 fn sq_dist(a: &GpPnt, b: &GpPnt) -> f64 {
+    a.square_distance(b)
+}
+
+fn sq_dist2d(a: &GpPnt2d, b: &GpPnt2d) -> f64 {
     a.square_distance(b)
 }
 
@@ -36,10 +50,16 @@ fn sq_dist(a: &GpPnt, b: &GpPnt) -> f64 {
 pub struct WireOrder {
     begins: Vec<GpPnt>,
     ends: Vec<GpPnt>,
+    /// ModeBoth 2D endpoints (`myXY`, `cxx:148-160`).
+    begins2d: Vec<GpPnt2d>,
+    ends2d: Vec<GpPnt2d>,
+    mode: WireOrderMode,
     /// `ord[i]` holds the signed edge number at position `i` (1-based `i`):
     /// positive = forward, negative = reversed.
     ord: Vec<i32>,
     status: WireOrderStatus,
+    /// Last closed-gap between chain ends (`myGap` seed).
+    gap: f64,
 }
 
 impl WireOrder {
@@ -47,9 +67,39 @@ impl WireOrder {
         Self {
             begins: Vec::new(),
             ends: Vec::new(),
+            begins2d: Vec::new(),
+            ends2d: Vec::new(),
+            mode: WireOrderMode::Mode3D,
             ord: Vec::new(),
             status: WireOrderStatus::Same,
+            gap: 0.0,
         }
+    }
+
+    /// `SetMode(theMode3D, theTolerance, theModeBoth)` (`cxx:74-103`) thin arm.
+    pub fn set_mode(&mut self, mode3d: bool, _tolerance: f64, mode_both: bool) {
+        let new_mode = if mode_both {
+            WireOrderMode::ModeBoth
+        } else if mode3d {
+            WireOrderMode::Mode3D
+        } else {
+            WireOrderMode::Mode2D
+        };
+        if self.mode != new_mode {
+            self.clear();
+        }
+        self.mode = new_mode;
+    }
+
+    /// `Clear` (`cxx:117-121` family).
+    pub fn clear(&mut self) {
+        self.begins.clear();
+        self.ends.clear();
+        self.begins2d.clear();
+        self.ends2d.clear();
+        self.ord.clear();
+        self.status = WireOrderStatus::Same;
+        self.gap = 0.0;
     }
 
     /// Append an edge by its (start, end) 2D points, in natural edge direction.
@@ -66,6 +116,23 @@ impl WireOrder {
         self.ends.push(end);
     }
 
+    /// `Add(theStart3d, theEnd3d, theStart2d, theEnd2d)` (`cxx:148-160`).
+    pub fn add_edge_both(
+        &mut self,
+        begin3d: GpPnt,
+        end3d: GpPnt,
+        begin2d: GpPnt2d,
+        end2d: GpPnt2d,
+    ) {
+        if self.mode != WireOrderMode::ModeBoth {
+            self.mode = WireOrderMode::ModeBoth;
+        }
+        self.begins.push(begin3d);
+        self.ends.push(end3d);
+        self.begins2d.push(begin2d);
+        self.ends2d.push(end2d);
+    }
+
     /// Number of loaded edges.
     pub fn nb_edges(&self) -> usize {
         self.begins.len()
@@ -74,6 +141,11 @@ impl WireOrder {
     /// Status of the last `perform()`.
     pub fn status(&self) -> WireOrderStatus {
         self.status
+    }
+
+    /// `Gap(0)` — chain end-to-end gap after `perform` (`cxx:746-749`).
+    pub fn gap(&self) -> f64 {
+        self.gap
     }
 
     /// Signed edge number at chain position `idx` (1-based): positive = forward,
@@ -100,15 +172,30 @@ impl WireOrder {
     }
 
     /// Make the order analysis (`ShapeAnalysis_WireOrder::Perform`).
+    ///
+    /// `closed` is unused in OCCT (`cxx:205` `/*closed*/`); kept for API parity
+    /// with `CheckOrder(..., isClosed, ...)`. When ModeBoth and the chain is
+    /// closed, records the end-to-start gap into [`Self::gap`].
     pub fn perform(&mut self) {
+        self.perform_closed(false);
+    }
+
+    /// `Perform(closed)` (`cxx:205`).
+    pub fn perform_closed(&mut self, closed: bool) {
         self.status = WireOrderStatus::Same;
         let n = self.begins.len();
         self.ord = vec![0; n];
+        self.gap = 0.0;
         if n == 0 {
             return;
         }
 
         let tol2 = SQUARE_CONFUSION;
+        // `Precision::SquarePConfusion()` (`cxx:241`).
+        let tol_p2 = PCONFUSION * PCONFUSION;
+        let mode_both = self.mode == WireOrderMode::ModeBoth
+            && self.begins2d.len() == n
+            && self.ends2d.len() == n;
         let mut is_used = vec![false; n];
 
         // Chain under construction; signed edge numbers (negative = reversed).
@@ -116,6 +203,16 @@ impl WireOrder {
         is_used[0] = true;
         let mut first_pnt = self.begins[0];
         let mut last_pnt = self.ends[0];
+        let mut first_pnt2d = if mode_both {
+            self.begins2d[0]
+        } else {
+            GpPnt2d::new(0.0, 0.0)
+        };
+        let mut last_pnt2d = if mode_both {
+            self.ends2d[0]
+        } else {
+            GpPnt2d::new(0.0, 0.0)
+        };
         let mut loops: Vec<Vec<i32>> = Vec::new();
 
         loop {
@@ -144,17 +241,64 @@ impl WireOrder {
                     (3i32, seq_head_edge_head)
                 };
 
-                let (cur_joint_type, cur_min) = if (min_to_tail - min_to_head).abs() < tol2 {
-                    if tail_join_type < head_joint_type {
+                let (mut cur_joint_type, mut cur_min) =
+                    if (min_to_tail - min_to_head).abs() < tol2 {
+                        if tail_join_type < head_joint_type {
+                            (tail_join_type, min_to_tail)
+                        } else {
+                            (head_joint_type, min_to_head)
+                        }
+                    } else if min_to_tail <= min_to_head {
                         (tail_join_type, min_to_tail)
                     } else {
                         (head_joint_type, min_to_head)
+                    };
+
+                // ModeBoth thin arm (`cxx:341-390`): prefer joints that connect
+                // in both 3D and 2D within confusion.
+                if mode_both {
+                    let mut joint_mask3d = 0u8;
+                    let mut joint_mask2d = 0u8;
+                    if seq_tail_edge_head < tol2 {
+                        joint_mask3d |= 1 << 0;
                     }
-                } else if min_to_tail <= min_to_head {
-                    (tail_join_type, min_to_tail)
-                } else {
-                    (head_joint_type, min_to_head)
-                };
+                    if seq_tail_edge_tail < tol2 {
+                        joint_mask3d |= 1 << 2;
+                    }
+                    if seq_head_edge_tail < tol2 {
+                        joint_mask3d |= 1 << 1;
+                    }
+                    if seq_head_edge_head < tol2 {
+                        joint_mask3d |= 1 << 3;
+                    }
+                    let seq_tail_edge_head2d = sq_dist2d(&last_pnt2d, &self.begins2d[i]);
+                    let seq_tail_edge_tail2d = sq_dist2d(&last_pnt2d, &self.ends2d[i]);
+                    let seq_head_edge_tail2d = sq_dist2d(&first_pnt2d, &self.ends2d[i]);
+                    let seq_head_edge_head2d = sq_dist2d(&first_pnt2d, &self.begins2d[i]);
+                    if seq_tail_edge_head2d < tol_p2 {
+                        joint_mask2d |= 1 << 0;
+                    }
+                    if seq_tail_edge_tail2d < tol_p2 {
+                        joint_mask2d |= 1 << 2;
+                    }
+                    if seq_head_edge_tail2d < tol_p2 {
+                        joint_mask2d |= 1 << 1;
+                    }
+                    if seq_head_edge_head2d < tol_p2 {
+                        joint_mask2d |= 1 << 3;
+                    }
+                    let full_mask = joint_mask3d & joint_mask2d;
+                    if full_mask != 0 {
+                        cur_joint_type = 3;
+                        for j in 0..4 {
+                            if (full_mask & (1 << j)) != 0 {
+                                cur_joint_type = j as i32;
+                                break;
+                            }
+                        }
+                        cur_min = 0.0;
+                    }
+                }
 
                 if best_min > tol2 || cur_joint_type < best_joint_type {
                     if cur_min < best_min
@@ -181,18 +325,30 @@ impl WireOrder {
                     0 => {
                         edge_seq.push(best_edge_num as i32 + 1);
                         last_pnt = self.ends[best_edge_num];
+                        if mode_both {
+                            last_pnt2d = self.ends2d[best_edge_num];
+                        }
                     }
                     1 => {
                         edge_seq.insert(0, best_edge_num as i32 + 1);
                         first_pnt = self.begins[best_edge_num];
+                        if mode_both {
+                            first_pnt2d = self.begins2d[best_edge_num];
+                        }
                     }
                     2 => {
                         edge_seq.push(-(best_edge_num as i32 + 1));
                         last_pnt = self.begins[best_edge_num];
+                        if mode_both {
+                            last_pnt2d = self.begins2d[best_edge_num];
+                        }
                     }
                     _ => {
                         edge_seq.insert(0, -(best_edge_num as i32 + 1));
                         first_pnt = self.ends[best_edge_num];
+                        if mode_both {
+                            first_pnt2d = self.ends2d[best_edge_num];
+                        }
                     }
                 }
             } else {
@@ -201,6 +357,10 @@ impl WireOrder {
                 edge_seq = vec![best_edge_num as i32 + 1];
                 first_pnt = self.begins[best_edge_num];
                 last_pnt = self.ends[best_edge_num];
+                if mode_both {
+                    first_pnt2d = self.begins2d[best_edge_num];
+                    last_pnt2d = self.ends2d[best_edge_num];
+                }
             }
             is_used[best_edge_num] = true;
         }
@@ -331,6 +491,15 @@ impl WireOrder {
             3 => WireOrderStatus::Shifted,
             _ => WireOrderStatus::Same,
         };
+
+        // Closed-wire gap arm: distance between ordered chain ends.
+        if closed && !main_loop.is_empty() {
+            let first_signed = main_loop[0];
+            let last_signed = main_loop[main_loop.len() - 1];
+            let start = self.point_at(first_signed, true);
+            let end = self.point_at(last_signed, false);
+            self.gap = start.distance(&end);
+        }
     }
 }
 

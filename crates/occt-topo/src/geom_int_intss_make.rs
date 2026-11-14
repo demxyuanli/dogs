@@ -5,13 +5,16 @@ use std::sync::Arc;
 use occt_core::bnd::BndBox2d;
 use occt_core::gp::{GpPnt, GpPnt2d};
 use occt_core::precision::{PCONFUSION, Precision};
+use occt_geom::geom_lib_check_bspline::{Check2dBSplineCurve, CheckBSplineCurve};
 use occt_geom::{
-    Curve, GeomCircle, GeomEllipse, GeomHyperbola, GeomLine, GeomParabola, GeomTrimmedCurve,
-    Surface,
+    Curve, GeomBSplineCurve, GeomCircle, GeomEllipse, GeomHyperbola, GeomLine, GeomParabola,
+    GeomTrimmedCurve, Surface,
 };
 use occt_geom2d::curve::Curve2d;
 use occt_geom2d::trimmed::Geom2dTrimmedCurve;
+use occt_geom2d::Geom2dBSplineCurve;
 
+use crate::approx_int::define_par_type;
 use crate::brep_surface::{classify_surface, SurfaceKind};
 use crate::fclass2d::FaceState;
 use crate::geom_int::intss::IntSS;
@@ -22,11 +25,13 @@ use crate::geom_int::intss_pcurve::{
 use crate::geom_int::line_tool;
 use crate::geom_int::quadric::surface_parameters;
 use crate::geom_int::types::{GLineKind, GeomIntLine, IntPatchIType};
-use crate::geom_int::wl_approx::{ParametrizationType, WlApprox};
+use crate::geom_int::wl_approx::{MultiBSpCurve, ParametrizationType, WlApprox};
 use crate::int_tools_wline::WLine;
-use occt_geom::GeomBSplineCurve;
 
 const TWO_PI: f64 = 2.0 * std::f64::consts::PI;
+/// `myTolCheck` / `myTolAngCheck` (`GeomInt_IntSS.lxx:26-27`).
+const TOL_CHECK: f64 = 1.0e-7;
+const TOL_ANG_CHECK: f64 = 1.0e-6;
 
 pub(crate) fn make_curve(
     iss: &mut IntSS,
@@ -56,25 +61,10 @@ pub(crate) fn make_curve(
             make_circle_ellipse(iss, line, typl, approx1, approx2, &mut tolpc);
         }
         IntPatchIType::Analytic => {
-            if let Some(al) = line.as_aline() {
-                if let Some((s1, s2)) = surface_arcs(iss) {
-                    let conv = crate::intpatch::aline_to_wline::ALineToWLine::new(
-                        s1.as_ref(),
-                        s2.as_ref(),
-                        200,
-                    );
-                    for wl in conv.make_wline(al) {
-                        make_walking(
-                            iss,
-                            &wl,
-                            approx_val,
-                            approx1,
-                            approx2,
-                            tol_approx,
-                        );
-                    }
-                }
-            }
+            // `cxx:611-614`: "This case was processed earlier (in
+            // IntPatch_Intersection)" — empty arm.
+            let _ = approx_val;
+            let _ = tol_approx;
         }
         IntPatchIType::Walking => {
             if let Some(wl) = line.as_wline() {
@@ -170,9 +160,9 @@ fn make_lin_parab_hypr(
             iss.append_line(ct3d, c1, c2);
             continue;
         }
-        let typ_s1 = classify_surface(s1);
-        let typ_s2 = classify_surface(s2);
-        if matches!(typ_s1, SurfaceKind::Other) || matches!(typ_s2, SurfaceKind::Other) {
+        // `cxx:389-398`: Extrusion / Offset / Revolution append the infinite
+        // curve without domain classification.
+        if is_extrusion_offset_or_revolution(s1) || is_extrusion_offset_or_revolution(s2) {
             iss.append_line(newc.clone(), None, None);
             continue;
         }
@@ -377,11 +367,11 @@ fn walking_approx_one(
     tol_approx: f64,
     theapp3d: &mut WlApprox,
 ) {
-    let Some((s1, s2)) = surface_arcs(iss) else {
+    let Some((s1_arc, s2_arc)) = surface_arcs(iss) else {
         return;
     };
-    let s1 = s1.as_ref();
-    let s2 = s2.as_ref();
+    let s1 = s1_arc.as_ref();
+    let s2 = s2_arc.as_ref();
     let mut an_approx = approx;
     let mut an_approx1 = approx1;
     let mut an_approx2 = approx2;
@@ -394,7 +384,15 @@ fn walking_approx_one(
         an_approx = false;
         an_approx2 = true;
     }
-    let _ = (an_approx, an_approx1, an_approx2);
+    // `cxx:710-713`: `ApproxInt_KnotTools::DefineParType`.
+    let a_par_type = ParametrizationType::from_approx(define_par_type(
+        wl,
+        ifprm,
+        ilprm,
+        an_approx,
+        an_approx1,
+        an_approx2,
+    ));
     let tol2d = tol_approx;
     theapp3d.set_parameters(
         tol_approx,
@@ -404,13 +402,29 @@ fn walking_approx_one(
         0,
         30,
         !iss.same_surfaces,
-        ParametrizationType::ChordLength,
+        a_par_type,
     );
     if typs1 == SurfaceKind::Plane {
         theapp3d.perform(s1, s2, wl, false, true, approx2, ifprm, ilprm);
     } else if typs2 == SurfaceKind::Plane {
         theapp3d.perform(s1, s2, wl, false, approx1, true, ifprm, ilprm);
     } else {
+        // `cxx:730-738`: both Bezier/BSpline => force approx_with_tangency.
+        if !iss.same_surfaces
+            && (s1.is_bezier_surface() || s1.is_bspline_surface())
+            && (s2.is_bezier_surface() || s2.is_bspline_surface())
+        {
+            theapp3d.set_parameters(
+                tol_approx,
+                tol2d,
+                4,
+                8,
+                0,
+                30,
+                true,
+                a_par_type,
+            );
+        }
         theapp3d.perform(s1, s2, wl, true, approx1, approx2, ifprm, ilprm);
     }
 
@@ -455,54 +469,90 @@ fn walking_approx_one(
     }
 }
 
-fn bspline_from_poles(poles: Vec<occt_core::gp::GpPnt>, knots: &[f64]) -> Option<Arc<dyn Curve>> {
+/// Build 3D BSpline from MultiBSpCurve poles/knots/mults/degree (`cxx:805-808`).
+fn bspline_from_mbspc(
+    poles: Vec<occt_core::gp::GpPnt>,
+    mbspc: &MultiBSpCurve,
+) -> Option<GeomBSplineCurve> {
     if poles.len() < 2 {
         return None;
     }
-    let k = if knots.len() == poles.len() + 2 {
-        knots.to_vec()
-    } else {
-        degree1_knots(poles.len())
-    };
-    GeomBSplineCurve::new(poles, k, 1)
+    let degree = mbspc.degree.max(1) as usize;
+    if !mbspc.knots.is_empty() && !mbspc.mults.is_empty() {
+        GeomBSplineCurve::from_poles_knots_mults(
+            poles,
+            mbspc.knots.clone(),
+            mbspc.mults.clone(),
+            degree,
+        )
         .ok()
-        .map(|c| Arc::new(c) as Arc<dyn Curve>)
+    } else {
+        let k = degree1_flat_knots(poles.len(), degree);
+        GeomBSplineCurve::new(poles, k, degree).ok()
+    }
 }
 
-fn bspline2d_from_poles(
+fn bspline2d_from_mbspc(
     pts: &[occt_core::gp::GpPnt2d],
-    knots: &[f64],
-) -> Option<Arc<dyn Curve2d>> {
+    mbspc: &MultiBSpCurve,
+) -> Option<Geom2dBSplineCurve> {
     if pts.len() < 2 {
         return None;
     }
     let xs: Vec<f64> = pts.iter().map(|p| p.x()).collect();
     let ys: Vec<f64> = pts.iter().map(|p| p.y()).collect();
-    let k = if knots.len() == pts.len() + 2 {
-        knots.to_vec()
+    let degree = mbspc.degree.max(1) as usize;
+    if !mbspc.knots.is_empty() && !mbspc.mults.is_empty() {
+        let flat = occt_core::bspl::banded_interp::knot_sequence(
+            &mbspc.knots,
+            &mbspc.mults,
+            degree as i32,
+        );
+        Geom2dBSplineCurve::new(xs, ys, flat, degree).ok()
     } else {
-        degree1_knots(pts.len())
-    };
-    occt_geom2d::Geom2dBSplineCurve::new(xs, ys, k, 1)
-        .ok()
-        .map(|c| Arc::new(c) as Arc<dyn Curve2d>)
+        let k = degree1_flat_knots(pts.len(), degree);
+        Geom2dBSplineCurve::new(xs, ys, k, degree).ok()
+    }
 }
 
-fn degree1_knots(n: usize) -> Vec<f64> {
-    let mut k = Vec::with_capacity(n + 2);
-    k.push(0.0);
-    for i in 0..n {
-        k.push(i as f64);
+fn degree1_flat_knots(n_poles: usize, degree: usize) -> Vec<f64> {
+    // Flat knot count = poles + degree + 1.
+    let n_knots = n_poles + degree + 1;
+    let mut k = Vec::with_capacity(n_knots);
+    for i in 0..n_knots {
+        if i <= degree {
+            k.push(0.0);
+        } else if i >= n_poles {
+            k.push((n_poles - 1) as f64);
+        } else {
+            k.push((i - degree) as f64);
+        }
     }
-    k.push((n - 1) as f64);
     k
+}
+
+fn fix_tangent_3d(mut bs: GeomBSplineCurve) -> GeomBSplineCurve {
+    // `cxx:809-810`: GeomLib_CheckBSplineCurve(...).FixTangent(true, true).
+    let mut chk = CheckBSplineCurve::new(&bs, TOL_CHECK, TOL_ANG_CHECK);
+    chk.fix_tangent(&mut bs, true, true);
+    bs
+}
+
+fn fix_tangent_2d(mut bs: Geom2dBSplineCurve) -> Geom2dBSplineCurve {
+    let mut chk = Check2dBSplineCurve::new(&bs, TOL_CHECK, TOL_ANG_CHECK);
+    chk.fix_tangent(&mut bs, true, true);
+    bs
+}
+
+fn is_extrusion_offset_or_revolution(s: &dyn Surface) -> bool {
+    s.is_surface_of_linear_extrusion() || s.is_offset_surface() || s.is_surface_of_revolution()
 }
 
 fn append_plane_lift(
     iss: &mut IntSS,
     s1: &dyn Surface,
     s2: &dyn Surface,
-    mbspc: &crate::geom_int::wl_approx::MultiBSpCurve,
+    mbspc: &MultiBSpCurve,
     plane_is_s1: bool,
     approx1: bool,
     approx2: bool,
@@ -522,12 +572,15 @@ fn append_plane_lift(
     if poles.len() == 2 && poles[0].square_distance(&poles[poles.len() - 1]) < 2.0 * f64::EPSILON {
         return;
     }
-    let Some(bs) = bspline_from_poles(poles, &mbspc.knots) else {
+    let Some(bs) = bspline_from_mbspc(poles, mbspc) else {
         return;
     };
+    let bs = fix_tangent_3d(bs);
     let mut c1 = if approx1 {
         if plane_is_s1 {
-            bspline2d_from_poles(&mbspc.poles2d_s1, &mbspc.knots)
+            bspline2d_from_mbspc(&mbspc.poles2d_s1, mbspc).map(|c| {
+                Arc::new(fix_tangent_2d(c)) as Arc<dyn Curve2d>
+            })
         } else {
             mbspc.curve2d_s1.clone()
         }
@@ -538,7 +591,9 @@ fn append_plane_lift(
         if plane_is_s1 {
             mbspc.curve2d_s2.clone()
         } else {
-            bspline2d_from_poles(&mbspc.poles2d_s2, &mbspc.knots)
+            bspline2d_from_mbspc(&mbspc.poles2d_s2, mbspc).map(|c| {
+                Arc::new(fix_tangent_2d(c)) as Arc<dyn Curve2d>
+            })
         }
     } else {
         None
@@ -549,37 +604,88 @@ fn append_plane_lift(
     if let Some(c) = c2.as_mut() {
         adjust_u_periodic_curve2d(s2, c);
     }
-    iss.append_line(bs, c1, c2);
+    iss.append_line(Arc::new(bs), c1, c2);
 }
 
 fn append_walking_done(
     iss: &mut IntSS,
     s1: &dyn Surface,
     s2: &dyn Surface,
-    mbspc: &crate::geom_int::wl_approx::MultiBSpCurve,
+    mbspc: &MultiBSpCurve,
     approx1: bool,
     approx2: bool,
 ) {
-    let Some(mut bs) = mbspc.curve3d.clone() else {
+    // Prefer rebuilding from poles/knots/mults/degree (`cxx:926-935`).
+    let rebuilt = if !mbspc.poles3d.is_empty() {
+        bspline_from_mbspc(mbspc.poles3d.clone(), mbspc)
+    } else {
+        mbspc
+            .curve3d
+            .as_ref()
+            .and_then(|c| c.as_bspline_curve().map(|b| b.clone()))
+    };
+    let Some(mut bs) = rebuilt else {
+        if let Some(c) = mbspc.curve3d.clone() {
+            let mut c1 = if approx1 {
+                mbspc.curve2d_s1.clone()
+            } else {
+                None
+            };
+            let mut c2 = if approx2 {
+                mbspc.curve2d_s2.clone()
+            } else {
+                None
+            };
+            if let Some(pc) = c1.as_mut() {
+                adjust_u_periodic_curve2d(s1, pc);
+            }
+            if let Some(pc) = c2.as_mut() {
+                adjust_u_periodic_curve2d(s2, pc);
+            }
+            iss.append_line(c, c1, c2);
+        }
         return;
     };
-    if mbspc.poles3d.len() == 2 {
-        let a = mbspc.poles3d[0];
-        let b = mbspc.poles3d[1];
-        let dist = a.coord.square_modulus().max(b.coord.square_modulus());
-        let eps = f64::EPSILON * dist.max(1.0);
-        if a.square_distance(&b) < 2.0 * eps {
+
+    // `cxx:937-955`: Check IsClosed / force Closed mid-pole.
+    let a = bs.pole(0).clone();
+    let b = bs.pole(bs.nb_poles() - 1).clone();
+    let dist = a.coord.square_modulus().max(b.coord.square_modulus());
+    let eps = f64::EPSILON * dist.max(1.0);
+    if a.square_distance(&b) < 2.0 * eps {
+        if mbspc.degree == 1 && mbspc.poles3d.len() == 2 {
             return;
         }
+        if !bs.is_closed() && !bs.periodic() {
+            let mid = GpPnt::new(
+                0.5 * (a.x() + b.x()),
+                0.5 * (a.y() + b.y()),
+                0.5 * (a.z() + b.z()),
+            );
+            let n = bs.nb_poles();
+            bs.set_pole(0, mid);
+            bs.set_pole(n - 1, mid);
+        }
     }
-    let _ = &mut bs;
+    let bs = fix_tangent_3d(bs);
+
     let mut c1 = if approx1 {
-        mbspc.curve2d_s1.clone()
+        if !mbspc.poles2d_s1.is_empty() {
+            bspline2d_from_mbspc(&mbspc.poles2d_s1, mbspc)
+                .map(|c| Arc::new(fix_tangent_2d(c)) as Arc<dyn Curve2d>)
+        } else {
+            mbspc.curve2d_s1.clone()
+        }
     } else {
         None
     };
     let mut c2 = if approx2 {
-        mbspc.curve2d_s2.clone()
+        if !mbspc.poles2d_s2.is_empty() {
+            bspline2d_from_mbspc(&mbspc.poles2d_s2, mbspc)
+                .map(|c| Arc::new(fix_tangent_2d(c)) as Arc<dyn Curve2d>)
+        } else {
+            mbspc.curve2d_s2.clone()
+        }
     } else {
         None
     };
@@ -589,7 +695,7 @@ fn append_walking_done(
     if let Some(c) = c2.as_mut() {
         adjust_u_periodic_curve2d(s2, c);
     }
-    iss.append_line(bs, c1, c2);
+    iss.append_line(Arc::new(bs), c1, c2);
 }
 
 fn make_restriction(
@@ -601,9 +707,7 @@ fn make_restriction(
     let Some((s1, s2)) = surface_arcs(iss) else {
         return;
     };
-    let s1 = s1.as_ref();
-    let s2 = s2.as_ref();
-    let (c3d, c2d1, c2d2, tol_reached) = treat_rline(rl, s1, s2);
+    let (c3d, c2d1, c2d2, tol_reached) = treat_rline(rl, &s1, &s2);
     let Some(c3d) = c3d else {
         return;
     };

@@ -250,6 +250,17 @@ pub fn perform_wire_first_round(
 }
 
 
+/// Status bits `ShapeFix_Face::Perform` reads from the second wire round
+/// (`ShapeFix_Face.cxx:565-590`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WireSecondRoundStatus {
+    /// `StatusLacking|SelfIntersection|Notches|FixTails` any `DONE`
+    /// (`cxx:568-571`).
+    pub fixed: bool,
+    /// `StatusRemovedSegment` (`cxx:587-590`).
+    pub removed_segment: bool,
+}
+
 /// Post-seam wire round of `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:508-627`).
 ///
 /// `cxx:513-520` forces `FixSmall`, `FixConnected`, `FixEdgeCurves`, and
@@ -259,19 +270,20 @@ pub fn perform_wire_first_round(
 /// (`myClosedMode` is true, `cxx:171` and `cxx:428`) followed by another
 /// `FixReorder` (`cxx:441`), FixLacking (`cxx:448`), and
 /// `FixVertexTolerance(edge, face)` (`cxx:462-470`).
-/// `FixTails` stays off. The returned flag is `StatusRemovedSegment`
-/// (`ShapeFix_Face.cxx:576-578`).
+/// `FixTails` stays off.
 pub fn perform_wire_second_round(
     wire: &mut Wire,
     face: &Face,
     preci: f64,
     modes: &WireFixModes,
-) -> bool {
+) -> WireSecondRoundStatus {
+    let mut status = WireSecondRoundStatus::default();
     let reorder_ok = fix_reorder_wire(wire, face);
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
         && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, SHAPE_FIX_MAX_TOLERANCE)
     {
+        status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
     }
     // `cxx:428-443`: FixSelfIntersection under
@@ -289,10 +301,12 @@ pub fn perform_wire_second_round(
         };
         inter = fix_self_intersection(wire, face, preci, need_fix(intersecting_edges, true));
     }
+    status.fixed |= inter.done;
+    status.removed_segment = inter.removed_segment;
     // `cxx:441`: `FixReorder()` runs again before `FixLacking`.
     let _ = fix_reorder_wire(wire, face);
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
-        let _ = fix_lacking_all(wire, face, false, preci, SHAPE_FIX_MAX_TOLERANCE);
+        status.fixed |= fix_lacking_all(wire, face, false, preci, SHAPE_FIX_MAX_TOLERANCE);
     }
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
         for edge in edges_of_wire(wire) {
@@ -302,7 +316,7 @@ pub fn perform_wire_second_round(
     if crate::debug_flags::iges_trace_wire() {
         trace_wire("end-second", wire);
     }
-    inter.removed_segment
+    status
 }
 
 

@@ -10,8 +10,8 @@ use super::ShapeFixFace;
 use crate::shape_fix_compose_shell::ReShape;
 use crate::shhealing::face_geom_helpers::empty_copied_face;
 use crate::shhealing::{
-    least_edge_size, perform_wire_first_round, perform_wire_second_round,
-    split_face_after_removed_segment, split_loop_wires,
+    fix_loop_wire, least_edge_size, perform_wire_first_round, perform_wire_second_round,
+    split_face_after_removed_segment,
 };
 use crate::topo_tools::is_same;
 
@@ -66,14 +66,6 @@ fn stored_children(face: &Face) -> Vec<TopoShape> {
         .clone()
 }
 
-fn stored_wires(face: &Face) -> Vec<Wire> {
-    stored_children(face)
-        .into_iter()
-        .filter(|shape| shape.shape_type() == ShapeType::Wire)
-        .map(Wire)
-        .collect()
-}
-
 fn apply_face(face: &Face, context: &mut crate::shape_fix_compose_shell::SharedReShape) -> Face {
     let applied = context.apply(&face.0);
     if applied.is_face() {
@@ -81,31 +73,6 @@ fn apply_face(face: &Face, context: &mut crate::shape_fix_compose_shell::SharedR
     } else {
         face.clone()
     }
-}
-
-fn drop_empty_wires(face: &Face) -> bool {
-    let children = stored_children(face);
-    let mut removed = false;
-    let kept: Vec<TopoShape> = children
-        .into_iter()
-        .filter(|child| {
-            if child.shape_type() != ShapeType::Wire {
-                return true;
-            }
-            let counts = edge_counts(&Wire(child.clone()));
-            let keep = counts.0 != 0 || counts.1 != 0;
-            removed |= !keep;
-            keep
-        })
-        .collect();
-    if removed {
-        face.0
-            .tshape
-            .write()
-            .expect("poisoned TShape lock")
-            .children = kept;
-    }
-    removed
 }
 
 impl ShapeFixFace {
@@ -255,40 +222,102 @@ impl ShapeFixFace {
         let second_modes = self.wire_modes.second_wire_round();
         let wire_precision = self.precision;
         for source_face in stored_faces(&root) {
+            // `cxx:516`: `myFace = TopoDS::Face(exp.Current())` then Apply.
             face = apply_face(&source_face, &mut self.context);
             self.face = Some(face.clone());
-            let mut removed_segment = false;
-            let mut wire_changed = false;
+            // `cxx:517`: `NeedCheckSplitWire`.
+            let mut need_check_split_wire = false;
 
+            // `cxx:520-637`: second wire round EmptyCopied rebuild.
             if self.modes.need_fix_wire() {
-                for mut wire in stored_wires(&face) {
+                let mut s = face.0.clone();
+                s = self.context.apply(&s);
+                let s_face = if s.is_face() {
+                    Face(s.clone())
+                } else {
+                    face.clone()
+                };
+                let mut tmp_face = empty_copied_face(&s_face);
+                tmp_face.0.set_orientation(Orientation::Forward);
+                let mut fixed = false;
+
+                for child in stored_children(&s_face) {
+                    if child.shape_type() != ShapeType::Wire {
+                        // `cxx:544-547`.
+                        builder.add(&mut tmp_face.0, &child);
+                        continue;
+                    }
+                    let mut wire = Wire(child.clone());
                     let (manifold, non_manifold) = edge_counts(&wire);
+                    // `cxx:552-563`: NbEdges()==0.
                     if manifold == 0 {
-                        if non_manifold == 0 {
-                            wire_changed = true;
+                        if non_manifold != 0 {
+                            builder.add_wire(&mut tmp_face, &wire);
+                        } else {
+                            fixed = true;
                             self.status |= DONE5;
                         }
                         continue;
                     }
-                    let before = wire_state(&wire);
-                    removed_segment |=
-                        perform_wire_second_round(&mut wire, &face, wire_precision, &second_modes);
-                    wire_changed |= before != wire_state(&wire);
+                    let before_key = shape_key(&wire.0);
+                    let before_state = wire_state(&wire);
+                    let round = perform_wire_second_round(
+                        &mut wire,
+                        &s_face,
+                        wire_precision,
+                        &second_modes,
+                    );
+                    need_check_split_wire |= round.removed_segment;
+                    // `cxx:572`: `TopoDS_Wire w = theAdvFixWire->Wire()`.
+                    let w = if before_state != wire_state(&wire) {
+                        let edges = edges_of_wire(&wire);
+                        TopoBuilder::new().make_wire(&edges)
+                    } else {
+                        wire.clone()
+                    };
+                    let wire_fixed = round.fixed;
+                    if wire_fixed {
+                        // `cxx:573-578`.
+                        self.context.replace(&child, &w.0);
+                        fixed = true;
+                    } else if !is_same(&child, &w.0) {
+                        // `cxx:580-583`: reorder-only Bind.
+                        map_reordered_wires.insert(before_key, w.0.clone());
+                    }
+                    // `cxx:592-613`: FixLoopWire inside the per-wire loop.
+                    if self.modes.need_fix_loop_wires() {
+                        if let Some(loop_wires) = fix_loop_wire(&w, &s_face) {
+                            self.status |= DONE7;
+                            fixed = true;
+                            for lw in &loop_wires {
+                                builder.add_wire(&mut tmp_face, lw);
+                            }
+                            continue;
+                        }
+                    }
+                    builder.add_wire(&mut tmp_face, &w);
                 }
-                if self.modes.need_fix_loop_wires() && split_loop_wires(&face) {
-                    wire_changed = true;
-                    self.status |= DONE7;
-                }
-                if drop_empty_wires(&face) {
-                    wire_changed = true;
-                    self.status |= DONE5;
-                }
-                if wire_changed {
+
+                // `cxx:621-637`: Replace only when fixed.
+                if fixed {
+                    if !self.fwd {
+                        tmp_face.0.set_orientation(Orientation::Reversed);
+                    }
+                    if !is_replaced && !is_same(&a_init_face, &sav_shape) {
+                        self.context.replace(&a_init_face, &sav_shape);
+                    }
+                    self.context.replace(&s, &tmp_face.0);
+                    is_replaced = true;
+                    face = tmp_face;
+                    self.face = Some(face.clone());
                     self.status |= DONE1;
                 }
             }
 
-            if removed_segment && split_face_after_removed_segment(&face, &mut self.context) {
+            // `cxx:640-683`: NeedCheckSplitWire EmptyCopied.
+            if need_check_split_wire
+                && split_face_after_removed_segment(&face, &mut self.context)
+            {
                 self.status |= DONE8;
                 face = apply_face(&face, &mut self.context);
                 self.face = Some(face.clone());

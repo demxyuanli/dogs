@@ -7,7 +7,6 @@ use occt_core::precision::CONFUSION;
 use occt_geom::{Curve, Surface};
 use occt_geom2d::curve::Curve2d;
 
-use crate::brep_surface::{classify_surface, SurfaceKind};
 use crate::fclass2d::FaceState;
 use crate::geom_int::intss_make;
 use crate::geom_int::line_ctor::LineConstructor;
@@ -142,13 +141,15 @@ impl IntSS {
         };
         let _tol_arc = tol;
         let _tol_tang = tol;
-        let mut _deflection = 0.1;
-        if classify_surface(hs1.as_ref()) == SurfaceKind::Other
-            && classify_surface(hs2.as_ref()) == SurfaceKind::Other
-        {
-            _deflection /= 10.0;
+        // `cxx:88-92`: only both-BSpline deflects by /10.
+        let mut deflection = 0.1;
+        if hs1.is_bspline_surface() && hs2.is_bspline_surface() {
+            deflection /= 10.0;
         }
-        let _ = _deflection;
+        let _ = deflection;
+        // UNPORTED: `IntPatch_Intersection::PrepareSurfaces` nested HS loop
+        // (`GeomInt_IntSS.cxx:97-108`) and `DefineUVMaxStep` /
+        // `SetTolerances` (`cxx:126-128`) — single-pair PatchIntersection path.
 
         let (d1, d2) = if let Some(pair) = self.l_construct.domain_clones() {
             pair
