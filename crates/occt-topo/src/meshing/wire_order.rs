@@ -220,6 +220,10 @@ impl WireOrder {
             let mut best_min = f64::MAX;
             let mut best_edge_num = usize::MAX;
             let mut is_found = false;
+            // `isConnected` (`ShapeAnalysis_WireOrder.cxx:250`, `:396-422`): once a
+            // ModeBoth 3D∩2D joint is elected, later candidates only compete on
+            // joint type among mask joints; the old 3D elect is skipped.
+            let mut is_connected = false;
 
             for i in 0..n {
                 if is_used[i] {
@@ -241,7 +245,7 @@ impl WireOrder {
                     (3i32, seq_head_edge_head)
                 };
 
-                let (mut cur_joint_type, mut cur_min) =
+                let (mut cur_joint_type, cur_min) =
                     if (min_to_tail - min_to_head).abs() < tol2 {
                         if tail_join_type < head_joint_type {
                             (tail_join_type, min_to_tail)
@@ -254,8 +258,9 @@ impl WireOrder {
                         (head_joint_type, min_to_head)
                     };
 
-                // ModeBoth thin arm (`cxx:341-390`): prefer joints that connect
-                // in both 3D and 2D within confusion.
+                // ModeBoth full arm (`cxx:341-424`): 3D∩2D mask joints elect by
+                // real squared 3D joint distance (`aBestMin3D`); connected
+                // candidates `continue` past the generic 3D elect.
                 if mode_both {
                     let mut joint_mask3d = 0u8;
                     let mut joint_mask2d = 0u8;
@@ -296,7 +301,21 @@ impl WireOrder {
                                 break;
                             }
                         }
-                        cur_min = 0.0;
+                        if !is_connected || cur_joint_type < best_joint_type {
+                            is_found = true;
+                            is_connected = true;
+                            best_min = match cur_joint_type {
+                                0 => seq_tail_edge_head,
+                                1 => seq_head_edge_tail,
+                                2 => seq_tail_edge_tail,
+                                _ => seq_head_edge_head,
+                            };
+                            best_joint_type = cur_joint_type;
+                            best_edge_num = i;
+                        }
+                    }
+                    if is_connected {
+                        continue;
                     }
                 }
 

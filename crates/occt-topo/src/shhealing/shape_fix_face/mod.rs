@@ -342,6 +342,119 @@ impl ShapeFixFace {
         done
     }
 
+    /// `ShapeFix_Face::SplitEdge(sewd, num, param, vert, preci, boxes)`
+    /// (`ShapeFix_Face.cxx:2657-2740`).
+    pub fn split_edge(
+        &mut self,
+        sewd: &mut Wire,
+        num: i64,
+        param: f64,
+        vert: &crate::shape::Vertex,
+        preci: f64,
+        boxes: &mut std::collections::HashMap<usize, BndBox2d>,
+    ) -> bool {
+        let Some(face) = self.face.clone() else {
+            return false;
+        };
+        let edges = edges_of_wire(sewd);
+        if num < 1 || num as usize > edges.len() {
+            return false;
+        }
+        let edge = edges[(num as usize) - 1].clone();
+        let Some((new_e1, new_e2)) =
+            crate::shhealing::split_edge(&edge, param, vert, &face, preci, 0.01 * preci)
+        else {
+            return false;
+        };
+        self.apply_split_edge_result(sewd, num, &edge, &new_e1, &new_e2, boxes)
+    }
+
+    /// `ShapeFix_Face::SplitEdge(sewd, num, param1, param2, vert, preci, boxes)`
+    /// (`ShapeFix_Face.cxx:2744-2828`).
+    pub fn split_edge_two_params(
+        &mut self,
+        sewd: &mut Wire,
+        num: i64,
+        param1: f64,
+        param2: f64,
+        vert: &crate::shape::Vertex,
+        preci: f64,
+        boxes: &mut std::collections::HashMap<usize, BndBox2d>,
+    ) -> bool {
+        let Some(face) = self.face.clone() else {
+            return false;
+        };
+        let edges = edges_of_wire(sewd);
+        if num < 1 || num as usize > edges.len() {
+            return false;
+        }
+        let edge = edges[(num as usize) - 1].clone();
+        let Some((new_e1, new_e2)) = crate::shhealing::split_edge_two_params(
+            &edge,
+            param1,
+            param2,
+            vert,
+            &face,
+            preci,
+            0.01 * preci,
+        ) else {
+            return false;
+        };
+        self.apply_split_edge_result(sewd, num, &edge, &new_e1, &new_e2, boxes)
+    }
+
+    /// Shared Context / sewd / boxes update of both Face `SplitEdge` overloads
+    /// (`ShapeFix_Face.cxx:2670-2736`, `:2758-2824`).
+    fn apply_split_edge_result(
+        &mut self,
+        sewd: &mut Wire,
+        num: i64,
+        edge: &Edge,
+        new_e1: &Edge,
+        new_e2: &Edge,
+        boxes: &mut std::collections::HashMap<usize, BndBox2d>,
+    ) -> bool {
+        let Some(face) = self.face.clone() else {
+            return false;
+        };
+        // `cxx:2671-2682`: Context()->Replace(edge, wd->Wire()).
+        let mut wd = Wire::new();
+        crate::shhealing::wire_insert_edge_before(&mut wd, 0, new_e1);
+        crate::shhealing::wire_insert_edge_before(&mut wd, 0, new_e2);
+        wd.0.set_orientation(Orientation::Forward);
+        self.context.replace(&edge.0, &wd.0);
+
+        // `cxx:2684-2693`: sewd Set / Add.
+        crate::shhealing::wire_set_edge_composed(sewd, num as usize, new_e1);
+        let nb = edges_of_wire(sewd).len() as i64;
+        if num == nb {
+            let mut e = new_e2.clone();
+            if sewd.0.orientation() == Orientation::Reversed {
+                e.0.reverse();
+            }
+            crate::shhealing::wire_insert_edge_before(sewd, 0, &e);
+        } else {
+            let mut e = new_e2.clone();
+            if sewd.0.orientation() == Orientation::Reversed {
+                e.0.reverse();
+            }
+            crate::shhealing::wire_insert_edge_before(sewd, (num + 1) as usize, &e);
+        }
+
+        // `cxx:2695-2736`: boxes UnBind / Bind with BndLib_Add2dCurve.
+        boxes.remove(&GeometryRegistry::shape_key(&edge.0));
+        for e in [new_e1, new_e2] {
+            if let Some((c2d, cf, cl)) = crate::boptools_2d::curve_on_surface_oriented(e, &face, false)
+            {
+                boxes.insert(
+                    GeometryRegistry::shape_key(&e.0),
+                    face_split_curve2d_box(c2d.as_ref(), cf, cl),
+                );
+            }
+        }
+        true
+    }
+
     /// `ShapeFix_Face::isNeedAddNaturalBound` (`ShapeFix_Face.cxx:1120-1160`).
     pub(in crate::shhealing) fn is_need_add_natural_bound(&self, oriented_wires: &[Wire]) -> bool {
         // cxx:1124-1127: `if (!NeedFix(myFixAddNaturalBoundMode)) return false;`
@@ -377,6 +490,22 @@ impl ShapeFixFace {
         }
         true
     }
+}
+
+/// `BndLib_Add2dCurve::Add` arm shared by Face `SplitEdge` box rebuild
+/// (`ShapeFix_Face.cxx:2703-2716`): full-load BSpline when the COS range
+/// escapes the curve's own `[First, Last]`.
+fn face_split_curve2d_box(c2d: &dyn Curve2d, cf: f64, cl: f64) -> BndBox2d {
+    use crate::bnd_lib_add2d::{add_geom2d, add_geom2d_range};
+    let mut box2d = BndBox2d::new();
+    let first = c2d.first_parameter();
+    let last = c2d.last_parameter();
+    if c2d.is_bspline2d() && (cf < first || cl > last) {
+        add_geom2d(c2d, CONFUSION, &mut box2d);
+    } else {
+        add_geom2d_range(c2d, cf, cl, CONFUSION, &mut box2d);
+    }
+    box2d
 }
 
 mod missing_seam;

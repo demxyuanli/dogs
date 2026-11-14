@@ -19,10 +19,9 @@ use occt_core::gp::{GpPnt2d, GpVec2d};
 use occt_core::precision::{CONFUSION, PCONFUSION, RESOLUTION};
 use occt_geom::Surface;
 
-use super::ProjectPointOnSurf;
+use super::{find_point, is_point_on_boundary, ProjectPointOnSurf};
 use crate::int_tools_wline::{
-    find_point, is_point_on_boundary, u_period, u_resolution, v_period, v_resolution,
-    wline_adjust_periodic, PntOn2S, WLine,
+    u_period, u_resolution, v_period, v_resolution, wline_adjust_periodic, PntOn2S, WLine,
 };
 
 /// `GeomInt_LineTool::DecompositionOfWLine` (`cxx:428-1141`).

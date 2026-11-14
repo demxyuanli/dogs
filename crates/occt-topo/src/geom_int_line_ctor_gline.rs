@@ -81,7 +81,15 @@ fn treat_circle(ctor: &mut LineConstructor, line: &GeomIntLine, tol: f64) {
         ctor.seqp_mut().push(line_tool::line_tool_last_parameter(line));
         return;
     }
-    let mut vtx: Vec<PatchPoint> = (1..=nb_vtx).map(|i| gline.vertex(i).clone()).collect();
+    // `GeomInt_Vertex::SetVertex` (`cxx:57-62`): fold ParameterOnLine into
+    // `[0, TwoPI)` via `ElCLib::InPeriod` before sorting.
+    let mut vtx: Vec<PatchPoint> = (1..=nb_vtx)
+        .map(|i| {
+            let mut v = gline.vertex(i).clone();
+            v.param_on_line = clib::in_period(v.param_on_line, 0.0, TWO_PI);
+            v
+        })
+        .collect();
     vtx.sort_by(|a, b| a.param_on_line.total_cmp(&b.param_on_line));
     let min_prm = vtx.first().map(|v| v.param_on_line + TWO_PI).unwrap_or(TWO_PI);
     vtx.push({

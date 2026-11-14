@@ -1,7 +1,7 @@
 //! `GeomInt_LineTool`. Source: `GeomInt_LineTool.cxx`.
 
-use occt_core::gp::GpPnt;
-use occt_core::precision::{Precision, PCONFUSION};
+use occt_core::gp::{GpPnt, GpPnt2d, GpVec2d};
+use occt_core::precision::{Precision, ANGULAR, PCONFUSION};
 use occt_geom::geom_api::project_point_on_surface;
 use occt_geom::Surface;
 
@@ -96,7 +96,6 @@ pub(crate) fn adjust_periodic(
 }
 
 /// `IsPointOnBoundary` (`GeomInt_LineTool.cxx:151-168`).
-#[allow(dead_code)]
 pub(crate) fn is_point_on_boundary(
     the_parameter: f64,
     the_first_boundary: f64,
@@ -115,43 +114,100 @@ pub(crate) fn is_point_on_boundary(
     false
 }
 
-/// `GeomInt_LineTool::NbVertex`.
+/// `FindPoint` (`GeomInt_LineTool.cxx:172-277`).
+///
+/// GeomInt-local (no IntTools `bIsOut` / `Reverse` / `refine_vector` bleed).
+pub(crate) fn find_point(
+    the_first_point: &GpPnt2d,
+    the_last_point: &GpPnt2d,
+    the_umin: f64,
+    the_umax: f64,
+    the_vmin: f64,
+    the_vmax: f64,
+) -> Option<GpPnt2d> {
+    let a_vec = GpVec2d::new(
+        the_last_point.x() - the_first_point.x(),
+        the_last_point.y() - the_first_point.y(),
+    );
+    for i in 0..4 {
+        let (an_other_vec, an_other_vec_normal, mut aprojpoint) = if i % 2 == 0 {
+            let mut p = *the_last_point;
+            if i < 2 {
+                p.set_x(the_umin);
+            } else {
+                p.set_x(the_umax);
+            }
+            (GpVec2d::new(0.0, 1.0), GpVec2d::new(1.0, 0.0), p)
+        } else {
+            let mut p = *the_last_point;
+            if i < 2 {
+                p.set_y(the_vmin);
+            } else {
+                p.set_y(the_vmax);
+            }
+            (GpVec2d::new(1.0, 0.0), GpVec2d::new(0.0, 1.0), p)
+        };
+        let Ok(anormvec) = a_vec.normalized() else {
+            continue;
+        };
+        let adot1 = anormvec.dot(&an_other_vec_normal);
+        if adot1.abs() < ANGULAR {
+            continue;
+        }
+        let adist = if i % 2 == 0 {
+            if i < 2 {
+                (the_last_point.x() - the_umin).abs()
+            } else {
+                (the_last_point.x() - the_umax).abs()
+            }
+        } else if i < 2 {
+            (the_last_point.y() - the_vmin).abs()
+        } else {
+            (the_last_point.y() - the_vmax).abs()
+        };
+        let mut anoffset = adist * an_other_vec.dot(&anormvec) / adot1;
+        for j in 0..2 {
+            anoffset = if j == 0 { anoffset } else { -anoffset };
+            let shift = an_other_vec.multiplied_scalar(anoffset);
+            let acurpoint =
+                GpPnt2d::new(aprojpoint.x() + shift.x(), aprojpoint.y() + shift.y());
+            let acurvec = GpVec2d::new(
+                acurpoint.x() - the_last_point.x(),
+                acurpoint.y() - the_last_point.y(),
+            );
+            let a_dot_x = a_vec.dot(&acurvec);
+            let an_angle_x = a_vec.angle(&acurvec);
+            if a_dot_x > 0.0 && an_angle_x.abs() < PCONFUSION {
+                if i % 2 == 0 {
+                    if acurpoint.y() >= the_vmin && acurpoint.y() <= the_vmax {
+                        return Some(acurpoint);
+                    }
+                } else if acurpoint.x() >= the_umin && acurpoint.x() <= the_umax {
+                    return Some(acurpoint);
+                }
+            }
+        }
+        let _ = &mut aprojpoint;
+    }
+    None
+}
+
+/// `GeomInt_LineTool::NbVertex` (`cxx:281-295`).
 pub fn nb_vertex(l: &GeomIntLine) -> i32 {
     match l {
         GeomIntLine::Analytic(a) => a.nb_vertex(),
         GeomIntLine::Restriction(r) => r.nb_vertex(),
-        GeomIntLine::Walking(w) => {
-            // Optional pad: keep the nb_vertex==0 endpoint synthesis used by
-            // First/Last / Vertex consumers when the WLine stores no vertices.
-            if w.nb_vertex() > 0 {
-                w.nb_vertex()
-            } else if w.nb_pnts() <= 1 {
-                w.nb_pnts()
-            } else {
-                2
-            }
-        }
+        GeomIntLine::Walking(w) => w.nb_vertex(),
         GeomIntLine::Geometric(g) => g.nb_vertex(),
     }
 }
 
-/// `GeomInt_LineTool::Vertex`. Walking lines without stored vertices
-/// synthesize the first/last sample (`HasFirstPoint` false path still
-/// reports parameters 1 and `NbPnts` as ends).
+/// `GeomInt_LineTool::Vertex` (`cxx:299-313`).
 pub fn vertex(l: &GeomIntLine, i: i32) -> PatchPoint {
     match l {
         GeomIntLine::Analytic(a) => a.vertex(i).clone(),
         GeomIntLine::Restriction(r) => r.vertex(i).clone(),
-        GeomIntLine::Walking(w) => {
-            if w.nb_vertex() > 0 {
-                w.vertex(i).clone()
-            } else {
-                let n = w.nb_pnts();
-                let idx = if i <= 1 { 1 } else { n };
-                let p = w.point(idx);
-                PatchPoint::new(p.value(), idx as f64, p.u1, p.v1, p.u2, p.v2)
-            }
-        }
+        GeomIntLine::Walking(w) => w.vertex(i).clone(),
         GeomIntLine::Geometric(g) => g.vertex(i).clone(),
     }
 }
@@ -178,9 +234,10 @@ pub fn line_tool_first_parameter(l: &GeomIntLine) -> f64 {
             }
         }
         IntPatchIType::Walking => {
+            // `cxx:344-347`: `HasFirstPoint() ? FirstPoint().ParameterOnLine() : 1.`
             let w = l.as_wline().expect("wline");
-            if w.has_first_point && !w.vertices.is_empty() {
-                w.vertex(1).parameter_on_line()
+            if w.has_first_point {
+                w.first_point().parameter_on_line()
             } else {
                 1.0
             }
@@ -226,9 +283,10 @@ pub fn line_tool_last_parameter(l: &GeomIntLine) -> f64 {
             }
         }
         IntPatchIType::Walking => {
+            // `cxx:398-401`: `HasLastPoint() ? LastPoint().ParameterOnLine() : NbPnts()`.
             let w = l.as_wline().expect("wline");
-            if w.has_last_point && w.nb_vertex() > 0 {
-                w.vertex(w.nb_vertex()).parameter_on_line()
+            if w.has_last_point {
+                w.last_point().parameter_on_line()
             } else {
                 w.nb_pnts() as f64
             }

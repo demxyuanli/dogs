@@ -2,10 +2,17 @@
 //! Source: `IntPatch_Intersection.cxx` Perform / GeomGeomPerfom /
 //! GeomParamPerfom / ParamParamPerfom.
 
-use occt_core::gp::{GpAx1, GpDir, GpLin};
+use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+use occt_core::gp::{GpAx1, GpCone, GpDir, GpLin, GpPnt, GpPnt2d, GpTrsf};
+use occt_core::precision::{Precision, CONFUSION, INFINITE, PCONFUSION};
+use occt_geom::extrema_surf::{ExtPs, ExtremaExtFlag};
+use occt_geom::rectangular_trimmed::GeomRectangularTrimmedSurface;
 use occt_geom::Surface;
 
 use crate::brep_surface::{classify_surface, SurfaceKind};
+use crate::fclass2d::FaceState;
 use crate::geom_bnd_lib_surface3d::{surface_kind, GeomAbsSurfaceType};
 use crate::geom_int::{GLine, GLineKind, GeomIntLine, TopolTool};
 use crate::int_tools_wline::{PatchPoint, PntOn2S};
@@ -28,6 +35,10 @@ pub struct PatchIntersection {
     opposite: bool,
     slin: Vec<GeomIntLine>,
     spnt: Vec<PatchPoint>,
+    /// `myTolArc` (`IntPatch_Intersection.cxx:139`).
+    tol_arc: f64,
+    /// `myTolTang` (`:140`).
+    tol_tang: f64,
     /// `myFleche` (`IntPatch_Intersection.cxx:1080`, `:185`).
     fleche: f64,
     /// `myUVMaxStep` (`:1084`, `:190`).
@@ -43,14 +54,24 @@ impl PatchIntersection {
             opposite: false,
             slin: Vec::new(),
             spnt: Vec::new(),
+            tol_arc: 1.0e-8,
+            tol_tang: 1.0e-8,
             fleche: 0.01,
             uv_max_step: 0.01,
         }
     }
 
     /// `SetTolerances(TolArc, TolTang, UVMaxStep, Fleche)`
-    /// (`IntPatch_Intersection.cxx:136-173`), including its clamps.
-    pub fn set_tolerances(&mut self, uv_max_step: f64, fleche: f64) {
+    /// (`IntPatch_Intersection.cxx:134-172`), including its clamps.
+    pub fn set_tolerances(
+        &mut self,
+        tol_arc: f64,
+        tol_tang: f64,
+        uv_max_step: f64,
+        fleche: f64,
+    ) {
+        self.tol_arc = tol_arc.clamp(1.0e-8, 0.5);
+        self.tol_tang = tol_tang.clamp(1.0e-8, 0.5);
         self.fleche = fleche.clamp(1.0e-3, 10.0);
         self.uv_max_step = uv_max_step.min(0.5);
     }
@@ -156,7 +177,16 @@ impl PatchIntersection {
             }
         } else if ip1 != ip2 {
             let mut ip = ImpPrmIntersection::new();
-            ip.perform(s1, d1, s2, d2, tol_arc, tol_tang, 0.01, 0.01);
+            ip.perform(
+                s1,
+                d1,
+                s2,
+                d2,
+                tol_arc,
+                tol_tang,
+                self.fleche,
+                self.uv_max_step,
+            );
             if ip.is_done() {
                 self.done = true;
                 self.empty = ip.is_empty();
@@ -382,6 +412,226 @@ impl PatchIntersection {
 
     pub fn nb_pnts(&self) -> i32 {
         self.spnt.len() as i32
+    }
+
+    /// `Perform(S1, D1, S2, D2, U1, V1, U2, V2, TolArc, TolTang)`
+    /// (`IntPatch_Intersection.cxx:2030-2071`): start-UV overload used by
+    /// `GeomInt_IntSS::InternalPerform` (`GeomInt_IntSS.cxx:146`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn perform_with_uv(
+        &mut self,
+        s1: &dyn Surface,
+        d1: &TopolTool,
+        s2: &dyn Surface,
+        d2: &TopolTool,
+        u1: f64,
+        v1: f64,
+        u2: f64,
+        v2: f64,
+        tol_arc: f64,
+        tol_tang: f64,
+    ) {
+        // Analytic arm (`:2043-2053`) sets `myIsStartPnt` then falls into the
+        // ordinary Perform; the port feeds the UV as a `PntOn2S` seed into the
+        // same start-point path both branches share after dispatch.
+        let mut start = vec![PntOn2S {
+            p: GpPnt::zero(),
+            u1,
+            v1,
+            u2,
+            v2,
+        }];
+        self.perform_with_start_points(s1, d1, s2, d2, tol_arc, tol_tang, &mut start);
+    }
+
+    /// `CheckSingularPoints` (`IntPatch_Intersection.cxx:2286-2368`).
+    pub fn check_singular_points(
+        s1: &dyn Surface,
+        d1: &TopolTool,
+        s2: &dyn Surface,
+        dist: &mut f64,
+    ) -> bool {
+        *dist = INFINITE;
+        if std::ptr::eq(s1, s2) {
+            return false;
+        }
+        let a_nb_bnd_pnts = 5;
+        let a_tol = CONFUSION;
+        let mut is_singular = false;
+        for arc in d1.restriction_arcs() {
+            let pinf = arc.first;
+            let psup = arc.last;
+            if Precision::is_negative_infinite(pinf) || Precision::is_positive_infinite(psup) {
+                continue;
+            }
+            let dt = (psup - pinf) / (a_nb_bnd_pnts as f64 - 1.0);
+            let (p1_mid, a_dir) = arc.d1((pinf + psup) / 2.0);
+            let _ = p1_mid;
+            let is_u = a_dir.x().abs() > a_dir.y().abs();
+            let mut a_d1_norm_max: f64 = 0.0;
+            let mut a_pmid = [0.0, 0.0, 0.0];
+            let mut a_nb = 0i32;
+            let mut t = pinf;
+            while t <= psup {
+                let a_p1 = arc.value(t);
+                let (a_pp1, a_du, a_dv) = s1.d1(a_p1.x(), a_p1.y());
+                if is_u {
+                    a_d1_norm_max = a_d1_norm_max.max(a_du.magnitude());
+                } else {
+                    a_d1_norm_max = a_d1_norm_max.max(a_dv.magnitude());
+                }
+                a_pmid[0] += a_pp1.x();
+                a_pmid[1] += a_pp1.y();
+                a_pmid[2] += a_pp1.z();
+                a_nb += 1;
+                if a_d1_norm_max > a_tol {
+                    break;
+                }
+                t += dt;
+            }
+            if a_d1_norm_max <= a_tol && a_nb > 0 {
+                let a_pp1 = GpPnt::new(
+                    a_pmid[0] / a_nb as f64,
+                    a_pmid[1] / a_nb as f64,
+                    a_pmid[2] / a_nb as f64,
+                );
+                let (u0, u1) = s2.u_range();
+                let (v0, v1) = s2.v_range();
+                let mut proj = ExtPs::new();
+                proj.initialize(s2, u0, u1, v0, v1, PCONFUSION, PCONFUSION);
+                proj.set_flag(ExtremaExtFlag::Min);
+                proj.perform(&a_pp1);
+                if proj.is_done() {
+                    for i in 1..=proj.nb_ext() {
+                        *dist = dist.min(proj.square_distance(i));
+                    }
+                }
+            }
+        }
+        if !Precision::is_infinite(*dist) {
+            *dist = dist.sqrt();
+            is_singular = true;
+        }
+        is_singular
+    }
+
+    /// `DefineUVMaxStep` (`IntPatch_Intersection.cxx:2372-2408`).
+    pub fn define_uv_max_step(
+        s1: &dyn Surface,
+        d1: &TopolTool,
+        s2: &dyn Surface,
+        d2: &TopolTool,
+    ) -> f64 {
+        let mut an_uv_max_step = 0.001;
+        let a_tol_min = CONFUSION;
+        let a_tol_max = 1.0e-5;
+        if !std::ptr::eq(s1, s2) {
+            let mut a_dist_to_sing1 = INFINITE;
+            let mut is_sing1 = Self::check_singular_points(s1, d1, s2, &mut a_dist_to_sing1);
+            if is_sing1 {
+                if a_dist_to_sing1 > a_tol_min && a_dist_to_sing1 < a_tol_max {
+                    an_uv_max_step = 0.0001;
+                } else {
+                    is_sing1 = false;
+                }
+            }
+            if !is_sing1 {
+                let mut a_dist_to_sing2 = INFINITE;
+                let is_sing2 = Self::check_singular_points(s2, d2, s1, &mut a_dist_to_sing2);
+                if is_sing2 && a_dist_to_sing2 > a_tol_min && a_dist_to_sing2 < a_tol_max {
+                    an_uv_max_step = 0.0001;
+                }
+            }
+        }
+        an_uv_max_step
+    }
+
+    /// `PrepareSurfaces` (`IntPatch_Intersection.cxx:2449-2477`): cone with
+    /// half-angle near `pi/2` is V-split at the apex when the apex is IN/ON.
+    pub fn prepare_surfaces(
+        s1: Arc<dyn Surface>,
+        d1: &TopolTool,
+        s2: Arc<dyn Surface>,
+        d2: &TopolTool,
+        tol: f64,
+    ) -> (Vec<Arc<dyn Surface>>, Vec<Arc<dyn Surface>>) {
+        let mut vec1 = Vec::new();
+        let mut vec2 = Vec::new();
+        if let Some(cone) = s1.gp_cone() {
+            if (FRAC_PI_2 - cone.semi_angle().abs()).abs() < tol {
+                split_cone(s1, d1, tol, &mut vec1);
+            } else {
+                vec1.push(s1);
+            }
+        } else {
+            vec1.push(s1);
+        }
+        if let Some(cone) = s2.gp_cone() {
+            if (FRAC_PI_2 - cone.semi_angle().abs()).abs() < tol {
+                split_cone(s2, d2, tol, &mut vec2);
+            } else {
+                vec2.push(s2);
+            }
+        } else {
+            vec2.push(s2);
+        }
+        (vec1, vec2)
+    }
+}
+
+/// `Adaptor3d_TopolTool::GetConeApexParam` (`Adaptor3d_TopolTool.cxx:1660-1696`).
+fn cone_apex_param(cone: &GpCone) -> (f64, f64) {
+    let pos = cone.position();
+    let radius = cone.radius();
+    let s_angle = cone.semi_angle();
+    let p = cone.apex();
+    let mut t = GpTrsf::identity();
+    t.set_transformation(&pos);
+    let ploc = p.transformed(&t);
+    let mut the_u = if ploc.x() == 0.0 && ploc.y() == 0.0 {
+        0.0
+    } else if -radius > ploc.z() * s_angle.tan() {
+        (-ploc.y()).atan2(-ploc.x())
+    } else {
+        ploc.y().atan2(ploc.x())
+    };
+    if the_u < -1.0e-16 {
+        the_u += std::f64::consts::PI + std::f64::consts::PI;
+    } else if the_u < 0.0 {
+        the_u = 0.0;
+    }
+    let the_v = s_angle.sin() * (ploc.x() * the_u.cos() + ploc.y() * the_u.sin() - radius)
+        + s_angle.cos() * ploc.z();
+    (the_u, the_v)
+}
+
+/// `splitCone` (`IntPatch_Intersection.cxx:2412-2443`).
+fn split_cone(
+    s: Arc<dyn Surface>,
+    d: &TopolTool,
+    tol: f64,
+    vec: &mut Vec<Arc<dyn Surface>>,
+) {
+    let Some(cone) = s.gp_cone() else {
+        vec.push(s);
+        return;
+    };
+    let (a_u0, a_v0) = cone_apex_param(&cone);
+    let state = d.classify(GpPnt2d::new(a_u0, a_v0), tol);
+    if state == FaceState::In || state == FaceState::On {
+        let (u0, u1) = s.u_range();
+        let (v_first, v_last) = s.v_range();
+        let dn = GeomRectangularTrimmedSurface::window(s.clone(), u0, u1, v_first, a_v0);
+        let up = GeomRectangularTrimmedSurface::window(s.clone(), u0, u1, a_v0, v_last);
+        match (dn, up) {
+            (Ok(dn), Ok(up)) => {
+                vec.push(Arc::new(dn));
+                vec.push(Arc::new(up));
+            }
+            _ => vec.push(s),
+        }
+    } else {
+        vec.push(s);
     }
 }
 

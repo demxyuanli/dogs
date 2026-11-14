@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use occt_core::gp::GpPnt2d;
-use occt_core::precision::CONFUSION;
 use occt_geom::{Curve, Surface};
 use occt_geom2d::curve::Curve2d;
 
@@ -126,6 +125,7 @@ impl IntSS {
         u2: f64,
         v2: f64,
     ) {
+        // `GeomInt_IntSS::InternalPerform` (`GeomInt_IntSS.cxx:72-161`).
         self.tol_reached_2d = 0.0;
         self.tol_reached_3d = 0.0;
         self.nbrestr = 0;
@@ -139,60 +139,103 @@ impl IntSS {
         let Some(hs2) = self.hs2.clone() else {
             return;
         };
-        let _tol_arc = tol;
-        let _tol_tang = tol;
+        let tol_arc = tol;
+        let tol_tang = tol;
         // `cxx:88-92`: only both-BSpline deflects by /10.
         let mut deflection = 0.1;
         if hs1.is_bspline_surface() && hs2.is_bspline_surface() {
             deflection /= 10.0;
         }
-        let _ = deflection;
-        // UNPORTED: `IntPatch_Intersection::PrepareSurfaces` nested HS loop
-        // (`GeomInt_IntSS.cxx:97-108`) and `DefineUVMaxStep` /
-        // `SetTolerances` (`cxx:126-128`) — single-pair PatchIntersection path.
 
-        let (d1, d2) = if let Some(pair) = self.l_construct.domain_clones() {
-            pair
+        let dom1 = TopolTool::from_surface(hs1.as_ref());
+        let dom2 = TopolTool::from_surface(hs2.as_ref());
+
+        // `cxx:100-108`: same-surface short-circuit vs PrepareSurfaces.
+        let (a_vec_hs1, a_vec_hs2) = if self.same_surfaces || Arc::ptr_eq(&hs1, &hs2) {
+            (vec![hs1.clone()], vec![hs2.clone()])
         } else {
-            let d1 = TopolTool::from_surface(hs1.as_ref());
-            let d2 = TopolTool::from_surface(hs2.as_ref());
-            self.l_construct
-                .load(d1.clone(), d2.clone(), hs1.clone(), hs2.clone());
-            (d1, d2)
+            PatchIntersection::prepare_surfaces(hs1, &dom1, hs2, &dom2, tol)
         };
 
-        if use_start {
-            let st1 = d1.classify(GpPnt2d::new(u1, v1), tol);
-            let st2 = d2.classify(GpPnt2d::new(u2, v2), tol);
-            if st1 == FaceState::Out || st2 == FaceState::Out {
-                self.done = true;
-                return;
-            }
-        }
+        let mut inter = PatchIntersection::new();
+        for a_hs1 in &a_vec_hs1 {
+            for a_hs2 in &a_vec_hs2 {
+                let a_dom1 = TopolTool::from_surface(a_hs1.as_ref());
+                let a_dom2 = TopolTool::from_surface(a_hs2.as_ref());
+                self.l_construct
+                    .load(a_dom1.clone(), a_dom2.clone(), a_hs1.clone(), a_hs2.clone());
 
-        if self.same_surfaces {
-            match intpatch::surface_surface_intersection(hs1.as_ref(), hs1.as_ref(), tol) {
-                SurfaceIntersection::Curves(ics) => {
-                    self.emit_curves(&ics, approx, approx_s1, approx_s2, tol);
-                }
-                SurfaceIntersection::Coincident | SurfaceIntersection::None => {}
-            }
-        } else {
-            let mut inter = PatchIntersection::new();
-            inter.perform(hs1.as_ref(), &d1, hs2.as_ref(), &d2, tol, tol);
-            if inter.is_done() {
-                self.tangent_faces = inter.tangent_faces();
-                if !inter.tangent_faces() {
-                    for line in inter.lines() {
-                        self.make_curve(line, approx, approx_s1, approx_s2, tol);
+                let uv_max_step = PatchIntersection::define_uv_max_step(
+                    a_hs1.as_ref(),
+                    &a_dom1,
+                    a_hs2.as_ref(),
+                    &a_dom2,
+                );
+                inter.set_tolerances(tol_arc, tol_tang, uv_max_step, deflection);
+
+                if Arc::ptr_eq(a_hs1, a_hs2) {
+                    // `cxx:130-132`: self-intersection Perform(S, D, TolArc, TolTang).
+                    // The port reuses the existing same-surface curve path.
+                    match intpatch::surface_surface_intersection(
+                        a_hs1.as_ref(),
+                        a_hs1.as_ref(),
+                        tol,
+                    ) {
+                        SurfaceIntersection::Curves(ics) => {
+                            self.emit_curves(&ics, approx, approx_s1, approx_s2, tol);
+                        }
+                        SurfaceIntersection::Coincident | SurfaceIntersection::None => {}
+                    }
+                } else if !use_start {
+                    // `cxx:134-136`.
+                    inter.perform(
+                        a_hs1.as_ref(),
+                        &a_dom1,
+                        a_hs2.as_ref(),
+                        &a_dom2,
+                        tol_arc,
+                        tol_tang,
+                    );
+                    if inter.is_done() {
+                        self.tangent_faces = inter.tangent_faces();
+                        if !inter.tangent_faces() {
+                            for line in inter.lines() {
+                                self.make_curve(line, approx, approx_s1, approx_s2, tol);
+                            }
+                        }
+                    }
+                } else {
+                    // `cxx:138-147`.
+                    let st1 = a_dom1.classify(GpPnt2d::new(u1, v1), tol);
+                    let st2 = a_dom2.classify(GpPnt2d::new(u2, v2), tol);
+                    let ok1 = st1 == FaceState::In || st1 == FaceState::On;
+                    let ok2 = st2 == FaceState::In || st2 == FaceState::On;
+                    if ok1 && ok2 {
+                        inter.perform_with_uv(
+                            a_hs1.as_ref(),
+                            &a_dom1,
+                            a_hs2.as_ref(),
+                            &a_dom2,
+                            u1,
+                            v1,
+                            u2,
+                            v2,
+                            tol_arc,
+                            tol_tang,
+                        );
+                        if inter.is_done() {
+                            self.tangent_faces = inter.tangent_faces();
+                            if !inter.tangent_faces() {
+                                for line in inter.lines() {
+                                    self.make_curve(line, approx, approx_s1, approx_s2, tol);
+                                }
+                            }
+                        }
                     }
                 }
-                self.done = true;
-                return;
             }
         }
         self.done = true;
-        let _ = CONFUSION;
     }
 
     fn emit_curves(
