@@ -9,7 +9,7 @@ use crate::fclass2d::FaceState;
 use crate::geom_int::TopolTool;
 use crate::int_tools_wline::{u_resolution, v_resolution, WLine};
 
-#[path = "intpatch_wline_tool_join.rs"]
+#[path = "intpatch_wline_tool_join/mod.rs"]
 mod join;
 pub use join::{extend_two_wlines, join_wlines};
 

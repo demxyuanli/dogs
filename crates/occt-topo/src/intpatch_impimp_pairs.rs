@@ -234,19 +234,10 @@ fn int_co_co(q1: &ImplicitQuad, q2: &ImplicitQuad, tol_tang: f64) -> PairOutcome
         out = with_cone_common_gen(out, gen, p_char, q1, q2, tol_tang);
     }
     if matches!(out, PairOutcome::Empty) {
-        let coaxial = axes_coaxial(&c1.axis(), &c2.axis());
-        let parallel = c1.axis().direction().is_parallel(c2.axis().direction());
-        let same_apex = c1.apex().square_distance(&c2.apex()) < tol_tang * tol_tang;
-        if coaxial || (parallel && (c1.semi_angle() - c2.semi_angle()).abs() < TOL_ANG) || same_apex
-        {
-            out
-        } else {
-            // UNPORTED: the `IntAna_NoGeometricSolution` arm of `IntCoCo`
-            // (`IntPatch_ImpImpIntersection.cxx:9022-9140`, the `IntAna_IntQuadQuad`
-            // based ALine walk plus the `myCommonGen` append) is not ported; the
-            // port falls back to the bounds search here.
-            bounds::from_cone_quad(q1, q2, c1, q2, false, false, tol_tang)
-        }
+        // `IntAna_NoGeometricSolution` (`cxx:9022-9140`): IntQuadQuad ALine walk.
+        // `myCommonGen` append after the switch is already handled above when
+        // `cone_cone_analytic` returned a generatrix.
+        bounds::from_cone_cone_no_geometric(q1, q2, c1, c2, tol_tang)
     } else {
         out
     }

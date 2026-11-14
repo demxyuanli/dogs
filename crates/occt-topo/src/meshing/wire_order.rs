@@ -11,6 +11,9 @@
 //! Mode2D / Mode3D / ModeBoth (`ShapeAnalysis_WireOrder::SetMode`). ModeBoth
 //! stores dual `myXYZ` + `myXY` endpoints (`cxx:148-160`) and prefers joints
 //! that connect in both spaces (`cxx:341-390`).
+//!
+//! `Perform` (`cxx:205-690`) covers ModeBoth elect, loop split/join,
+//! `myKeepLoops` concatenate, and shift-status detection.
 
 use occt_core::gp::{GpPnt, GpPnt2d};
 use occt_core::precision::{PCONFUSION, REAL_SMALL, SQUARE_CONFUSION};
@@ -60,6 +63,8 @@ pub struct WireOrder {
     status: WireOrderStatus,
     /// Last closed-gap between chain ends (`myGap` seed).
     gap: f64,
+    /// `myKeepLoops` (`KeepLoopsMode`, `cxx:519-528`).
+    keep_loops: bool,
 }
 
 impl WireOrder {
@@ -73,7 +78,13 @@ impl WireOrder {
             ord: Vec::new(),
             status: WireOrderStatus::Same,
             gap: 0.0,
+            keep_loops: false,
         }
+    }
+
+    /// `KeepLoopsMode()` (`cxx:176-182` / `hxx`).
+    pub fn keep_loops_mode(&mut self) -> &mut bool {
+        &mut self.keep_loops
     }
 
     /// `SetMode(theMode3D, theTolerance, theModeBoth)` (`cxx:74-103`) thin arm.
@@ -385,84 +396,103 @@ impl WireOrder {
         }
         loops.push(edge_seq);
 
-        // Connect the loops (`myKeepLoops == false` path).
-        let mut main_loop = loops.remove(0);
-        while !loops.is_empty() {
-            let mut min_dist1 = f64::MAX;
-            let mut loop_num1 = usize::MAX;
-            let mut cur_loop_it1 = 0usize;
-            let mut direct1 = false;
-            let mut main_loop_it1 = 0usize;
+        // Handling constructed loops (`cxx:517-633`).
+        let main_loop = if self.keep_loops {
+            // `myKeepLoops` (`cxx:519-528`): concatenate loops in discovery order.
+            let mut main = Vec::new();
+            for cur in loops {
+                main.extend(cur);
+            }
+            main
+        } else {
+            // Connect the loops (`cxx:529-632`).
+            let mut main_loop = loops.remove(0);
+            while !loops.is_empty() {
+                let mut min_dist1 = f64::MAX;
+                let mut loop_num1 = usize::MAX;
+                let mut cur_loop_it1 = 0usize;
+                let mut direct1 = false;
+                let mut main_loop_it1 = 0usize;
 
-            for (loop_it, cur_loop) in loops.iter().enumerate() {
-                let mut cur_loop_it2 = 0usize;
-                let mut main_loop_it2 = 0usize;
-                let mut direct2 = false;
-                let mut min_dist2 = f64::MAX;
-                let cur_loop_len = cur_loop.len();
+                for (loop_it, cur_loop) in loops.iter().enumerate() {
+                    let mut cur_loop_it2 = 0usize;
+                    let mut main_loop_it2 = 0usize;
+                    let mut direct2 = false;
+                    let mut min_dist2 = f64::MAX;
+                    let cur_loop_len = cur_loop.len();
 
-                for cur_edge_it in 0..cur_loop_len {
-                    let prev_edge_it = if cur_edge_it == 0 { cur_loop_len - 1 } else { cur_edge_it - 1 };
-                    let cur_edge_idx = cur_loop[cur_edge_it];
-                    let prev_edge_idx = cur_loop[prev_edge_it];
-                    let cur_loop_first = self.point_at(cur_edge_idx, true);
-                    let cur_loop_last = self.point_at(prev_edge_idx, false);
+                    for cur_edge_it in 0..cur_loop_len {
+                        let prev_edge_it =
+                            if cur_edge_it == 0 { cur_loop_len - 1 } else { cur_edge_it - 1 };
+                        let cur_edge_idx = cur_loop[cur_edge_it];
+                        let prev_edge_idx = cur_loop[prev_edge_it];
+                        let cur_loop_first = self.point_at(cur_edge_idx, true);
+                        let cur_loop_last = self.point_at(prev_edge_idx, false);
 
-                    let mut min_dist3 = f64::MAX;
-                    let mut main_loop_it3 = 0usize;
-                    let mut direct3 = false;
-                    let main_loop_len = main_loop.len();
-                    for cur_edge_it2 in 0..main_loop_len {
-                        if min_dist3 == 0.0 {
-                            break;
+                        let mut min_dist3 = f64::MAX;
+                        let mut main_loop_it3 = 0usize;
+                        let mut direct3 = false;
+                        let main_loop_len = main_loop.len();
+                        for cur_edge_it2 in 0..main_loop_len {
+                            if min_dist3 == 0.0 {
+                                break;
+                            }
+                            let next_edge_it2 = if cur_edge_it2 == main_loop_len - 1 {
+                                0
+                            } else {
+                                cur_edge_it2 + 1
+                            };
+                            let cur_edge_idx2 = main_loop[cur_edge_it2];
+                            let next_edge_idx2 = main_loop[next_edge_it2];
+                            let main_loop_first = self.point_at(cur_edge_idx2, false);
+                            let main_loop_last = self.point_at(next_edge_idx2, true);
+
+                            let direct_dist = sq_dist(&cur_loop_first, &main_loop_first)
+                                + sq_dist(&cur_loop_last, &main_loop_last);
+                            // `aReverseDist` is mutated when direct wins (`cxx:586-590`)
+                            // so `aDirect3 = (aDirectDist <= aReverseDist)` stays true.
+                            let mut reverse_dist = sq_dist(&cur_loop_first, &main_loop_last)
+                                + sq_dist(&cur_loop_last, &main_loop_first);
+                            let join_dist =
+                                if direct_dist < tol2 || direct_dist < 2.0 * reverse_dist {
+                                    reverse_dist = direct_dist;
+                                    direct_dist
+                                } else {
+                                    reverse_dist
+                                };
+                            if join_dist < min_dist3 && (min_dist3 - join_dist).abs() > tol2 {
+                                min_dist3 = join_dist;
+                                direct3 = direct_dist <= reverse_dist;
+                                main_loop_it3 = cur_edge_it2;
+                            }
                         }
-                        let next_edge_it2 =
-                            if cur_edge_it2 == main_loop_len - 1 { 0 } else { cur_edge_it2 + 1 };
-                        let cur_edge_idx2 = main_loop[cur_edge_it2];
-                        let next_edge_idx2 = main_loop[next_edge_it2];
-                        let main_loop_first = self.point_at(cur_edge_idx2, false);
-                        let main_loop_last = self.point_at(next_edge_idx2, true);
-
-                        let direct_dist = sq_dist(&cur_loop_first, &main_loop_first)
-                            + sq_dist(&cur_loop_last, &main_loop_last);
-                        let reverse_dist = sq_dist(&cur_loop_first, &main_loop_last)
-                            + sq_dist(&cur_loop_last, &main_loop_first);
-                        let join_dist = if direct_dist < tol2 || direct_dist < 2.0 * reverse_dist {
-                            direct_dist
-                        } else {
-                            reverse_dist
-                        };
-                        if join_dist < min_dist3 && (min_dist3 - join_dist).abs() > tol2 {
-                            min_dist3 = join_dist;
-                            direct3 = direct_dist <= reverse_dist;
-                            main_loop_it3 = cur_edge_it2;
+                        if min_dist3 < min_dist2 && (min_dist2 - min_dist3).abs() > tol2 {
+                            min_dist2 = min_dist3;
+                            direct2 = direct3;
+                            main_loop_it2 = main_loop_it3;
+                            cur_loop_it2 = cur_edge_it;
                         }
                     }
-                    if min_dist3 < min_dist2 && (min_dist2 - min_dist3).abs() > tol2 {
-                        min_dist2 = min_dist3;
-                        direct2 = direct3;
-                        main_loop_it2 = main_loop_it3;
-                        cur_loop_it2 = cur_edge_it;
+                    if min_dist2 < min_dist1 && (min_dist1 - min_dist2).abs() > tol2 {
+                        min_dist1 = min_dist2;
+                        loop_num1 = loop_it;
+                        direct1 = direct2;
+                        main_loop_it1 = main_loop_it2;
+                        cur_loop_it1 = cur_loop_it2;
                     }
                 }
-                if min_dist2 < min_dist1 && (min_dist1 - min_dist2).abs() > tol2 {
-                    min_dist1 = min_dist2;
-                    loop_num1 = loop_it;
-                    direct1 = direct2;
-                    main_loop_it1 = main_loop_it2;
-                    cur_loop_it1 = cur_loop_it2;
-                }
-            }
 
-            let loop_to_insert = loops[loop_num1].clone();
-            let factor = if direct1 { 1 } else { -1 };
-            let insert_len = loop_to_insert.len();
-            for i in 0..insert_len {
-                let value_idx = (cur_loop_it1 + i) % insert_len;
-                main_loop.insert(main_loop_it1 + 1 + i, loop_to_insert[value_idx] * factor);
+                let loop_to_insert = loops[loop_num1].clone();
+                let factor = if direct1 { 1 } else { -1 };
+                let insert_len = loop_to_insert.len();
+                for i in 0..insert_len {
+                    let value_idx = (cur_loop_it1 + i) % insert_len;
+                    main_loop.insert(main_loop_it1 + 1 + i, loop_to_insert[value_idx] * factor);
+                }
+                loops.remove(loop_num1);
             }
-            loops.remove(loop_num1);
-        }
+            main_loop
+        };
 
         // Assign the result order and derive the status.
         let mut temp_status = 0i32;

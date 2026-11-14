@@ -9,9 +9,11 @@ use occt_geom::intana::{IntAnaCurve, IntAnaQuadric, IntQuadQuad};
 
 use crate::geom_int::{ALine, GeomIntLine};
 use crate::int_tools_wline::PatchPoint;
+use crate::intpatch_line::IntPatchLine;
+use crate::intsurf_transition::IntSurfTypeTrans;
 
 use super::glines::PairOutcome;
-use super::quad::ImplicitQuad;
+use super::quad::{normale, ImplicitQuad};
 
 /// `ProcessBounds`: share ALine endpoints with existing Analytic lines.
 pub(crate) fn process_bounds(
@@ -260,6 +262,117 @@ pub(crate) fn from_cone_quad(
     let iqq = IntQuadQuad::cone_quad(cone, &ana, tol);
     let split = if cone_split { Some(cone) } else { None };
     wrap_int_quad_quad(q1, q2, iqq, split, always_closed, tol)
+}
+
+/// `IntCoCo` `IntAna_NoGeometricSolution` arm (`cxx:9022-9140`):
+/// `IntAna_IntQuadQuad(Co1, Co2)` walked into ALines with transition sampling.
+pub(crate) fn from_cone_cone_no_geometric(
+    q1: &ImplicitQuad,
+    q2: &ImplicitQuad,
+    c1: &GpCone,
+    _c2: &GpCone,
+    tol: f64,
+) -> PairOutcome {
+    let Some(ana) = to_ana_quadric(q2) else {
+        return PairOutcome::Fail;
+    };
+    let iqq = IntQuadQuad::cone_quad(c1, &ana, tol);
+    if !iqq.is_done() {
+        return PairOutcome::Fail;
+    }
+    if iqq.nb_pnt() == 0 && iqq.nb_curve() == 0 {
+        return PairOutcome::Empty;
+    }
+    let mut lines = Vec::new();
+    let mut points = Vec::new();
+    for i in 1..=iqq.nb_pnt() {
+        let p = iqq.point(i);
+        let (u1, v1) = q1.parameters(&p);
+        let (u2, v2) = q2.parameters(&p);
+        let mut pt = PatchPoint::new(p, 0.0, u1, v1, u2, v2);
+        pt.tolerance = tol;
+        pt.tangent = true;
+        points.push(pt);
+    }
+    let mut mult = false;
+    for i in 1..=iqq.nb_curve() {
+        let curvsol = iqq.curve(i).clone();
+        let (first, last) = curvsol.domain();
+        let firstp = !curvsol.is_first_open();
+        let lastp = !curvsol.is_last_open();
+        let ptf = if firstp {
+            curvsol.value(first)
+        } else {
+            GpPnt::zero()
+        };
+        let ptl = if lastp {
+            curvsol.value(last)
+        } else {
+            GpPnt::zero()
+        };
+        let mut para = last;
+        let mut kount = 1i32;
+        let mut tgfound = false;
+        let mut ptvalid = GpPnt::zero();
+        let mut tgvalid = occt_core::gp::GpVec::zero();
+        while !tgfound {
+            para = (1.123 * first + para) / 2.123;
+            if let Some((p, tg)) = curvsol.d1u(para) {
+                ptvalid = p;
+                tgvalid = tg;
+                tgfound = true;
+                if tgvalid.square_magnitude() < 1e-14 {
+                    tgfound = false;
+                }
+            }
+            if !tgfound {
+                kount += 1;
+                tgfound = kount > 5;
+            }
+        }
+        let base = if kount <= 5 {
+            let qwe = tgvalid.dot_cross(&normale(q2, &ptvalid), &normale(q1, &ptvalid));
+            let (trans1, trans2) = if qwe > 0.000000001 {
+                (IntSurfTypeTrans::Out, IntSurfTypeTrans::In)
+            } else if qwe < -0.000000001 {
+                (IntSurfTypeTrans::In, IntSurfTypeTrans::Out)
+            } else {
+                (IntSurfTypeTrans::Undecided, IntSurfTypeTrans::Undecided)
+            };
+            IntPatchLine::with_transitions(false, trans1, trans2)
+        } else {
+            ptvalid = curvsol.value(para);
+            let _ = ptvalid;
+            IntPatchLine::undecided(false)
+        };
+        let mut alig = ALine {
+            base,
+            curve: Arc::new(curvsol),
+            vertices: Vec::new(),
+            has_first_point: false,
+            has_last_point: false,
+            first_index: 0,
+            last_index: 0,
+        };
+        let mut procf = !firstp;
+        let mut procl = !lastp;
+        process_bounds(
+            &mut alig,
+            &mut lines,
+            q1,
+            q2,
+            &mut procf,
+            ptf,
+            first,
+            &mut procl,
+            ptl,
+            last,
+            &mut mult,
+            tol,
+        );
+        lines.push(GeomIntLine::Analytic(alig));
+    }
+    PairOutcome::Result { lines, points }
 }
 
 fn to_ana_quadric(q: &ImplicitQuad) -> Option<IntAnaQuadric> {
