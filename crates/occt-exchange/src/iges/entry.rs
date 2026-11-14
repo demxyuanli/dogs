@@ -6,8 +6,16 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 /// Serialize the whole model to an IGES file (ANSI Y14.26M).
+///
+/// Default `write.iges.brep.mode = 0` (Faces). Use [`write_iges_with_mode`] for
+/// the BRep arm (`myWriteMode != 0`, `IGESControl_Writer.cxx:119-123`).
 pub fn write_iges(model: &BRepModel) -> String {
-    let mut w = IgesWriter::new();
+    write_iges_with_mode(model, 0)
+}
+
+/// Serialize with an explicit `write.iges.brep.mode` value.
+pub fn write_iges_with_mode(model: &BRepModel, write_mode: i32) -> String {
+    let mut w = IgesWriter::with_write_mode(write_mode);
     for ms in &model.shapes {
         w.emit_shape(&ms.shape);
     }

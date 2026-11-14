@@ -274,6 +274,10 @@ pub(in crate::iges_read) enum EntityData {
     Graph(Box<crate::iges_read::iges_graph::GraphEntity>),
     /// `IGESDefs` package entity (`IGESDefs_ReadWriteModule::CaseIGES`).
     Defs(Box<crate::iges_read::iges_defs::DefsEntity>),
+    /// `IGESBasic` package entity for non-HIT types
+    /// (`IGESBasic_ReadWriteModule::CaseIGES`). HIT Group / SingleParent /
+    /// SubfigureDef / SingularSubfigure keep the dedicated variants above.
+    Basic(Box<crate::iges_read::iges_basic::BasicEntity>),
     /// 502. `IGESSolid_ToolVertexList::ReadOwnParams` (`cxx:46-91`).
     VertexList { vertices: Vec<[f64; 3]> },
     /// 504. `IGESSolid_ToolEdgeList::ReadOwnParams` (`cxx:47-297`).
@@ -310,6 +314,10 @@ pub(in crate::iges_read) enum EntityData {
     },
     /// `IGESDimen` package (`IGESDimen_ReadWriteModule::CaseIGES` CN 1..23).
     Dimen(crate::iges_read::iges_dimen::DimenEntity),
+    /// `IGESSolid` CSG subset (`IGESSolid_ReadWriteModule::CaseIGES` for types
+    /// 150/152/154/156/158/160/162/164/168/180/182/184/430). Surfaces and B-rep
+    /// stay on the dedicated `EntityData` variants above.
+    SolidCsg(Box<crate::iges_read::iges_solid_csg::SolidCsgEntity>),
 }
 
 /// One model-space curve of entity 141, with its sense and parameter curves.

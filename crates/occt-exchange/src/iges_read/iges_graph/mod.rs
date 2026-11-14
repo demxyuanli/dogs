@@ -23,10 +23,10 @@ static GRAPH_INIT: Once = Once::new();
 
 /// `IGESGraph::Init` (`IGESGraph.cxx:30-41`).
 ///
-/// Calls `IGESBasic::Init` first (`cxx:32`); Basic Init is already live via
-/// existing Geom/Basic parse paths. Registers Graph modules once.
+/// Calls `IGESBasic::Init` first (`cxx:32`), then registers Graph modules once.
 pub(in crate::iges_read) fn init() {
     GRAPH_INIT.call_once(|| {
+        super::iges_basic::init();
         let _ = (
             protocol::nb_resources(),
             general_module::category_number(1),

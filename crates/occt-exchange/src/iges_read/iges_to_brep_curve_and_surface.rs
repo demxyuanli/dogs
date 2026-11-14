@@ -19,7 +19,6 @@ use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::TopoShape;
 
 use super::iges_data_iges_model::{EntityData, IgesModel};
-use super::iges_data_param_reader::ParamReader;
 use super::iges_to_brep_basic_curve::{convert_location, entity_location};
 use super::iges_to_brep_topo_curve::transfer_topo_curve;
 use super::iges_to_brep_topo_surface::transfer_topo_surface;
@@ -270,46 +269,6 @@ fn transfer_group(session: &mut Session<'_>, index: usize) -> Result<Option<Topo
     let compound = TopoBuilder::new().make_compound_of(&shapes).0;
     session.cache.insert(index, compound.clone());
     Ok(Some(compound))
-}
-
-pub(in crate::iges_read) fn parse_subfigure_def(pr: &mut ParamReader<'_>) -> Result<EntityData, String> {
-    // `IGESBasic_ToolSubfigureDef.cxx:61-79`.
-    let depth = pr.read_integer()?;
-    let name = pr.read_text()?;
-    let nb = pr.read_integer()?;
-    if nb < 0 {
-        return Err("XSTEP_210: IGESBasic_ToolSubfigureDef.cxx:75".into());
-    }
-    let mut entities = Vec::with_capacity(nb as usize);
-    for _ in 0..nb {
-        entities.push(pr.read_entity(true)?);
-    }
-    Ok(EntityData::SubfigureDef {
-        depth,
-        name,
-        entities,
-    })
-}
-
-pub(in crate::iges_read) fn parse_singular_subfigure(
-    pr: &mut ParamReader<'_>,
-) -> Result<EntityData, String> {
-    // `IGESBasic_ToolSingularSubfigure.cxx:58-112`.
-    let subfigure = pr
-        .read_entity(false)?
-        .ok_or_else(|| "XSTEP_212: IGESBasic_ToolSingularSubfigure.cxx:63".to_string())?;
-    let translation = pr.read_xyz()?;
-    let (has_scale, scale) = if pr.defined_else_skip() {
-        (true, pr.read_real()?)
-    } else {
-        (false, 1.0)
-    };
-    Ok(EntityData::SingularSubfigure {
-        subfigure,
-        translation,
-        has_scale,
-        scale,
-    })
 }
 
 fn transfer_singular_subfigure(

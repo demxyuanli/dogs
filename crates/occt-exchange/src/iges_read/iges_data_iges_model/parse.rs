@@ -67,28 +67,6 @@ fn parse_bounded(pr: &mut ParamReader<'_>) -> Result<EntityData, String> {
     })
 }
 
-/// `IGESBasic_ToolSingleParent::ReadOwnParams` (`cxx:42-105`), the 402 form 9
-/// layout: parent count, child count, the single parent, then the children.
-/// `ReadEnts` only runs for `nbval > 0` (`cxx:98-100`), so a non-positive child
-/// count leaves the child array null and `NbChildren()` at 0. A null pointer is
-/// kept as `None` (`ReadEntity` / `ReadEnts` report it and continue,
-/// `cxx:75-96`).
-fn parse_single_parent(pr: &mut ParamReader<'_>) -> Result<EntityData, String> {
-    let _nb_parents = pr.read_integer()?;
-    // `OwnCheck` (`cxx:186-190`) only reports `XSTEP_204` when the parent count
-    // is not 1 and transfers anyway; the port has no check stage.
-    let nb = pr.read_integer()?;
-    let parent = pr.read_entity(true)?;
-    let mut children = Vec::new();
-    if nb > 0 {
-        children.reserve(nb as usize);
-        for _ in 0..nb {
-            children.push(pr.read_entity(true)?);
-        }
-    }
-    Ok(EntityData::SingleParent { parent, children })
-}
-
 pub(super) fn parse_own(
     type_number: i32,
     form_number: i32,
@@ -146,28 +124,23 @@ pub(super) fn parse_own(
     {
         return Ok(data);
     }
+    // `IGESBasic_ReadWriteModule::CaseIGES` (resource protocol is IGESData).
+    // Claims 308/408, 402 forms 1/7/9/12/14/15, 406 forms 10/12/15/23, 416.
+    // HIT Group / SingleParent / Subfigure* keep dedicated EntityData variants.
+    if let Some(data) =
+        crate::iges_read::iges_basic::parse_basic_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
+    // `IGESSolid_ReadWriteModule::CaseIGES` CSG subset (resource IGESGeom).
+    // Claims 150/152/154/156/158/160/162/164/168/180/182/184/430. Surfaces
+    // 190-198 and B-rep 186/502-514 stay on the match arms below.
+    if let Some(data) =
+        crate::iges_read::iges_solid_csg::parse_solid_csg_own(type_number, form_number, &mut pr)?
+    {
+        return Ok(data);
+    }
     match type_number {
-        402 => {
-            // `IGESBasic_ReadWriteModule::CaseIGES` (`cxx:60-72`): form 9 is
-            // `IGESBasic_SingleParent`, forms 1/7/14/15 are the `IGESBasic_Group`
-            // family (one entity list each). Draw forms 3/4/5/16/19 and Appli
-            // forms 18/20 claimed above.
-            if form_number == 9 {
-                return parse_single_parent(&mut pr);
-            }
-            let nb = pr.read_integer()?;
-            if nb < 0 {
-                return Err("IGES 402 entity count is negative".into());
-            }
-            let mut entities = Vec::with_capacity(nb as usize);
-            for _ in 0..nb {
-                let ix = pr.read_entity(false)?;
-                entities.push(ix.ok_or_else(|| "IGES 402 null entity".to_string())?);
-            }
-            Ok(EntityData::Group { entities })
-        }
-        308 => crate::iges_read::iges_to_brep_curve_and_surface::parse_subfigure_def(&mut pr),
-        408 => crate::iges_read::iges_to_brep_curve_and_surface::parse_singular_subfigure(&mut pr),
         144 => {
             let surface = pr
                 .read_entity(false)?

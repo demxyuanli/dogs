@@ -7,8 +7,10 @@
 //! B-SPLINE CURVE, 128 B-SPLINE SURFACE, 140 OFFSET SURFACE, 142 CURVE ON
 //! SURFACE, 144 TRIMMED SURFACE and 402 GROUP. Elementary surfaces (cylinder,
 //! cone, sphere, torus) become 120, **not** the 192/194/196/198 solids — those
-//! are the BRep-mode arm
-//! (`myBRepMode && myAnalytic`) and are not selected here.
+//! are the BRep-mode arm (`myBRepMode && myAnalytic`). Non-zero
+//! [`write_iges_with_mode`] selects `BRepToIGESBRep_Entity` (502/504/508/510/
+//! 514/186); analytic 190-198 surface selection inside that arm is still
+//! pending (`emit_*_surface` helpers exist but are not yet wired).
 //!
 //! Curves and surfaces cannot be downcast from `Arc<dyn Curve>` /
 //! `Arc<dyn Surface>`, so the `Surface` / `Curve` traits expose the exact
@@ -68,6 +70,7 @@ pub(crate) use occt_topo::topo_tools::{edge_vertices, edges_of_wire, wires_of_fa
 
 use prelude::*;
 
+mod brep_to_iges_brep;
 mod card;
 mod curve_kind;
 mod emit_conic;

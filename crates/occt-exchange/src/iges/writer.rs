@@ -15,6 +15,11 @@ pub(super) struct IgesWriter {
     /// `MaxMaxCoords` of the shape box). `0` leaves global field 20 empty,
     /// which is `hasMaxCoord == false` (`IGESData_GlobalSection.cxx:519-527`).
     pub(super) max_coord: f64,
+    /// `IGESControl_Writer::myWriteMode` (`IGESControl_Writer.cxx:119-123`):
+    /// `0` = Faces (`BRepToIGES_BREntity`), non-zero = BRep
+    /// (`BRepToIGESBRep_Entity`). Default matches `write.iges.brep.mode = 0`
+    /// (`IGESData.cxx:90-94`).
+    pub(super) write_mode: i32,
 }
 
 impl IgesWriter {
@@ -24,6 +29,14 @@ impl IgesWriter {
             roots: Vec::new(),
             point_entities: HashMap::new(),
             max_coord: 0.0,
+            write_mode: 0,
+        }
+    }
+
+    pub(super) fn with_write_mode(write_mode: i32) -> Self {
+        Self {
+            write_mode,
+            ..Self::new()
         }
     }
 
@@ -234,6 +247,13 @@ impl IgesWriter {
 
     pub(super) fn emit_shape(&mut self, shape: &TopoShape) {
         self.note_max_coord(shape);
+        // `IGESControl_Writer.cxx:122-123`: `myWriteMode ? B1 : B0`.
+        if self.write_mode != 0 {
+            if let Some(r) = self.emit_shape_brep(shape) {
+                self.roots.push(r);
+            }
+            return;
+        }
         match shape.shape_type() {
             ShapeType::Compound => {
                 let kids: Vec<TopoShape> = shape
