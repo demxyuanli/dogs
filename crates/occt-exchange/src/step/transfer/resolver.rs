@@ -32,6 +32,9 @@ pub(in crate::step) struct Resolver<'a> {
     /// `StepToTopoDS_Tool` cartesian-point / PointPair maps for
     /// `TranslatePolyLoop` (`StepToTopoDS_Tool.cxx:115-171`).
     pub(in crate::step) poly_tool: RefCell<crate::step::step_to_topo_ds::Tool>,
+    /// `StepToTopoDS_NMTool` (`StepToTopoDS_NMTool.cxx`) for non-manifold /
+    /// I-DEAS vertex reuse in `TranslateVertex`.
+    pub(in crate::step) nm_tool: RefCell<crate::step::step_to_topo_ds::NmTool>,
     pub(in crate::step) point_cache: RefCell<HashMap<usize, GpPnt>>,
     pub(in crate::step) dir_cache: RefCell<HashMap<usize, GpDir>>,
     pub(in crate::step) axis_cache: RefCell<HashMap<usize, GpAx2>>,

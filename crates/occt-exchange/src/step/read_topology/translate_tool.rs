@@ -19,8 +19,8 @@ impl<'a> Resolver<'a> {
             return Err(format!("cyclic entity reference #{id}"));
         }
         let shape = match rec.type_name.as_str() {
-            "VERTEX_POINT" => self.resolve_vertex(rec),
-            "EDGE_CURVE" => self.resolve_edge(rec),
+            "VERTEX_POINT" => self.resolve_vertex(id, rec),
+            "EDGE_CURVE" => self.resolve_edge(id, rec),
             "ORIENTED_EDGE" => self.resolve_oriented_edge(rec),
             "EDGE_LOOP" => self.resolve_loop(rec),
             "VERTEX_LOOP" => self.resolve_vertex_loop(rec),
@@ -54,13 +54,49 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    pub(in crate::step) fn resolve_vertex(&self, rec: &'a Record) -> Result<TopoShape, String> {
+    /// `StepToTopoDS_TranslateVertex::Init` (`cxx:59-129`).
+    pub(in crate::step) fn resolve_vertex(
+        &self,
+        id: usize,
+        rec: &'a Record,
+    ) -> Result<TopoShape, String> {
         if rec.args.len() < 2 {
             return Err("VERTEX_POINT: bad args".into());
         }
+        // `cxx:73-80`: NMTool RI bind.
+        {
+            let nm = self.nm_tool.borrow();
+            if nm.is_active() {
+                if let Some(v) = nm.find(id) {
+                    return Ok(v);
+                }
+            }
+        }
+        // `cxx:83-92`: I-DEAS name bind.
+        let v_name = parse_str(&rec.args[0]);
+        {
+            let nm = self.nm_tool.borrow();
+            if nm.is_active() && nm.is_ideas_case() && !v_name.is_empty() {
+                if let Some(v) = nm.find_name(&v_name) {
+                    return Ok(v);
+                }
+            }
+        }
         let pid = parse_ref(&rec.args[1]).ok_or("VERTEX_POINT: bad point ref")?;
         let p = self.resolve_point(pid)?;
-        Ok(self.b.make_vertex(p, 0.0).0)
+        // `cxx:108`: `MakeVertex(V, P2->Pnt(), Precision::Confusion())`.
+        let v = self.b.make_vertex(p, occt_core::precision::CONFUSION).0;
+        // `cxx:112-118`: register in NMTool when active.
+        {
+            let mut nm = self.nm_tool.borrow_mut();
+            if nm.is_active() {
+                nm.bind(id, &v);
+                if nm.is_ideas_case() && !v_name.is_empty() {
+                    nm.bind_name(v_name, &v);
+                }
+            }
+        }
+        Ok(v)
     }
 
 }

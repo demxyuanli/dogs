@@ -148,13 +148,27 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// A `VERTEX_LOOP(name, vertex)` is the boundary of a degenerate face — a
-    /// loop reduced to a single vertex (sphere pole, cone apex). It maps to a
-    /// wire containing no edges (the face still references it via FACE_BOUND).
+    /// `StepToTopoDS_TranslateVertexLoop::Init` (`cxx:68-112`): a
+    /// `VERTEX_LOOP` maps to a wire of one degenerated edge whose two ends are
+    /// the same translated vertex (FORWARD / REVERSED), then `W.Closed(true)`.
+    /// Cache Bind/Find is `Resolver::resolve_shape` / `shape_cache`.
     pub(in crate::step) fn resolve_vertex_loop(&self, rec: &'a Record) -> Result<TopoShape, String> {
-        let _ = parse_ref(&rec.args[1]).ok_or("VERTEX_LOOP: bad vertex ref")?;
-        let wire = self.b.make_wire(&[]).0;
-        // `StepToTopoDS_TranslateVertexLoop.cxx:100`: `W.Closed(true)`.
+        let vtx_ref = parse_ref(&rec.args[1]).ok_or("VERTEX_LOOP: bad vertex ref")?;
+        // `cxx:78-90`: TranslateVertex; failure → warning + Other (Err here).
+        let v = self.resolve_shape(vtx_ref).map_err(|_| {
+            "VertexLoop not mapped to TopoDS".to_string()
+        })?;
+        if !v.is_vertex() {
+            return Err("VertexLoop not mapped to TopoDS".into());
+        }
+        // `cxx:92-97`: V1 FORWARD, V2 REVERSED on the same Value(); MakeEdge;
+        // Degenerated(E, true).
+        let mut e = Edge::new();
+        self.b
+            .add_edge_vertices(&mut e, &Vertex(v.clone()), &Vertex(v));
+        GeometryRegistry::global().set_degenerated(&e.0, true);
+        // `cxx:99-101`: MakeWire; Closed(true); Add(W, E).
+        let wire = self.b.make_wire(&[e]).0;
         wire.set_closed(true);
         Ok(wire)
     }

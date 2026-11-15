@@ -6,8 +6,10 @@
 //! onto that path and returns [`crate::transfer_brep::ShapeBinder`].
 
 mod builder;
+mod decode;
 mod make_pcurve;
 mod make_transformed;
+mod nm_tool;
 mod point_pair;
 mod tool;
 mod translate_composite_curve;
@@ -15,8 +17,16 @@ mod translate_curve_bounded_surface;
 mod translate_tessellated;
 
 pub use builder::{Builder, BuilderError};
+pub use decode::{
+    decode_builder_error, decode_edge_error, decode_face_error, decode_geometric_tool_error,
+    decode_poly_loop_error, decode_shell_error, decode_vertex_error, decode_vertex_loop_error,
+    GeometricToolError, TranslateEdgeError, TranslateEdgeLoopError, TranslateFaceError,
+    TranslatePolyLoopError, TranslateShellError, TranslateSolidError, TranslateVertexError,
+    TranslateVertexLoopError,
+};
 pub use make_pcurve::{make_pcurve, make_pcurve_by_id};
 pub use make_transformed::MakeTransformed;
+pub use nm_tool::NmTool;
 pub use point_pair::PointPair;
 pub use tool::Tool;
 pub use translate_composite_curve::{

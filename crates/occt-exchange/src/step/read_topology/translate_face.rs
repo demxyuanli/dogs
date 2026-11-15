@@ -100,6 +100,34 @@ impl<'a> Resolver<'a> {
                 wires.push(Wire(s));
                 continue;
             }
+            // `StepToTopoDS_TranslateFace.cxx:608-662` VertexLoop arm (lone
+            // sphere/BSpline/revolution natural-bound case already returned).
+            if self.bound_loop_is_vertex_loop(b) {
+                // `cxx:637-639`: torus — skip the vertex loop.
+                if surface.gp_torus().is_some() {
+                    continue;
+                }
+                // `cxx:644-647`: plane — ignore with warning (BUC60809).
+                if occt_geom::surface_kind::is_plane_type(surface.as_ref()) {
+                    self.warn("VertexLoop on plane is ignored".into());
+                    continue;
+                }
+                // `cxx:650-660`: TranslateVertexLoop; Add on success, warn else.
+                match self.resolve_shape(b) {
+                    Ok(mut s) if s.is_wire() => {
+                        wire_bound_oris.push(s.orientation());
+                        // EdgeLoop/FaceBound sameSense reverse (`cxx:714-723`).
+                        if !same_sense_val {
+                            s.reverse();
+                        }
+                        wires.push(Wire(s));
+                    }
+                    Ok(_) | Err(_) => {
+                        self.warn(" a VertexLoop not mapped to TopoDS".into());
+                    }
+                }
+                continue;
+            }
             let mut s = self.resolve_shape(b)?;
             if !s.is_wire() {
                 return Err(format!("#{b}: expected wire in face bounds"));
