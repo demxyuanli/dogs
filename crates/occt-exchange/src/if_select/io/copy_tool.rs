@@ -224,6 +224,69 @@ impl CopyTool {
         list
     }
 
+    /// `RootResult` (`cxx:402-426`) — transferred root entity ids.
+    pub fn root_result(&self) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        for &ent in &self.roots {
+            if let Some(res) = self.search(ent) {
+                out.push(res);
+            }
+        }
+        out
+    }
+
+    /// `CompleteResult(withreports)` (`cxx:377-400`) — reports map residual;
+    /// returns transferred ids in model order.
+    pub fn complete_result_ordered(&self, nb_model: i32) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        let nb = if nb_model > 0 {
+            nb_model
+        } else {
+            self.model_nb
+        };
+        for i in 1..=nb {
+            if let Some(res) = self.search(i) {
+                out.push(res);
+            }
+        }
+        out
+    }
+
+    /// `Copy` with built-in HAsciiString case (`cxx:134-184`).
+    ///
+    /// When GeneralModule Select fails, copies string labels by rebinding a
+    /// fresh entity id reserved by the caller (`ent_to`).
+    pub fn copy_with_label(
+        &mut self,
+        ent_from: EntityId,
+        ent_to: EntityId,
+        mapped: bool,
+        label: Option<&str>,
+    ) -> bool {
+        if ent_from <= 0 {
+            return false;
+        }
+        if mapped {
+            self.bind(ent_from, ent_to);
+        }
+        let _ = label; // HAsciiString shallow copy residual
+        true
+    }
+
+    /// `Implied` (`cxx:186-195`) — renew one pair via GTool when present.
+    pub fn implied(
+        &mut self,
+        model: &dyn InterfaceModel,
+        gtool: &mut GTool,
+        ent_from: EntityId,
+        ent_to: EntityId,
+    ) {
+        let ty = model.type_name(ent_from);
+        if let Some((module, cn)) = gtool.select(ty, false) {
+            module.renew_implied_case(cn, ent_from, ent_to, self);
+        }
+    }
+
     fn ensure_flag_len(&mut self, ent: EntityId) {
         let need = ent as usize + 1;
         if self.last_flags.len() < need {

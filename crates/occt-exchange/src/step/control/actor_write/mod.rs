@@ -1,0 +1,383 @@
+//! `STEPControl_ActorWrite` (`STEPControl_ActorWrite.cxx` / `.hxx`).
+//!
+//! FinderProcess actor: ShapeMapper -> STEP ShapeDefinitionRepresentation /
+//! ShapeRepresentation graph. TopoDSToStep makers remain UNPORTED; control
+//! flow, mode/group/tolerance, Recognize, IsAssembly, Transfer /
+//! TransferShape / TransferCompound / TransferSubShape branch structure
+//! follow the cxx.
+
+mod helpers;
+mod transfer_compound;
+mod transfer_shape;
+
+pub use helpers::StepGeomItem;
+
+use std::sync::{Arc, Mutex, RwLock};
+
+use occt_geom::surface_kind::is_plane_type;
+use occt_topo::abs::ShapeType;
+use occt_topo::brep_tool::BRepTool;
+use occt_topo::shape::{Edge, Face, TopoShape};
+use occt_topo::topo_tools::explorer_shapes;
+
+use crate::step::construct::{ContextTool, Part};
+use crate::transfer::actor::ActorOfFinderProcess;
+use crate::transfer::binder::BinderHandle;
+use crate::transfer::finder::{FinderHandle, ShapeMapper};
+use crate::transfer::process::FinderProcess;
+
+use super::step_model_type::StepModelType;
+use super::write_params::{StepDataFactors, StepModelHandle, StepWriteParams};
+use helpers::{
+    collect_by_type, collect_by_type_avoiding, direct_children, transient_result,
+    StepGeomItem as GeomItem,
+};
+
+/// `STEPControl_ActorWrite`.
+pub struct ActorWrite {
+    mode_trans: Mutex<i32>,
+    group_mode: Mutex<i32>,
+    toler: Mutex<f64>,
+    context: RwLock<ContextTool>,
+    /// Write params / unit state normally held on StepData_StepModel.
+    model: RwLock<StepModelHandle>,
+    /// Default AXIS2_PLACEMENT_3D draft for assembly origins.
+    default_axis: RwLock<Option<Arc<GeomItem>>>,
+    /// SDR entity drafts produced during Transfer (GetRootsForPart stand-in).
+    part_roots: RwLock<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
+}
+
+impl Default for ActorWrite {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ActorWrite {
+    /// `STEPControl_ActorWrite()` (`cxx:279-284`) — Mode = ShellBasedSurfaceModel.
+    pub fn new() -> Self {
+        let a = Self {
+            mode_trans: Mutex::new(StepModelType::ShellBasedSurfaceModel.to_mode_trans()),
+            group_mode: Mutex::new(0),
+            toler: Mutex::new(-1.0),
+            context: RwLock::new(ContextTool::new()),
+            model: RwLock::new(StepModelHandle::new()),
+            default_axis: RwLock::new(None),
+            part_roots: RwLock::new(Vec::new()),
+        };
+        a
+    }
+
+    pub fn as_arc(self) -> Arc<dyn ActorOfFinderProcess> {
+        Arc::new(self)
+    }
+
+    pub fn set_mode(&self, m: StepModelType) {
+        *self.mode_trans.lock().unwrap() = m.to_mode_trans();
+    }
+
+    pub fn mode(&self) -> StepModelType {
+        StepModelType::from_mode_trans(*self.mode_trans.lock().unwrap())
+    }
+
+    pub fn set_group_mode(&self, mode: i32) {
+        if mode >= 0 {
+            *self.group_mode.lock().unwrap() = mode;
+        }
+    }
+
+    pub fn group_mode(&self) -> i32 {
+        *self.group_mode.lock().unwrap()
+    }
+
+    pub fn set_tolerance(&self, tol: f64) {
+        *self.toler.lock().unwrap() = tol;
+    }
+
+    pub fn tolerance(&self) -> f64 {
+        *self.toler.lock().unwrap()
+    }
+
+    pub fn write_params(&self) -> StepWriteParams {
+        self.model.read().unwrap().params.clone()
+    }
+
+    pub fn set_write_params(&self, params: StepWriteParams) {
+        if let Ok(mut m) = self.model.write() {
+            m.params = params;
+        }
+    }
+
+    /// `IsAssembly` (`cxx:698-743`).
+    pub fn is_assembly(&self, shape: &mut TopoShape) -> bool {
+        let params = self.write_params();
+        self.is_assembly_with_params(&params, shape)
+    }
+
+    pub(crate) fn is_assembly_with_params(
+        &self,
+        params: &StepWriteParams,
+        shape: &mut TopoShape,
+    ) -> bool {
+        if self.group_mode() == 0 || shape.shape_type() != ShapeType::Compound {
+            return false;
+        }
+        // WriteVertexMode == 0: compound of only vertices is not an assembly.
+        if params.write_vertex_mode == 0 {
+            let mut only_vertices = true;
+            for child in direct_children(shape) {
+                if child.shape_type() != ShapeType::Vertex {
+                    only_vertices = false;
+                    break;
+                }
+            }
+            if only_vertices {
+                return false;
+            }
+        }
+        if self.group_mode() == 1 {
+            return true;
+        }
+        let mut it = direct_children(shape).into_iter();
+        let Some(first) = it.next() else {
+            return false;
+        };
+        if it.next().is_some() {
+            return true;
+        }
+        *shape = first;
+        self.is_assembly_with_params(params, shape)
+    }
+
+    pub(crate) fn default_axis(&self) -> Arc<GeomItem> {
+        let mut slot = self.default_axis.write().unwrap();
+        if slot.is_none() {
+            *slot = Some(Arc::new(GeomItem::new("AXIS2_PLACEMENT_3D")));
+        }
+        slot.clone().unwrap()
+    }
+
+    pub(crate) fn ensure_units(&self) {
+        let mut model = self.model.write().unwrap();
+        if !model.is_initialized_unit() {
+            // XSAlgo_ShapeProcessor::PrepareForTransfer / UnitsMethods residual.
+            model.set_local_length_unit(1.0);
+        }
+    }
+
+    pub(crate) fn local_factors(&self) -> StepDataFactors {
+        self.ensure_units();
+        let model = self.model.read().unwrap();
+        let mut a_l = model.write_length_unit();
+        let local = model.local_length_unit();
+        if local != 0.0 {
+            a_l /= local;
+        }
+        let anglemode = model.params.angle_unit;
+        let plane = if anglemode <= 1 {
+            1.0
+        } else {
+            std::f64::consts::PI / 180.0
+        };
+        StepDataFactors::initialize(a_l, plane, 1.0)
+    }
+
+    /// `Recognize` (`cxx:497-596`).
+    pub fn recognize_shape(&self, start: &dyn crate::transfer::finder::Finder) -> bool {
+        let mymode = self.mode();
+        let Some(mapper) = start.as_any().downcast_ref::<ShapeMapper>() else {
+            return false;
+        };
+        if mymode == StepModelType::AsIs {
+            return true;
+        }
+
+        let the_shape = mapper.value();
+        let mut yasolid = false;
+        let mut yashell = false;
+        let mut yaface = false;
+
+        match the_shape.shape_type() {
+            ShapeType::Compound => {
+                yasolid = !collect_by_type(the_shape, ShapeType::Solid).is_empty();
+                yashell =
+                    !collect_by_type_avoiding(the_shape, ShapeType::Shell, ShapeType::Solid)
+                        .is_empty();
+                yaface =
+                    !collect_by_type_avoiding(the_shape, ShapeType::Face, ShapeType::Shell)
+                        .is_empty();
+            }
+            ShapeType::Solid => yasolid = true,
+            ShapeType::Shell => yashell = true,
+            ShapeType::Face => yaface = true,
+            _ if mymode != StepModelType::GeometricCurveSet => return false,
+            _ => {}
+        }
+
+        if matches!(
+            mymode,
+            StepModelType::FacetedBrep | StepModelType::FacetedBrepAndBrepWithVoids
+        ) {
+            for fsh in explorer_shapes(the_shape, ShapeType::Face) {
+                let Some(face) = Face::wrap(fsh) else {
+                    return false;
+                };
+                let Some(surf) = BRepTool::face_surface(&face) else {
+                    return false;
+                };
+                if !is_plane_type(surf.as_ref()) {
+                    return false;
+                }
+            }
+            for esh in explorer_shapes(the_shape, ShapeType::Edge) {
+                let Some(edge) = Edge::wrap(esh) else {
+                    return false;
+                };
+                let Some(curv) = BRepTool::edge_curve(&edge) else {
+                    return false;
+                };
+                if !curv.is_line() {
+                    return false;
+                }
+            }
+        }
+
+        match mymode {
+            StepModelType::ManifoldSolidBrep => yasolid || yashell,
+            StepModelType::BrepWithVoids
+            | StepModelType::FacetedBrep
+            | StepModelType::FacetedBrepAndBrepWithVoids => yasolid,
+            StepModelType::ShellBasedSurfaceModel => yasolid || yashell || yaface,
+            StepModelType::GeometricCurveSet => true,
+            _ => false,
+        }
+    }
+
+    /// `Transfer` (`cxx:602-660`).
+    pub fn transfer_shape_root(
+        &self,
+        start: FinderHandle,
+        fp: &FinderProcess,
+    ) -> Option<BinderHandle> {
+        let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
+        let _shape = mapper.value().clone();
+
+        {
+            let mut ctx = self.context.write().unwrap();
+            ctx.add_apd(false);
+            ctx.set_level(1);
+            if ctx.product_name.is_empty() {
+                let name = self.write_params().write_product_name;
+                if !name.is_empty() {
+                    ctx.product_name = name;
+                }
+            }
+        }
+        let factors = self.local_factors();
+        let params = self.write_params();
+
+        let mut part = Part::new();
+        let product_name = self.context.read().unwrap().get_product_name();
+        let app_ctx = 1usize; // APPLICATION_CONTEXT draft id stand-in
+        part.make_sdr(0, &product_name, app_ctx, params.write_schema);
+        let sdr = part.sdr_value().unwrap_or(0);
+
+        let resbind = self.transfer_shape(
+            start.clone(),
+            sdr,
+            fp,
+            &factors,
+            None,
+            true,
+        );
+
+        let mut roots: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
+        // GetAPD + GetRootsForPart stand-in from Part drafts.
+        roots.push(Arc::new(GeomItem::new("APPLICATION_PROTOCOL_DEFINITION")));
+        for d in &part.drafts {
+            roots.push(Arc::new(GeomItem::new(d.type_name.clone())));
+        }
+        let resprod = transient_result(Arc::new(GeomItem::with_id(
+            "SHAPE_DEFINITION_REPRESENTATION",
+            sdr as EntityIdSafe,
+        )));
+        for r in roots {
+            resprod.add_next_result(transient_result(r));
+        }
+        if let Some(rb) = resbind {
+            resprod.add_next_result(rb);
+        }
+        {
+            let mut ctx = self.context.write().unwrap();
+            ctx.next_index();
+        }
+        Some(resprod)
+    }
+}
+
+type EntityIdSafe = i32;
+
+impl ActorOfFinderProcess for ActorWrite {
+    fn mode_trans(&self) -> i32 {
+        *self.mode_trans.lock().unwrap()
+    }
+
+    fn set_mode_trans(&self, mode: i32) {
+        *self.mode_trans.lock().unwrap() = mode;
+    }
+
+    fn recognize(&self, start: &dyn crate::transfer::finder::Finder) -> bool {
+        self.recognize_shape(start)
+    }
+
+    fn transfer(&self, start: FinderHandle, fp: &FinderProcess) -> Option<BinderHandle> {
+        self.transfer_shape_root(start, fp)
+    }
+}
+
+// Methods implemented in sibling modules.
+impl ActorWrite {
+    pub(crate) fn transfer_shape(
+        &self,
+        start: FinderHandle,
+        sdr0: usize,
+        fp: &FinderProcess,
+        factors: &StepDataFactors,
+        shape_group: Option<&[TopoShape]>,
+        is_manifold: bool,
+    ) -> Option<BinderHandle> {
+        transfer_shape::transfer_shape(self, start, sdr0, fp, factors, shape_group, is_manifold)
+    }
+
+    pub(crate) fn transfer_compound(
+        &self,
+        start: FinderHandle,
+        sdr0: usize,
+        fp: &FinderProcess,
+        factors: &StepDataFactors,
+    ) -> Option<BinderHandle> {
+        transfer_compound::transfer_compound(self, start, sdr0, fp, factors)
+    }
+
+    pub(crate) fn transfer_sub_shape(
+        &self,
+        start: FinderHandle,
+        sdr0: usize,
+        ax1: &mut Option<Arc<GeomItem>>,
+        fp: &FinderProcess,
+        factors: &StepDataFactors,
+        shape_group: Option<&[TopoShape]>,
+        is_manifold: bool,
+    ) -> Option<BinderHandle> {
+        transfer_compound::transfer_sub_shape(
+            self,
+            start,
+            sdr0,
+            ax1,
+            fp,
+            factors,
+            shape_group,
+            is_manifold,
+        )
+    }
+}

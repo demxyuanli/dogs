@@ -18,7 +18,7 @@ pub use assembly_explorer::AssemblyExplorer;
 pub use assembly_link::AssemblyLink;
 pub use counter::Counter;
 pub use select_assembly::SelectAssembly;
-pub use select_derived::SelectDerived;
+pub use select_derived::{SelectDerived, StepReadWriteModule};
 pub use select_faces::SelectFaces;
 pub use select_for_transfer::SelectForTransfer;
 pub use select_gs_curves::SelectGsCurves;

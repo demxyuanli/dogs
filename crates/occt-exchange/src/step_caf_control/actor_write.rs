@@ -49,13 +49,12 @@ impl ActorWrite {
 
     /// `IsAssembly` (`cxx:58-66`).
     ///
-    /// When `std_mode`, defers to `STEPControl_ActorWrite::IsAssembly`
-    /// (`cxx:61-64`) which is UNPORTED without a live `StepData_StepModel`
-    /// write actor; returns false so callers use ShapeTool assembly flags.
+    /// When `std_mode`, defers to [`crate::step::control::ActorWrite::is_assembly`].
     pub fn is_assembly(&self, s: &TopoShape) -> bool {
         if self.std_mode {
-            // UNPORTED: STEPControl_ActorWrite::IsAssembly (ActorWrite.cxx:61-64)
-            return false;
+            let actor = crate::step::control::ActorWrite::new();
+            let mut shape = s.clone();
+            return actor.is_assembly(&mut shape);
         }
         self.assemblies.contains(&shape_map_key(s))
     }

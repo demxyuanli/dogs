@@ -92,6 +92,8 @@ mod read_colors;
 mod construct_styles;
 pub mod construct;
 mod rendering_properties;
+pub mod control;
+pub mod edit;
 pub mod dim_tol;
 pub mod ap242;
 pub mod repr_aspect;
@@ -103,6 +105,14 @@ pub use transfer::*;
 pub use read_geometry::*;
 use construct_styles::*;
 pub use rendering_properties::*;
+pub use control::{
+    ActorWrite as StepActorWrite, StepController, StepDataFactors, StepGeomItem, StepModelHandle,
+    StepModelType as StepControlModelType, StepWriteParams, Writer as StepControlWriter,
+};
+pub use edit::{
+    new_model as step_edit_new_model, new_select_placed_item, new_select_sdr, new_select_shape_repr,
+    protocol as step_edit_protocol, sign_type as step_edit_sign_type, EditContext, EditSdr,
+};
 pub use dim_tol::GdtEntityIndex;
 pub use rw_dim_tol::{
     is_write_supported, write_all_from_index, write_datum, write_entity_from_index,

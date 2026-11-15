@@ -6,20 +6,17 @@
 //! `IsDefined` / `GetRGBAColor` / `SurfaceColor` / `Transparency` the STEP color
 //! reader and the OBJ material writer use.
 //!
-//! **UNPORTED**: the writer-side constructors and queries —
-//! `CreateRenderingProperties` (`cxx:194-282`), `CreateXCAFMaterial`
-//! (`cxx:286-352`), `IsMaterialConvertible` (`cxx:652-656`) and the
-//! `XCAFDoc_VisMaterialCommon` / `XCAFDoc_VisMaterial` / `Quantity_ColorRGBA`
-//! `Init` overloads (`cxx:446-631`) — because this crate has no
-//! `XCAFDoc_VisMaterial` and its STEP writer emits the plain `COLOUR_RGB`
-//! `STYLED_ITEM` form only (`step/transfer/write_api.rs::write_step_model_with_colors`).
-//! The reflectance fields are still carried, because `Init` sets `myIsDefined`
-//! through them: a `SURFACE_STYLE_RENDERING_WITH_PROPERTIES` whose only property
-//! is a reflectance makes the style defined even without a color.
+//! Writer side: `CreateRenderingProperties` (`cxx:194-282`),
+//! `CreateXCAFMaterial` (`cxx:286-352`), `IsMaterialConvertible` (`cxx:652-656`).
+//! Reflectance fields are carried because `Init` sets `myIsDefined` through
+//! them: a `SURFACE_STYLE_RENDERING_WITH_PROPERTIES` whose only property is a
+//! reflectance makes the style defined even without a color.
 
 use std::collections::HashMap;
 
 use occt_core::quantity::{Color, ColorRGBA};
+
+use crate::xcaf_doc_vis_material::{LinearRgb, XcafDocVisMaterialCommon};
 
 use super::construct_styles::decode_color;
 use super::*;
@@ -212,4 +209,165 @@ impl RenderingProperties {
             }
         }
     }
+
+    /// `CreateRenderingProperties()` (`cxx:194-197`) — draft property list.
+    pub fn create_rendering_properties(&self) -> Option<RenderingPropertiesDraft> {
+        self.create_rendering_properties_with_color(None)
+    }
+
+    /// `CreateRenderingProperties(Colour)` (`cxx:201-282`).
+    pub fn create_rendering_properties_with_color(
+        &self,
+        render_color: Option<Color>,
+    ) -> Option<RenderingPropertiesDraft> {
+        if !self.is_defined {
+            return None;
+        }
+        let surface = render_color.unwrap_or(self.surface_color);
+        let has_full = self.specular_color.1
+            && self.specular_exponent.1
+            && self.specular_reflectance.1
+            && self.diffuse_reflectance.1
+            && self.ambient_reflectance.1;
+        let has_diff_amb = self.diffuse_reflectance.1
+            && self.ambient_reflectance.1
+            && !self.specular_reflectance.1;
+        let has_amb_only = self.ambient_reflectance.1
+            && !self.diffuse_reflectance.1
+            && !self.specular_reflectance.1;
+
+        let mut props = Vec::new();
+        props.push(RenderPropDraft::Transparent {
+            value: self.transparency,
+        });
+        if has_amb_only {
+            props.push(RenderPropDraft::Ambient {
+                ambient: self.ambient_reflectance.0,
+            });
+        } else if has_diff_amb {
+            props.push(RenderPropDraft::AmbientDiffuse {
+                ambient: self.ambient_reflectance.0,
+                diffuse: self.diffuse_reflectance.0,
+            });
+        } else if has_full {
+            props.push(RenderPropDraft::AmbientDiffuseSpecular {
+                ambient: self.ambient_reflectance.0,
+                diffuse: self.diffuse_reflectance.0,
+                specular: self.specular_reflectance.0,
+                exponent: self.specular_exponent.0,
+                color: self.specular_color.0,
+            });
+        }
+        Some(RenderingPropertiesDraft {
+            method: self.rendering_method,
+            surface_color: surface,
+            properties: props,
+        })
+    }
+
+    /// `CreateXCAFMaterial` (`cxx:286-352`).
+    pub fn create_xcaf_material(&self) -> XcafDocVisMaterialCommon {
+        if !self.is_defined {
+            return XcafDocVisMaterialCommon::undefined();
+        }
+        let mut mat = XcafDocVisMaterialCommon::default();
+        mat.diffuse_color = LinearRgb::new(
+            self.surface_color.r,
+            self.surface_color.g,
+            self.surface_color.b,
+        );
+        mat.transparency = self.transparency as f32;
+        mat.is_defined = true;
+        mat.ambient_color = LinearRgb::new(0.1, 0.1, 0.1);
+        mat.specular_color = LinearRgb::new(0.2, 0.2, 0.2);
+        mat.emissive_color = LinearRgb::new(0.0, 0.0, 0.0);
+        mat.shininess = 1.0;
+
+        if self.ambient_reflectance.1 {
+            let f = self.ambient_reflectance.0.clamp(0.0, 1.0);
+            mat.ambient_color = LinearRgb::new(
+                (self.surface_color.r as f64 * f) as f32,
+                (self.surface_color.g as f64 * f) as f32,
+                (self.surface_color.b as f64 * f) as f32,
+            );
+        }
+        if self.specular_color.1 {
+            mat.specular_color = LinearRgb::new(
+                self.specular_color.0.r,
+                self.specular_color.0.g,
+                self.specular_color.0.b,
+            );
+        } else if self.specular_reflectance.1 {
+            let f = self.specular_reflectance.0.clamp(0.0, 1.0);
+            mat.specular_color = LinearRgb::new(
+                (self.surface_color.r as f64 * f) as f32,
+                (self.surface_color.g as f64 * f) as f32,
+                (self.surface_color.b as f64 * f) as f32,
+            );
+        }
+        if self.specular_exponent.1 {
+            const SCALE: f64 = 128.0;
+            mat.shininess = (self.specular_exponent.0 / SCALE).min(1.0) as f32;
+        }
+        mat
+    }
+
+    /// `IsMaterialConvertible` (`cxx:652-656`).
+    pub fn is_material_convertible(&self) -> bool {
+        self.is_defined
+            && self.ambient_reflectance.1
+            && self.diffuse_reflectance.1
+            && self.specular_reflectance.1
+            && self.specular_exponent.1
+    }
+
+    /// Init from common material fields (`cxx:446+` VisMaterialCommon arm).
+    pub fn init_from_common_material(&mut self, mat: &XcafDocVisMaterialCommon) {
+        if !mat.is_defined {
+            self.is_defined = false;
+            return;
+        }
+        self.surface_color = Color {
+            r: mat.diffuse_color.r,
+            g: mat.diffuse_color.g,
+            b: mat.diffuse_color.b,
+        };
+        self.transparency = mat.transparency as f64;
+        self.ambient_reflectance = (1.0, true);
+        self.diffuse_reflectance = (1.0, true);
+        self.specular_reflectance = (1.0, true);
+        self.specular_exponent = ((mat.shininess as f64) * 128.0, true);
+        self.specular_color = (
+            Color {
+                r: mat.specular_color.r,
+                g: mat.specular_color.g,
+                b: mat.specular_color.b,
+            },
+            true,
+        );
+        self.is_defined = true;
+    }
+}
+
+/// Draft for `SURFACE_STYLE_RENDERING_WITH_PROPERTIES` emission.
+#[derive(Debug, Clone)]
+pub struct RenderingPropertiesDraft {
+    pub method: ShadingSurfaceMethod,
+    pub surface_color: Color,
+    pub properties: Vec<RenderPropDraft>,
+}
+
+/// One `RenderingPropertiesSelect` member.
+#[derive(Debug, Clone)]
+pub enum RenderPropDraft {
+    Transparent { value: f64 },
+    Ambient { ambient: f64 },
+    AmbientDiffuse { ambient: f64, diffuse: f64 },
+    AmbientDiffuseSpecular {
+        ambient: f64,
+        diffuse: f64,
+        specular: f64,
+        exponent: f64,
+        color: Color,
+    },
 }

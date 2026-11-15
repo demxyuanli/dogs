@@ -1,0 +1,273 @@
+//! `TransferCompound` / `TransferSubShape` (`ActorWrite.cxx:1729-2071`).
+
+use std::sync::Arc;
+
+use occt_topo::abs::ShapeType;
+use occt_topo::shape::TopoShape;
+
+use crate::step::construct::{Assembly, Part};
+use crate::transfer::binder::{BinderHandle, SimpleBinderOfTransient};
+use crate::transfer::finder::{FinderHandle, ShapeMapper};
+use crate::transfer::process::FinderProcess;
+
+use super::helpers::{
+    direct_children, is_manifold_shape, make_compound_of, shape_mapper, shells_of_solid,
+    transient_result, used_tolerance, StepGeomItem,
+};
+use super::ActorWrite;
+use crate::step::control::write_params::StepDataFactors;
+
+/// `TransferCompound` (`cxx:1729-1890`).
+pub(crate) fn transfer_compound(
+    actor: &ActorWrite,
+    start: FinderHandle,
+    sdr0: usize,
+    fp: &FinderProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
+    let the_shape = mapper.value().clone();
+    let params = actor.write_params();
+
+    let is_nm_mode = params.write_nonmanifold != 0;
+    let is_manifold = if is_nm_mode {
+        is_manifold_shape(&the_shape)
+    } else {
+        true
+    };
+
+    let mut rep_item_seq: Vec<TopoShape> = Vec::new();
+    let mut nm_group: Vec<TopoShape> = Vec::new();
+    let is_separate_vertices = params.write_vertex_mode == 0;
+    let mut free_vertices: Vec<TopoShape> = Vec::new();
+
+    for sub in direct_children(&the_shape) {
+        if sub.shape_type() != ShapeType::Vertex || !is_separate_vertices {
+            if !is_manifold && sub.shape_type() == ShapeType::Solid {
+                for shell in shells_of_solid(&sub) {
+                    let mut s = shell;
+                    s.set_closed(true);
+                    rep_item_seq.push(s.clone());
+                    nm_group.push(s);
+                }
+            } else if !is_manifold
+                && (sub.shape_type() == ShapeType::Shell || sub.shape_type() == ShapeType::Face)
+            {
+                rep_item_seq.push(sub.clone());
+                nm_group.push(sub);
+            } else {
+                rep_item_seq.push(sub);
+            }
+            continue;
+        }
+        free_vertices.push(sub);
+    }
+    if !free_vertices.is_empty() {
+        rep_item_seq.push(make_compound_of(&free_vertices));
+    }
+
+    let shape_rep = Arc::new(StepGeomItem::new("SHAPE_REPRESENTATION"));
+    let binder = transient_result(Arc::new(StepGeomItem::with_id(
+        "SHAPE_DEFINITION_REPRESENTATION",
+        sdr0 as i32,
+    )));
+    binder.add_next_result(transient_result(shape_rep.clone()));
+
+    let mut item_seq: Vec<Arc<StepGeomItem>> = Vec::new();
+    item_seq.push(actor.default_axis());
+    {
+        let mut ctx = actor.context.write().unwrap();
+        ctx.next_level();
+    }
+
+    for item in &rep_item_seq {
+        let subs = shape_mapper(item.clone());
+        let mut ax1: Option<Arc<StepGeomItem>> = None;
+        let bnd = actor.transfer_sub_shape(
+            subs,
+            sdr0,
+            &mut ax1,
+            fp,
+            factors,
+            Some(&nm_group),
+            is_manifold,
+        );
+        if let Some(ax) = ax1 {
+            item_seq.push(ax);
+        }
+        // Copy binder results onto upper binder (`cxx:1857-1866`).
+        let mut cur = bnd;
+        while let Some(b) = cur {
+            if let Some(simple) = b.as_any().downcast_ref::<SimpleBinderOfTransient>() {
+                if let Some(res) = simple.result() {
+                    binder.add_next_result(transient_result(res));
+                }
+            }
+            cur = b.next_result();
+        }
+    }
+    {
+        let mut ctx = actor.context.write().unwrap();
+        ctx.prev_level();
+    }
+
+    let _tol = used_tolerance(&params, actor.tolerance(), &the_shape);
+    let _ = (item_seq, factors);
+    Some(binder)
+}
+
+/// `TransferSubShape` (`cxx:1894-2071`).
+pub(crate) fn transfer_sub_shape(
+    actor: &ActorWrite,
+    start: FinderHandle,
+    sdr0: usize,
+    ax1: &mut Option<Arc<StepGeomItem>>,
+    fp: &FinderProcess,
+    factors: &StepDataFactors,
+    shape_group: Option<&[TopoShape]>,
+    is_manifold: bool,
+) -> Option<BinderHandle> {
+    let mapper0 = start.as_any().downcast_ref::<ShapeMapper>()?;
+    let shape = mapper0.value().clone();
+    let params = actor.write_params();
+
+    let mut sh0 = shape.clone();
+    let mut is_shape_located = false;
+    let mut scale = 1.0_f64;
+    let mut mapper: FinderHandle = start.clone();
+
+    if actor.group_mode() > 0 {
+        let loc = shape.location();
+        is_shape_located = !loc.is_identity();
+        // Transformation scale — TopLoc_Location / gp_Trsf residual.
+        scale = 1.0;
+        let ident = occt_core::toploc::TopLocLocation::identity();
+        sh0 = shape.located(&ident);
+        mapper = shape_mapper(sh0.clone());
+        // SameAttributes residual: copy attrs from start if needed.
+        let _ = start;
+    }
+
+    let resbind_existing = fp.find(mapper.as_ref());
+    let mut sdr = sdr0;
+    let mut iasdr = false;
+    if let Some(ref b) = resbind_existing {
+        if let Some(simple) = b.as_any().downcast_ref::<SimpleBinderOfTransient>() {
+            if let Some(res) = simple.result() {
+                if let Some(item) = res.downcast_ref::<StepGeomItem>() {
+                    if item.type_name.contains("SHAPE_DEFINITION_REPRESENTATION") {
+                        iasdr = true;
+                        if let Some(id) = item.entity_id {
+                            sdr = id as usize;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut part = Part::new();
+    if iasdr {
+        part.read_sdr(sdr);
+    } else {
+        let name = actor.context.read().unwrap().get_product_name();
+        part.make_sdr(0, &name, 1, params.write_schema);
+        sdr = part.sdr_value().unwrap_or(sdr0);
+    }
+
+    let resprod = transient_result(Arc::new(StepGeomItem::with_id(
+        "SHAPE_DEFINITION_REPRESENTATION",
+        sdr as i32,
+    )));
+
+    let mut is_just_transferred = false;
+    let mut resbind = resbind_existing;
+    if !iasdr || resbind.is_none() {
+        let resbind1 = actor.transfer_shape(
+            mapper.clone(),
+            sdr,
+            fp,
+            factors,
+            shape_group,
+            is_manifold,
+        )?;
+        resbind = Some(resbind1.clone());
+        if let Some(old) = fp.find(mapper.as_ref()) {
+            resbind1.add_next_result(old);
+        }
+        is_just_transferred = true;
+        let _ = resbind1;
+    }
+
+    // Assembly placement (`cxx:1980-2015`).
+    let mut mkitem = Assembly::new();
+    if (scale - 1.0).abs() < 1.0e-7 || !params.write_scaling_trsf {
+        let ax = Arc::new(StepGeomItem::new("AXIS2_PLACEMENT_3D"));
+        *ax1 = Some(ax.clone());
+        mkitem.init_axes(sdr, sdr0, 0, 0);
+        let _ = actor.default_axis();
+    } else {
+        if params.write_scaling_trsf {
+            if let Some(b) = fp.find(start.as_ref()) {
+                b.add_warning(
+                    "The shape has a scaling factor, exported as cartesian_transformation_operator",
+                );
+            }
+        } else if let Some(b) = fp.find(start.as_ref()) {
+            b.add_warning("The shape has a scaling factor, skipped");
+        }
+        let ax = Arc::new(StepGeomItem::new("CARTESIAN_TRANSFORMATION_OPERATOR_3D"));
+        *ax1 = Some(ax.clone());
+        mkitem.init_cartesian(sdr, sdr0, 0);
+    }
+    mkitem.make_relationship();
+
+    // Roots for assembly link + part (`cxx:2018-2041`).
+    let mut roots: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
+    if let Some(val) = mkitem.item_value() {
+        roots.push(Arc::new(StepGeomItem::new(val.type_name.clone())));
+    }
+    if !iasdr {
+        resprod.add_next_result(transient_result(Arc::new(StepGeomItem::with_id(
+            "SHAPE_DEFINITION_REPRESENTATION",
+            sdr as i32,
+        ))));
+        for d in &part.drafts {
+            roots.push(Arc::new(StepGeomItem::new(d.type_name.clone())));
+        }
+    }
+    for r in &roots {
+        resprod.add_next_result(transient_result(r.clone()));
+        if let Some(ref rb) = resbind {
+            rb.add_next_result(transient_result(r.clone()));
+        }
+    }
+    if is_just_transferred {
+        if let Some(rb) = resbind {
+            resprod.add_next_result(rb);
+        }
+        fp.bind(mapper.clone(), resprod.clone());
+    }
+
+    {
+        let mut ctx = actor.context.write().unwrap();
+        ctx.next_index();
+    }
+
+    // Bind CDSR to located shape (`cxx:2053-2068`).
+    if is_shape_located {
+        let mut bnd = fp.find(start.as_ref());
+        for r in &roots {
+            if let Some(ref b) = bnd {
+                b.add_next_result(transient_result(r.clone()));
+            } else {
+                bnd = Some(transient_result(r.clone()));
+            }
+        }
+        if let Some(b) = bnd {
+            fp.bind(start.clone(), b);
+        }
+    }
+
+    Some(resprod)
+}
