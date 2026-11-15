@@ -2,7 +2,6 @@
 
 use crate::abs::{Orientation, ShapeType};
 use crate::builder::TopoBuilder;
-use crate::iterator::ShapeIterator;
 use crate::shape::{Compound, Edge, Face, TopoShape, Wire};
 use crate::shape_extend::{
     decode_status, SHAPEEXTEND_DONE, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_FAIL1,
@@ -10,9 +9,28 @@ use crate::shape_extend::{
 };
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
 use crate::topo_tools::{explorer_shapes, explorer_shapes_avoiding, is_same};
+use occt_core::toploc::TopLocLocation;
 
 use super::face_divide::FaceDivide;
 use super::tool::ShapeUpgradeTool;
+
+/// `TopoDS_Iterator(S, /*cumOri=*/false)` (`TopoDS_Iterator.cxx:26-82` with
+/// default `cumLoc=true`): stored children, moved by the parent location, with
+/// no orientation composition — matches `ShapeUpgrade_ShapeDivide.cxx:134`.
+fn compound_iterator_children(s: &TopoShape) -> Vec<TopoShape> {
+    let stored = s.tshape.read().expect("poisoned TShape lock").children.clone();
+    let parent_loc = s.location().clone();
+    if parent_loc.is_identity() {
+        return stored;
+    }
+    stored
+        .into_iter()
+        .map(|mut child| {
+            child.move_location(&parent_loc);
+            child
+        })
+        .collect()
+}
 
 /// `ShapeUpgrade_ShapeDivide`.
 pub struct ShapeDivide {
@@ -128,22 +146,32 @@ impl ShapeDivide {
             self.tool.set_context(SharedReShape::new());
         }
 
-        // Compound walk (`cxx:127-164`). Location-nullify branch skipped:
-        // ModeConsiderLocation is not ported on SharedReShape.
+        // Compound walk (`cxx:127-164`): sharing in assemblies; when
+        // `ModeConsiderLocation` is on, nullify each child's location before
+        // Apply/Perform and restore it on `myResult` (`cxx:137-148`).
         if my_shape.is_compound() {
             let mut loc_status = self.status;
             let builder = TopoBuilder::new();
             let mut compound = Compound::new();
             let sav_shape = my_shape.clone();
-            for child in ShapeIterator::of_shape(&sav_shape) {
+            let consider_loc = self.tool.context().mode_consider_location();
+            for child in compound_iterator_children(&sav_shape) {
+                let mut shape = child;
+                let loc = shape.location().clone();
+                if consider_loc {
+                    shape.set_location(&TopLocLocation::identity());
+                }
                 // `myContext->Apply(shape)` then recursive Perform(false).
                 let applied = {
                     let mut ctx = self.tool.context().clone();
-                    ctx.apply(&child)
+                    ctx.apply(&shape)
                 };
                 self.shape = Some(applied);
                 self.perform(false);
                 if let Some(mut res) = self.result.clone() {
+                    if consider_loc {
+                        res.set_location(&loc);
+                    }
                     res.set_orientation(Orientation::compose(
                         res.orientation(),
                         sav_shape.orientation(),

@@ -75,10 +75,12 @@ impl ShapeFixShape {
             my_min_tol: parameters.min_tolerance_3d,
             my_max_tol: parameters.max_tolerance_3d,
             // `Init` (`cxx:73-78`): `SetContext(new ShapeBuild_ReShape)` with
-            // `ModeConsiderLocation() = true`. The port's `MapReShape` keys on
-            // `(TShape, location)` (`topo_tools::ShapeMapKey`), which is that
-            // mode.
-            my_context: SharedReShape::new(),
+            // `ModeConsiderLocation() = true`.
+            my_context: {
+                let ctx = SharedReShape::new();
+                ctx.set_mode_consider_location(true);
+                ctx
+            },
             my_map_fixing_shape: HashSet::new(),
             fix_solid: ShapeFixSolid::with_parameters(parameters),
             wire_modes: WireFixModes::from_parameters(parameters),

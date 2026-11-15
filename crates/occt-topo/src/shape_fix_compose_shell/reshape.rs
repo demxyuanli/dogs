@@ -75,11 +75,26 @@ pub struct MapReShape {
     /// `BRepBuilderAPI_Sewing::FaceAnalysis` is the caller that needs it
     /// (`BRepBuilderAPI_Sewing.cxx:2562`).
     removed: std::collections::HashSet<ShapeMapKey>,
+    /// `BRepTools_ReShape::myConsiderLocation` (`BRepTools_ReShape.hxx:252`,
+    /// ctor `cxx:143`): when true, Replace/Value/IsRecorded strip the location
+    /// from the map key and Value/Status re-apply the query location
+    /// (`BRepTools_ReShape.cxx:188-194`, `:216-220`, `:238-276`, `:333-385`).
+    consider_location: bool,
 }
 
 impl MapReShape {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `BRepTools_ReShape::ModeConsiderLocation` (`BRepTools_ReShape.hxx:136`).
+    pub fn mode_consider_location(&self) -> bool {
+        self.consider_location
+    }
+
+    /// `BRepTools_ReShape::ModeConsiderLocation()` assign (`hxx:136`).
+    pub fn set_mode_consider_location(&mut self, on: bool) {
+        self.consider_location = on;
     }
 
     /// `BRepTools_ReShape::Clear` (`BRepTools_ReShape.cxx:148-152`).
@@ -96,12 +111,15 @@ impl MapReShape {
         } else if matches!(shape.orientation(), Orientation::Internal | Orientation::External) {
             shape.set_orientation(Orientation::Forward);
         }
+        if self.consider_location {
+            shape.set_location(&TopLocLocation::identity());
+        }
         self.removed.insert(key(&shape));
     }
 
     /// `TopoDS_Shape::IsNull()` of the replacement recorded for `s`.
     pub fn is_removed(&self, s: &TopoShape) -> bool {
-        self.removed.contains(&key(s))
+        self.removed.contains(&self.lookup_key(s))
     }
 
     /// `Apply(shape)` answering the null shape as `None` (`ShapeBuild_ReShape.
@@ -136,7 +154,18 @@ impl MapReShape {
     /// no orientation adjustment — exactly what `Status` reads, as opposed to
     /// [`ReShape::value`] which is `Value`.
     pub fn recorded(&self, s: &TopoShape) -> Option<TopoShape> {
-        self.map.get(&key(s)).map(|(_, new)| new.clone())
+        self.map.get(&self.lookup_key(s)).map(|(_, new)| new.clone())
+    }
+
+    /// Map key for `s`, stripping location when [`Self::mode_consider_location`].
+    fn lookup_key(&self, s: &TopoShape) -> ShapeMapKey {
+        if self.consider_location {
+            let mut stripped = s.clone();
+            stripped.set_location(&TopLocLocation::identity());
+            key(&stripped)
+        } else {
+            key(s)
+        }
     }
 
     /// `BRepTools_ReShape::Status(shape, newsh, /*last=*/true)`
@@ -145,35 +174,42 @@ impl MapReShape {
     /// representative differs from `shape`; `None` when the status is `0`
     /// (`cxx:339-343`, `:355-358`, `:374-377`).
     ///
-    /// The traversal of `cxx:369` is `Apply(shape, TopAbs_SHAPE)`, i.e.
-    /// [`ReShape::apply`]; `cxx:380-385` re-applies the query's location because
-    /// `ShapeFix_Shape::Init` leaves `ModeConsiderLocation()` set
+    /// The traversal of `cxx:369` is `Apply(shape, TopAbs_SHAPE)` on the
+    /// location-stripped key shape when `ModeConsiderLocation` is on;
+    /// `cxx:380-385` re-applies the query's location in that mode
     /// (`ShapeFix_Shape.cxx:76-78`).
     pub fn status_last(&mut self, s: &TopoShape) -> Option<TopoShape> {
-        let stored = self.recorded(s)?; // `cxx:339-348`.
-        if crate::topo_tools::is_equal(&stored, s) {
+        let a_loc_sh = s.location().clone();
+        let mut shape = s.clone();
+        if self.consider_location {
+            shape.set_location(&TopLocLocation::identity());
+        }
+        let stored = self.recorded(&shape)?; // `cxx:339-348`.
+        if crate::topo_tools::is_equal(&stored, &shape) {
             return None; // `cxx:355-358`: newsh.IsEqual(shape) -> res = 0.
         }
-        let mut newsh = if stored.same_tshape(s) {
-            // `cxx:359-361`: newsh.IsPartner(shape) -> keep the location-only
-            // difference and skip the recursion.
-            stored
+        // `cxx:359-371`: when `last`, Apply if !IsPartner (mode on) / !IsSame.
+        let mut newsh = stored;
+        let need_apply = if self.consider_location {
+            !newsh.same_tshape(&shape)
         } else {
-            let applied = self.apply(s); // `cxx:369`.
-            if crate::topo_tools::is_equal(&applied, s) {
+            !crate::topo_tools::is_same(&newsh, &shape)
+        };
+        if need_apply {
+            newsh = self.apply(&shape); // `cxx:369`.
+            if crate::topo_tools::is_equal(&newsh, &shape) {
                 return None; // `cxx:374-377`: res = 0.
             }
-            applied
-        };
-        // `cxx:380-385`: the result carries the query's location, composed with
-        // the location the map stored.
-        let query_loc = s.location().clone();
-        let res_loc = if newsh.location().is_identity() {
-            query_loc
-        } else {
-            TopLocLocation::composed(&query_loc.transformation(), newsh.location().clone())
-        };
-        newsh.set_location(&res_loc);
+        }
+        // `cxx:380-385`.
+        if self.consider_location {
+            let res_loc = if !newsh.location().is_identity() {
+                a_loc_sh.multiplied(newsh.location())
+            } else {
+                a_loc_sh
+            };
+            newsh.set_location(&res_loc);
+        }
         Some(newsh)
     }
 
@@ -199,7 +235,14 @@ impl MapReShape {
         if in_flight.contains(&key(s)) {
             return Some(new_shape);
         }
-        if !crate::topo_tools::is_same(&new_shape, s) {
+        // `ShapeBuild_ReShape.cxx:229-237`: IsPartner when ModeConsiderLocation,
+        // else IsSame.
+        let replaced = if self.consider_location {
+            !new_shape.same_tshape(s)
+        } else {
+            !crate::topo_tools::is_same(&new_shape, s)
+        };
+        if replaced {
             // `cxx:228-237`: the modifications apply to the replacement as well.
             in_flight.push(key(s));
             let res = self.apply_impl(&new_shape, in_flight);
@@ -378,6 +421,9 @@ impl ReShape for MapReShape {
     /// REVERSED, both it and the replacement are reversed before the bind; for
     /// INTERNAL/EXTERNAL the replacement keeps the relative orientation and the
     /// key becomes FORWARD. `Value` re-applies the query's orientation.
+    ///
+    /// With `ModeConsiderLocation` (`cxx:188-194`): the replacement location is
+    /// `new * shape.Inverted()`, then the key shape is stored location-free.
     fn replace(&mut self, old: &TopoShape, new: &TopoShape) {
         let mut shape = old.clone();
         let mut newshape = new.clone();
@@ -392,10 +438,16 @@ impl ReShape for MapReShape {
             });
             shape.set_orientation(Orientation::Forward);
         }
+        if self.consider_location {
+            // `cxx:191-193`.
+            let adjusted = newshape.location().multiplied(&shape.location().inverted());
+            newshape.set_location(&adjusted);
+            shape.set_location(&TopLocLocation::identity());
+        }
         self.map.insert(key(&shape), (shape, newshape));
     }
     fn is_recorded(&self, s: &TopoShape) -> bool {
-        self.map.contains_key(&key(s))
+        self.map.contains_key(&self.lookup_key(s))
     }
     /// `BRepTools_ReShape::Value` (`BRepTools_ReShape.cxx:230-279`): the stored
     /// replacement, REVERSED again when the queried shape is REVERSED.
@@ -403,13 +455,25 @@ impl ReShape for MapReShape {
     /// Without this a seam edge that appears twice in a wire (Forward and
     /// Reversed) got the *same* stored orientation for both occurrences, which
     /// collapsed the periodic face's boundary (a3n00 f173/f176).
+    ///
+    /// `ModeConsiderLocation` (`cxx:238-276`): lookup is location-free; a hit
+    /// composes `ashape.Location() * res.Location()`.
     fn value(&self, s: &TopoShape) -> Option<TopoShape> {
-        let mut res = self.map.get(&key(s))?.1.clone();
-        if s.orientation() == Orientation::Reversed {
+        let mut shape = s.clone();
+        if self.consider_location {
+            shape.set_location(&TopLocLocation::identity());
+        }
+        let mut res = self.map.get(&key(&shape))?.1.clone();
+        if shape.orientation() == Orientation::Reversed {
             res.reverse();
         }
-        if matches!(s.orientation(), Orientation::Internal | Orientation::External) {
-            res.set_orientation(s.orientation());
+        if matches!(shape.orientation(), Orientation::Internal | Orientation::External) {
+            res.set_orientation(shape.orientation());
+        }
+        if self.consider_location {
+            // `cxx:268-270`: fromMap path — `ashape.Location() * res.Location()`.
+            let composed = s.location().multiplied(res.location());
+            res.set_location(&composed);
         }
         Some(res)
     }
@@ -435,6 +499,16 @@ pub struct SharedReShape(std::rc::Rc<std::cell::RefCell<MapReShape>>);
 impl SharedReShape {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `BRepTools_ReShape::ModeConsiderLocation` (`BRepTools_ReShape.hxx:136`).
+    pub fn mode_consider_location(&self) -> bool {
+        self.0.borrow().mode_consider_location()
+    }
+
+    /// `BRepTools_ReShape::ModeConsiderLocation()` assign (`hxx:136`).
+    pub fn set_mode_consider_location(&self, on: bool) {
+        self.0.borrow_mut().set_mode_consider_location(on);
     }
 
     /// `BRepTools_ReShape::Status(shape, newsh, /*last=*/true)` through the
