@@ -3,7 +3,7 @@ use super::*;
 
 impl<'a> Resolver<'a> {
 
-    pub(super) fn resolve_surface(&self, id: usize) -> Result<Arc<dyn Surface>, String> {
+    pub(in crate::step) fn resolve_surface(&self, id: usize) -> Result<Arc<dyn Surface>, String> {
         if let Some(s) = self.surface_cache.borrow().get(&id) {
             return Ok(s.clone());
         }

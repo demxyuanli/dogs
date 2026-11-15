@@ -5,19 +5,40 @@
 
 mod axis1;
 mod axis2;
+mod bspline_curve;
+mod bspline_surface;
 mod cartesian_point;
+mod circle;
+mod curve;
 mod direction;
+mod elementary_surfaces;
+mod ellipse;
 mod line;
 mod plane;
+mod surface;
 mod transformation3d;
 mod vector;
 
 pub use axis1::make_axis1_placement;
 pub use axis2::{make_axis2_placement, Axis2Placement};
+pub use bspline_curve::make_bspline_curve;
+pub use bspline_surface::make_bspline_surface;
 pub use cartesian_point::{make_cartesian_point, make_cartesian_point2d};
+pub use circle::make_circle;
+pub use curve::{
+    make_bounded_curve, make_circle_curve, make_conic, make_curve, make_ellipse_curve, CurveInput,
+};
 pub use direction::{make_direction, make_direction2d};
+pub use elementary_surfaces::{
+    make_conical_surface, make_cylindrical_surface, make_plane_entity, make_spherical_surface,
+    make_toroidal_surface,
+};
+pub use ellipse::make_ellipse;
 pub use line::{make_line, make_line2d, Line};
 pub use plane::make_plane;
+pub use surface::{
+    make_bounded_surface, make_elementary_surface, make_surface, SurfaceInput,
+};
 pub use transformation3d::make_transformation3d;
 pub use vector::{make_vector_with_magnitude, make_vector_with_magnitude2d};
 

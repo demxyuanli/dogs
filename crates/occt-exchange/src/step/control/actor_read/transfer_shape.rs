@@ -512,20 +512,9 @@ fn transfer_geometric_item(
     builder.set_max_tol(actor.max_tol());
     builder.init_geometric_item(file_id, &ty, &step.records, factors);
 
-    if builder.is_done() {
-        if let Some(shape) = builder.value() {
-            let binder = shape_binder(shape.clone());
-            tp.bind(ent, binder.clone());
-            return Some(binder);
-        }
-    }
-
-    // Residual kinds (GeometricSet / Tessellated / FaceBased without Resolver
-    // arm): void ShapeBinder + warning, matching a failed Init.
-    let binder = ShapeBinder::new().as_binder_handle();
-    binder.add_warning(
-        "GeometricRepresentationItem TransferEntity: StepToTopoDS_Builder Init not done",
-    );
+    // `ActorRead.cxx:1947-1967`: ShapeBinder from Builder value when done;
+    // otherwise empty ShapeBinder (no invented residual warning).
+    let binder = builder.to_shape_binder().as_binder_handle();
     tp.bind(ent, binder.clone());
     Some(binder)
 }

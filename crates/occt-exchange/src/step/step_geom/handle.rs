@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use super::{
-    Axis1Placement, Axis2Placement3d, CartesianPoint, CartesianTransformationOperator3d, Direction,
-    Vector,
+    Axis1Placement, Axis2Placement3d, BSplineCurveWithKnots, BSplineSurfaceWithKnots,
+    CartesianPoint, CartesianTransformationOperator3d, Circle, ConicalSurface, CylindricalSurface,
+    Direction, Ellipse, Plane, SphericalSurface, ToroidalSurface, Vector,
 };
 
 /// Non-typed residual: file id + type name for Resolver / graph arms.
@@ -23,6 +24,15 @@ pub enum StepGeomHandle {
     Axis1Placement(Arc<Axis1Placement>),
     Axis2Placement3d(Arc<Axis2Placement3d>),
     CartesianTransformationOperator3d(Arc<CartesianTransformationOperator3d>),
+    Circle(Arc<Circle>),
+    Ellipse(Arc<Ellipse>),
+    Plane(Arc<Plane>),
+    CylindricalSurface(Arc<CylindricalSurface>),
+    ConicalSurface(Arc<ConicalSurface>),
+    SphericalSurface(Arc<SphericalSurface>),
+    ToroidalSurface(Arc<ToroidalSurface>),
+    BSplineCurveWithKnots(Arc<BSplineCurveWithKnots>),
+    BSplineSurfaceWithKnots(Arc<BSplineSurfaceWithKnots>),
     Record(StepRecordRef),
 }
 
@@ -35,6 +45,15 @@ impl StepGeomHandle {
             Self::Axis1Placement(_) => "AXIS1_PLACEMENT",
             Self::Axis2Placement3d(_) => "AXIS2_PLACEMENT_3D",
             Self::CartesianTransformationOperator3d(_) => "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
+            Self::Circle(_) => "CIRCLE",
+            Self::Ellipse(_) => "ELLIPSE",
+            Self::Plane(_) => "PLANE",
+            Self::CylindricalSurface(_) => "CYLINDRICAL_SURFACE",
+            Self::ConicalSurface(_) => "CONICAL_SURFACE",
+            Self::SphericalSurface(_) => "SPHERICAL_SURFACE",
+            Self::ToroidalSurface(_) => "TOROIDAL_SURFACE",
+            Self::BSplineCurveWithKnots(_) => "B_SPLINE_CURVE_WITH_KNOTS",
+            Self::BSplineSurfaceWithKnots(_) => "B_SPLINE_SURFACE_WITH_KNOTS",
             Self::Record(r) => r.type_name.as_str(),
         }
     }
@@ -86,6 +105,69 @@ impl StepGeomHandle {
     pub fn as_vector(&self) -> Option<&Arc<Vector>> {
         match self {
             Self::Vector(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_circle(&self) -> Option<&Arc<Circle>> {
+        match self {
+            Self::Circle(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn as_ellipse(&self) -> Option<&Arc<Ellipse>> {
+        match self {
+            Self::Ellipse(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn as_plane(&self) -> Option<&Arc<Plane>> {
+        match self {
+            Self::Plane(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn as_cylindrical_surface(&self) -> Option<&Arc<CylindricalSurface>> {
+        match self {
+            Self::CylindricalSurface(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_conical_surface(&self) -> Option<&Arc<ConicalSurface>> {
+        match self {
+            Self::ConicalSurface(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_spherical_surface(&self) -> Option<&Arc<SphericalSurface>> {
+        match self {
+            Self::SphericalSurface(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_toroidal_surface(&self) -> Option<&Arc<ToroidalSurface>> {
+        match self {
+            Self::ToroidalSurface(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bspline_curve_with_knots(&self) -> Option<&Arc<BSplineCurveWithKnots>> {
+        match self {
+            Self::BSplineCurveWithKnots(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn as_bspline_surface_with_knots(&self) -> Option<&Arc<BSplineSurfaceWithKnots>> {
+        match self {
+            Self::BSplineSurfaceWithKnots(s) => Some(s),
             _ => None,
         }
     }

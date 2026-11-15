@@ -3,7 +3,7 @@
 //!
 //! Full translators live under `step/read_topology/` (`Resolver`); this module
 //! wraps `StepToTopoDS_Builder::Init` dispatch (`StepToTopoDS_Builder.cxx`)
-//! onto that path and returns a shape for `TransferBRep_ShapeBinder`.
+//! onto that path and returns [`crate::transfer_brep::ShapeBinder`].
 
 mod builder;
 

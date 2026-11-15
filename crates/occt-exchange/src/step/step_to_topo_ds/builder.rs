@@ -1,17 +1,22 @@
 //! `StepToTopoDS_Builder` (`StepToTopoDS_Builder.cxx`) — ActorRead Init arms.
 //!
-//! Dispatches geometric representation item types onto `Resolver::resolve_shape`
-//! (`TranslateTool` / TranslateShell / TranslateSolid), matching the
-//! `Init(ManifoldSolidBrep|ShellBasedSurfaceModel|BrepWithVoids|...)` control
-//! flow in `cxx:119-459` and the ActorRead TransferEntity geometry arm
-//! (`STEPControl_ActorRead.cxx:1773-1968`).
+//! Dispatches geometric representation item types onto `Resolver` /
+//! `StepToGeom` paths matching `Init(ManifoldSolidBrep|...|GeometricSet|
+//! EdgeBased|FaceBased|Tessellated*)` in `cxx:119-1054` and ActorRead
+//! `TransferEntity` (`STEPControl_ActorRead.cxx:1773-1968`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use occt_topo::shape::TopoShape;
+use occt_geom::{Curve, Surface};
+use occt_topo::builder::TopoBuilder;
+use occt_topo::shape::{Edge, Face, TopoShape};
 
 use crate::step::control::write_params::StepDataFactors;
-use crate::step::transfer::{Record, Resolver};
+use crate::step::step_geom::decode_step_geom_handles;
+use crate::step::step_to_geom::{make_curve, make_surface, CurveInput, SurfaceInput};
+use crate::step::transfer::{parse_ref_list, Record, Resolver};
+use crate::transfer_brep::ShapeBinder;
 
 /// `StepToTopoDS_BuilderError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,6 +35,7 @@ pub struct Builder {
     value: Option<TopoShape>,
     precision: f64,
     max_tol: f64,
+    warnings: Vec<String>,
 }
 
 impl Builder {
@@ -40,6 +46,7 @@ impl Builder {
             value: None,
             precision: 1.0e-7,
             max_tol: 1.0,
+            warnings: Vec::new(),
         }
     }
 
@@ -63,6 +70,42 @@ impl Builder {
         self.error
     }
 
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// ActorRead `TransferBRep_ShapeBinder` from Init result
+    /// (`ActorRead.cxx:1947-1949`): binder with shape when done, else empty binder.
+    pub fn to_shape_binder(&self) -> ShapeBinder {
+        if self.done {
+            if let Some(shape) = self.value.clone() {
+                let binder = ShapeBinder::with_shape(shape);
+                for w in &self.warnings {
+                    binder.as_binder_handle().add_warning(w);
+                }
+                return binder;
+            }
+        }
+        let binder = ShapeBinder::new();
+        for w in &self.warnings {
+            binder.as_binder_handle().add_warning(w);
+        }
+        binder
+    }
+
+    fn configure_resolver(&self, resolver: &mut Resolver<'_>, factors: &StepDataFactors) {
+        if factors.length_factor > 0.0 {
+            resolver.length_factor = factors.length_factor;
+        }
+        if factors.plane_angle_factor > 0.0 {
+            resolver.plane_angle_factor = factors.plane_angle_factor;
+        }
+        if self.precision > 0.0 {
+            resolver.precision = self.precision;
+        }
+        let _ = self.max_tol;
+    }
+
     /// `Init` for a geometric representation item identified by file entity id
     /// and type name (`ActorRead.cxx:1822-1913` kind switch).
     pub fn init_geometric_item(
@@ -73,17 +116,27 @@ impl Builder {
         factors: &StepDataFactors,
     ) {
         let ty = type_name.to_ascii_uppercase();
-        // Kinds handled by StepToTopoDS_Builder Init overloads that map onto
-        // Resolver::resolve_shape today.
+        if ty.contains("GEOMETRIC_SET") || ty.contains("GEOMETRIC_CURVE_SET") {
+            self.init_geometric_set(file_id, records, factors);
+            return;
+        }
+        if ty.contains("EDGE_BASED_WIREFRAME_MODEL") {
+            self.init_edge_based(file_id, records, factors);
+            return;
+        }
+        if ty.contains("FACE_BASED_SURFACE_MODEL") {
+            self.init_face_based(file_id, records, factors);
+            return;
+        }
+        if ty.contains("TESSELLATED_") {
+            self.init_tessellated(file_id, &ty, records, factors);
+            return;
+        }
+
         let supported = ty.contains("FACETED_BREP")
             || ty.contains("BREP_WITH_VOIDS")
             || ty.contains("MANIFOLD_SOLID_BREP")
             || ty.contains("SHELL_BASED_SURFACE_MODEL")
-            || ty.contains("GEOMETRIC_SET")
-            || ty.contains("GEOMETRIC_CURVE_SET")
-            || ty.contains("EDGE_BASED_WIREFRAME_MODEL")
-            || ty.contains("FACE_BASED_SURFACE_MODEL")
-            || ty.contains("TESSELLATED_")
             || ty == "CLOSED_SHELL"
             || ty == "OPEN_SHELL"
             || ty == "ADVANCED_FACE"
@@ -97,18 +150,7 @@ impl Builder {
         }
 
         let mut resolver = Resolver::new(records);
-        // Prefer ActorRead local factors when PrepareUnits already ran.
-        if factors.length_factor > 0.0 {
-            resolver.length_factor = factors.length_factor;
-        }
-        if factors.plane_angle_factor > 0.0 {
-            resolver.plane_angle_factor = factors.plane_angle_factor;
-        }
-        if self.precision > 0.0 {
-            resolver.precision = self.precision;
-        }
-        let _ = self.max_tol;
-
+        self.configure_resolver(&mut resolver, factors);
         match resolver.resolve_shape(file_id) {
             Ok(shape) => {
                 self.value = Some(shape);
@@ -116,12 +158,387 @@ impl Builder {
                 self.error = BuilderError::BuilderDone;
             }
             Err(_) => {
-                // GeometricSet / FaceBased / EdgeBased / Tessellated may not be
-                // on resolve_shape yet — mark residual without inventing shape.
                 self.value = None;
                 self.done = false;
                 self.error = BuilderError::BuilderOther;
             }
         }
     }
+
+    /// `Init(GeometricSet)` (`cxx:702-897`): compound of mapped elements.
+    pub fn init_geometric_set(
+        &mut self,
+        file_id: usize,
+        records: &HashMap<usize, Record>,
+        factors: &StepDataFactors,
+    ) {
+        self.value = None;
+        self.done = false;
+        self.warnings.clear();
+
+        let Some(rec) = records.get(&file_id) else {
+            self.error = BuilderError::BuilderOther;
+            return;
+        };
+        // Elements list is typically args[1].
+        let elems = rec
+            .args
+            .get(1)
+            .map(|s| parse_ref_list(s))
+            .unwrap_or_default();
+        let nb_elem = elems.len();
+
+        let mut resolver = Resolver::new(records);
+        self.configure_resolver(&mut resolver, factors);
+        let typed = decode_step_geom_handles(records);
+        let b = TopoBuilder::new();
+        let mut members: Vec<TopoShape> = Vec::new();
+
+        for (i, &eid) in elems.iter().enumerate() {
+            let Some(ent_rec) = records.get(&eid) else {
+                self.warnings
+                    .push(format!("Entity {} is a Null entity", i + 1));
+                continue;
+            };
+            let ty = ent_rec.type_name.to_ascii_uppercase();
+
+            // Cache hit (`cxx:725-729`): shape already bound under this id.
+            if let Some(cached) = resolver.shape_cache.borrow().get(&eid).cloned() {
+                members.push(cached);
+                continue;
+            }
+
+            let mut res: Option<TopoShape> = None;
+
+            // Curve arm (`cxx:740-796`).
+            if is_curve_type(&ty) {
+                if let Ok(c) = resolver.resolve_curve(eid) {
+                    res = Some(edge_from_curve(&b, c));
+                } else if let Some(h) = typed.get(&eid) {
+                    if let Some(input) = CurveInput::from_handle(h) {
+                        if let Some(c) = make_curve(&input, factors) {
+                            res = Some(edge_from_curve(&b, c));
+                        }
+                    }
+                }
+            } else if ty == "CARTESIAN_POINT" {
+                // Point arm (`cxx:799-811`).
+                if let Ok(p) = resolver.resolve_point(eid) {
+                    res = Some(b.make_vertex(p, 0.0).0);
+                }
+            } else if is_surface_type(&ty) {
+                // Surface arm (`cxx:814-860`): TranslateBoundedSurf for bounded.
+                if let Ok(surf) = resolver.resolve_surface(eid) {
+                    res = translate_bounded_surf(&b, surf, self.precision);
+                } else if let Some(h) = typed.get(&eid) {
+                    if let Some(input) = SurfaceInput::from_handle(h) {
+                        if let Some(surf) = make_surface(&input, factors) {
+                            res = translate_bounded_surf(&b, surf, self.precision);
+                        }
+                    }
+                }
+            } else if ty.contains("MANIFOLD")
+                || ty.contains("SHELL")
+                || ty.contains("FACETED")
+                || ty.contains("BREP")
+                || ty == "ADVANCED_FACE"
+                || ty.contains("FACE_SURFACE")
+            {
+                // Nested GRI (`cxx:862-878`).
+                if let Ok(s) = resolver.resolve_shape(eid) {
+                    res = Some(s);
+                }
+            } else {
+                self.warnings.push(format!(
+                    "Entity is not a Curve, Point, Surface or GeometricRepresentationItem (#{eid})"
+                ));
+            }
+
+            if let Some(r) = res {
+                members.push(r);
+            } else {
+                self.warnings
+                    .push(format!("Entity not mapped to TopoDS (#{eid})"));
+            }
+        }
+
+        let compound = b.make_compound_of(&members);
+        self.value = Some(compound.0);
+        // OCCT: `myError = BuilderDone; done = true` even for empty compound (`cxx:894-896`).
+        self.error = BuilderError::BuilderDone;
+        self.done = true;
+        let _ = nb_elem;
+    }
+
+    /// `Init(EdgeBasedWireframeModel)` (`cxx:490-571`).
+    pub fn init_edge_based(
+        &mut self,
+        file_id: usize,
+        records: &HashMap<usize, Record>,
+        factors: &StepDataFactors,
+    ) {
+        self.value = None;
+        self.done = false;
+        self.warnings.clear();
+
+        let Some(rec) = records.get(&file_id) else {
+            self.error = BuilderError::BuilderOther;
+            return;
+        };
+        let boundary = rec
+            .args
+            .get(1)
+            .map(|s| parse_ref_list(s))
+            .unwrap_or_default();
+        if boundary.is_empty() {
+            self.warnings
+                .push("List of boundaries is empty".to_string());
+            self.error = BuilderError::BuilderOther;
+            return;
+        }
+
+        let mut resolver = Resolver::new(records);
+        self.configure_resolver(&mut resolver, factors);
+        let b = TopoBuilder::new();
+        let mut result: Option<TopoShape> = None;
+        let mut compound_members: Vec<TopoShape> = Vec::new();
+
+        for &ces_id in &boundary {
+            let Some(ces) = records.get(&ces_id) else {
+                continue;
+            };
+            let edges = ces
+                .args
+                .get(1)
+                .map(|s| parse_ref_list(s))
+                .unwrap_or_default();
+            if edges.is_empty() {
+                self.warnings
+                    .push("No edges in connected_edge_set".to_string());
+                continue;
+            }
+            let mut wire_edges: Vec<Edge> = Vec::new();
+            for &eid in &edges {
+                let Some(erec) = records.get(&eid) else {
+                    continue;
+                };
+                if let Ok(shape) = resolver.resolve_edge(erec) {
+                    if let Some(e) = Edge::wrap(shape) {
+                        wire_edges.push(e);
+                    }
+                }
+            }
+            if wire_edges.is_empty() {
+                continue;
+            }
+            let wire = b.make_wire(&wire_edges);
+            compound_members.push(wire.0.clone());
+            if result.is_none() {
+                result = Some(wire.0);
+            } else {
+                result = Some(b.make_compound_of(&compound_members).0);
+            }
+        }
+
+        // OCCT: `myError = (myResult.IsNull() ? BuilderDone : BuilderOther)` (`cxx:566`)
+        // — inverted relative to usual Done semantics; `done = !myResult.IsNull()`.
+        match result {
+            Some(s) => {
+                self.value = Some(s);
+                self.error = BuilderError::BuilderOther;
+                self.done = true;
+            }
+            None => {
+                self.value = None;
+                self.error = BuilderError::BuilderDone;
+                self.done = false;
+            }
+        }
+    }
+
+    /// `Init(FaceBasedSurfaceModel)` (`cxx:578-661`).
+    pub fn init_face_based(
+        &mut self,
+        file_id: usize,
+        records: &HashMap<usize, Record>,
+        factors: &StepDataFactors,
+    ) {
+        self.value = None;
+        self.done = false;
+        self.warnings.clear();
+
+        let Some(rec) = records.get(&file_id) else {
+            self.error = BuilderError::BuilderOther;
+            return;
+        };
+        let boundary = rec
+            .args
+            .get(1)
+            .map(|s| parse_ref_list(s))
+            .unwrap_or_default();
+        if boundary.is_empty() {
+            self.warnings.push("List of faces is empty".to_string());
+            self.error = BuilderError::BuilderOther;
+            return;
+        }
+
+        let mut resolver = Resolver::new(records);
+        self.configure_resolver(&mut resolver, factors);
+        let b = TopoBuilder::new();
+        let mut result: Option<TopoShape> = None;
+        let mut compound_members: Vec<TopoShape> = Vec::new();
+
+        for &cfs_id in &boundary {
+            let Some(cfs) = records.get(&cfs_id) else {
+                continue;
+            };
+            let faces = cfs
+                .args
+                .get(1)
+                .map(|s| parse_ref_list(s))
+                .unwrap_or_default();
+            if faces.is_empty() {
+                self.warnings
+                    .push("No faces in connected_face_set".to_string());
+                continue;
+            }
+            let mut shell_faces: Vec<Face> = Vec::new();
+            for &fid in &faces {
+                let Some(frec) = records.get(&fid) else {
+                    continue;
+                };
+                if let Ok(shape) = resolver.resolve_face(frec) {
+                    if let Some(f) = Face::wrap(shape) {
+                        shell_faces.push(f);
+                    }
+                }
+            }
+            if shell_faces.is_empty() {
+                continue;
+            }
+            let shell = b.make_shell(&shell_faces);
+            compound_members.push(shell.0.clone());
+            if result.is_none() {
+                result = Some(shell.0);
+            } else {
+                result = Some(b.make_compound_of(&compound_members).0);
+            }
+        }
+
+        // Same inverted error convention as EdgeBased (`cxx:657-658`).
+        match result {
+            Some(s) => {
+                self.value = Some(s);
+                self.error = BuilderError::BuilderOther;
+                self.done = true;
+            }
+            None => {
+                self.value = None;
+                self.error = BuilderError::BuilderDone;
+                self.done = false;
+            }
+        }
+    }
+
+    /// `Init(TessellatedSolid|Shell|Face|SurfaceSet)` (`cxx:905-1054`).
+    ///
+    /// Full `TranslateSolid` / `TranslateFace` tessellation mapping is not yet
+    /// on the Resolver path — matching OCCT's "not mapped" warning when
+    /// `Translate*.IsDone()` is false (`cxx:930-935` etc.).
+    pub fn init_tessellated(
+        &mut self,
+        file_id: usize,
+        type_name: &str,
+        records: &HashMap<usize, Record>,
+        _factors: &StepDataFactors,
+    ) {
+        self.value = None;
+        self.done = false;
+        self.error = BuilderError::BuilderOther;
+        self.warnings.clear();
+
+        if !records.contains_key(&file_id) {
+            return;
+        }
+        let ty = type_name.to_ascii_uppercase();
+        let msg = if ty.contains("TESSELLATED_SOLID") {
+            " TessellatedSolid not mapped to TopoDS"
+        } else if ty.contains("TESSELLATED_SHELL") {
+            " TessellatedShell not mapped to TopoDS"
+        } else if ty.contains("TESSELLATED_FACE") {
+            " TessellatedFace not mapped to TopoDS"
+        } else if ty.contains("TESSELLATED_SURFACE_SET") {
+            " TessellatedSurfaceSet not mapped to TopoDS"
+        } else {
+            " Tessellated entity not mapped to TopoDS"
+        };
+        self.warnings.push(msg.to_string());
+        // UNPORTED: StepToTopoDS_TranslateSolid/Shell/Face tessellation Init
+        // (StepToTopoDS_Builder.cxx:905-1054) — needs triangulation poly arms.
+    }
+}
+
+fn is_curve_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "LINE"
+            | "CIRCLE"
+            | "ELLIPSE"
+            | "HYPERBOLA"
+            | "PARABOLA"
+            | "B_SPLINE_CURVE_WITH_KNOTS"
+            | "BEZIER_CURVE"
+            | "UNIFORM_CURVE"
+            | "QUASI_UNIFORM_CURVE"
+            | "POLYLINE"
+            | "TRIMMED_CURVE"
+            | "COMPOSITE_CURVE"
+            | "SURFACE_CURVE"
+            | "SEAM_CURVE"
+            | "OFFSET_CURVE_3D"
+            | "CURVE_REPLICA"
+    ) || ty.contains("B_SPLINE_CURVE")
+        || ty.contains("RATIONAL_B_SPLINE_CURVE")
+}
+
+fn is_surface_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "PLANE"
+            | "CYLINDRICAL_SURFACE"
+            | "CONICAL_SURFACE"
+            | "SPHERICAL_SURFACE"
+            | "TOROIDAL_SURFACE"
+            | "B_SPLINE_SURFACE_WITH_KNOTS"
+            | "SURFACE_OF_LINEAR_EXTRUSION"
+            | "SURFACE_OF_REVOLUTION"
+            | "RECTANGULAR_TRIMMED_SURFACE"
+            | "CURVE_BOUNDED_SURFACE"
+            | "OFFSET_SURFACE"
+            | "SURFACE_REPLICA"
+            | "RECTANGULAR_COMPOSITE_SURFACE"
+    ) || ty.contains("B_SPLINE_SURFACE")
+}
+
+fn edge_from_curve(b: &TopoBuilder, c: Arc<dyn Curve>) -> TopoShape {
+    let first = c.first_parameter();
+    let last = c.last_parameter();
+    b.make_edge(c, first, last).0
+}
+
+/// `TranslateBoundedSurf` (`cxx:670-699`): only `Geom_BoundedSurface` kinds.
+fn translate_bounded_surf(
+    b: &TopoBuilder,
+    surf: Arc<dyn Surface>,
+    tol: f64,
+) -> Option<TopoShape> {
+    // Elementary surfaces are not `Geom_BoundedSurface` even when UV is closed
+    // (sphere/torus). Accept BSpline / Bezier / rectangular-trimmed.
+    let is_bounded = surf.bspline_surface_poles().is_some()
+        || surf.rectangular_trimmed_basis().is_some();
+    if !is_bounded {
+        return None;
+    }
+    let face = b.make_face_with_tolerance(surf, &[], tol);
+    Some(face.0)
 }
