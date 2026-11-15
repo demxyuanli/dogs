@@ -634,10 +634,87 @@ pub fn is_planar_points(pnts: &[GpPnt], normal: &mut GpXyz, preci: f64) -> bool 
     (maxd - mind) <= precision
 }
 
+/// `AppendControlPoles` (`ShapeAnalysis_Curve.cxx:1003-1088`).
+fn append_control_poles(seq: &mut Vec<GpPnt>, curve: &dyn Curve) {
+    if curve.gp_line().is_some() {
+        // `cxx:1008-1009`: `Value(0)` / `Value(1)`.
+        seq.push(curve.d0(0.0));
+        seq.push(curve.d0(1.0));
+        return;
+    }
+    // `Geom_Conic` (`cxx:1011-1016`).
+    let is_conic = curve.gp_circ().is_some()
+        || curve.gp_ellipse().is_some()
+        || curve.gp_hyperbola().is_some()
+        || curve.gp_parabola().is_some();
+    if is_conic {
+        seq.push(curve.d0(0.0));
+        seq.push(curve.d0(std::f64::consts::FRAC_PI_2));
+        seq.push(curve.d0(std::f64::consts::PI));
+        return;
+    }
+    if let Some((basis, first, last)) = curve.geom_trimmed_immediate() {
+        // `cxx:1022-1059`. `Segment` takes the trimmed curve's First/Last; on
+        // OCCT those are the stored basis U1/U2 (`uTrim1`/`uTrim2`).
+        let mut done = false;
+        if let Some(bs) = basis.as_bspline_curve() {
+            // `cxx:1026-1037`: `Copy` + `Segment` + recurse; catch Failure.
+            let mut bslp = bs.clone();
+            if bslp.segment(first, last, PCONFUSION).is_ok() {
+                append_control_poles(seq, &bslp);
+                done = true;
+            }
+        } else if basis.bezier_poles().is_some() {
+            // `cxx:1039-1052`: Bezier `Copy` + `Segment` + recurse.
+            if let Ok(mut bz) = clone_bezier(basis.as_ref()) {
+                bz.segment(first, last);
+                append_control_poles(seq, &bz);
+                done = true;
+            }
+        }
+        if !done {
+            // `cxx:1056-1058`: `Value(First/mid/Last)` on the trimmed curve.
+            let cf = curve.first_parameter();
+            let cl = curve.last_parameter();
+            seq.push(curve.d0(cf));
+            seq.push(curve.d0((cf + cl) / 2.0));
+            seq.push(curve.d0(cl));
+        }
+        return;
+    }
+    if curve.offset_curve().is_some() {
+        // `cxx:1061-1068`.
+        let first = curve.first_parameter();
+        let last = curve.last_parameter();
+        seq.push(curve.d0(first));
+        seq.push(curve.d0((first + last) / 2.0));
+        seq.push(curve.d0(last));
+        return;
+    }
+    if let Some(poles) = curve.bspline_poles() {
+        // `cxx:1070-1077`.
+        seq.extend_from_slice(poles);
+        return;
+    }
+    if let Some(poles) = curve.bezier_poles() {
+        // `cxx:1079-1086`.
+        seq.extend_from_slice(poles);
+    }
+}
+
+/// Build a `Geom_BezierCurve` copy for `AppendControlPoles` Segment (`cxx:1044-1046`).
+fn clone_bezier(curve: &dyn Curve) -> Result<occt_geom::GeomBezierCurve, &'static str> {
+    let poles = curve.bezier_poles().ok_or("Geom_BezierCurve")?.to_vec();
+    match curve.bezier_weights() {
+        Some(w) => occt_geom::GeomBezierCurve::with_weights(poles, w.to_vec()),
+        None => occt_geom::GeomBezierCurve::new(poles),
+    }
+}
+
 /// `ShapeAnalysis_Curve::IsPlanar(curve, Normal, preci)` (`cxx:1175-1254`).
 ///
-/// Type walk: Line, Conic, Trimmed, Offset, BSpline poles, Bezier poles.
-/// `ShapeExtend_ComplexCurve` (`cxx:1235-1251`) is not ported — answers false.
+/// Type walk: Line, Conic, Trimmed, Offset, BSpline poles, Bezier poles,
+/// `ShapeExtend_ComplexCurve` (`cxx:1235-1251`).
 pub fn is_planar_curve(curve: &dyn Curve, normal: &mut GpXyz, preci: f64) -> bool {
     let precision = if preci > 0.0 { preci } else { CONFUSION };
     let no_norm = normal.square_modulus() == 0.0;
@@ -678,7 +755,14 @@ pub fn is_planar_curve(curve: &dyn Curve, normal: &mut GpXyz, preci: f64) -> boo
     if let Some(poles) = curve.bezier_poles() {
         return is_planar_points(poles, normal, precision);
     }
-    // UNPORTED: `ShapeExtend_ComplexCurve` (`cxx:1235-1251`) — no ported type.
+    // `ShapeExtend_ComplexCurve` (`cxx:1235-1251`).
+    if let Some(complex) = curve.as_shape_extend_complex_curve() {
+        let mut sequence: Vec<GpPnt> = Vec::new();
+        for i in 1..=complex.nb_curves() {
+            append_control_poles(&mut sequence, complex.curve(i).as_ref());
+        }
+        return is_planar_points(&sequence, normal, precision);
+    }
     false
 }
 

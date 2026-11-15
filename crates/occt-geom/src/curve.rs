@@ -1,5 +1,21 @@
 //! Abstract 3D parametric curve. Source: `Geom_Curve.hxx`
+use std::sync::Arc;
+
 use occt_core::gp::{GpPnt, GpVec, GpTrsf};
+
+/// Minimal `ShapeExtend_ComplexCurve` API (`ShapeExtend_ComplexCurve.hxx:34-37`)
+/// used by `ShapeAnalysis_Curve::IsPlanar` (`cxx:1235-1251`).
+///
+/// OCCT's class is abstract (`NbCurves` / `Curve` / `LocateParameter` /
+/// `LocalToGlobal` / `GetScaleFactor` are pure virtual). Only the two
+/// accessors `IsPlanar` reads are required here; concrete ports override
+/// [`Curve::as_shape_extend_complex_curve`].
+pub trait ShapeExtendComplexCurve: Send + Sync {
+    /// `NbCurves()` (`hxx:34`).
+    fn nb_curves(&self) -> i32;
+    /// `Curve(index)` (`hxx:37`), 1-based.
+    fn curve(&self, index: i32) -> Arc<dyn Curve>;
+}
 
 pub trait Curve: Send + Sync {
     fn d0(&self, u: f64) -> GpPnt;
@@ -134,6 +150,11 @@ pub trait Curve: Send + Sync {
     fn bezier_poles(&self) -> Option<&[GpPnt]> { None }
     /// `Geom_BezierCurve::Weights()` / `IsRational()`; `None` when polynomial.
     fn bezier_weights(&self) -> Option<&[f64]> { None }
+    /// `IsKind(STANDARD_TYPE(ShapeExtend_ComplexCurve))` companion
+    /// (`ShapeAnalysis_Curve.cxx:1235-1251`). Default `None`.
+    fn as_shape_extend_complex_curve(&self) -> Option<&dyn ShapeExtendComplexCurve> {
+        None
+    }
     /// `Adaptor3d_Curve::NbIntervals`. Default one span.
     fn nb_intervals(&self, _continuity: u8) -> i32 { 1 }
     /// `AdvApprox_EvaluatorFunction::Evaluate` body for a 3D curve: ignore

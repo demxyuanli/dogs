@@ -356,10 +356,14 @@ fn rebuild_edge(
 
     // `cxx:114-156`.
     if let (Some(face), Some(new_face)) = (the_face, the_new_face) {
-        // `cxx:117`: the *old* face's surface decides whether pcurves are
-        // carried over; a plane is left without them.
+        // `cxx:117`: `!aSurf->IsKind(STANDARD_TYPE(Geom_Plane))` — exact
+        // `Geom_Plane` only. A `Geom_RectangularTrimmedSurface` over a plane
+        // answers false to `IsKind(Geom_Plane)` and still carries pcurves;
+        // `gp_pln()` alone would unwrap the basis and skip them incorrectly.
         if let Some(a_surf) = BRepTool::face_surface(face) {
-            if a_surf.gp_pln().is_none() {
+            let is_kind_geom_plane =
+                a_surf.gp_pln().is_some() && a_surf.rectangular_trimmed_basis().is_none();
+            if !is_kind_geom_plane {
                 // `cxx:121`.
                 let (c2d, first2d, last2d) = curve_on_surface(the_edge, face);
                 let mut c2d1: Option<Arc<dyn Curve2d>> = None;

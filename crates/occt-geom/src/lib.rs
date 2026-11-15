@@ -7,6 +7,7 @@ pub mod adaptor_surface_of_linear_extrusion;
 pub mod adaptor_surface_of_revolution;
 pub mod geom_hash;
 pub mod curve;
+pub mod shape_extend_complex_curve;
 pub mod bspline_curve;
 pub mod interp_curve;
 pub mod surface;
@@ -28,7 +29,8 @@ pub mod sphere;
 pub mod torus;
 pub mod surface_kind;
 
-pub use curve::Curve;
+pub use curve::{Curve, ShapeExtendComplexCurve};
+pub use shape_extend_complex_curve::GeomShapeExtendComplexCurve;
 pub use bspline_curve::GeomBSplineCurve;
 pub use surface::Surface;
 // Phase 3 modules (curve/surface conversion).
