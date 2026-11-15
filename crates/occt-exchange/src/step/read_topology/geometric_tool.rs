@@ -208,6 +208,7 @@ impl<'a> Resolver<'a> {
             length_factor: self.length_factor,
             plane_angle_factor: self.plane_angle_factor,
             solid_angle_factor: 1.0,
+            cascade_unit: 1.0,
         };
         // `cxx:261-267`: RectangularTrimmedSurface -> BasisSurface for MakePCurve.
         let conv_surf = geom_surf

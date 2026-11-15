@@ -10,8 +10,42 @@ use crate::transfer::process::TransientProcess;
 use crate::transfer_brep::{shape_result_from_binder, ShapeBinder};
 
 use crate::step::control::write_params::StepDataFactors;
+use crate::step::step_model::StepInterfaceModel;
 
+use super::units::representation_context_file_id;
 use super::ActorRead;
+
+/// `mySRContext.IsNull() || aRepr->ContextOfItems() != mySRContext->ContextOfItems()`
+/// (`STEPControl_ActorRead.cxx:1463`, `cxx:1536`).
+fn needs_prepare_units_for_context(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    old_sr: Option<EntityId>,
+    a_repr: EntityId,
+) -> bool {
+    let Some(old) = old_sr else {
+        return true;
+    };
+    let Some(model) = tp.model().or_else(|| actor.model()) else {
+        return old != a_repr;
+    };
+    let Some(step) = model.as_any().downcast_ref::<StepInterfaceModel>() else {
+        return old != a_repr;
+    };
+    let Some(new_fid) = step.file_id(a_repr) else {
+        return old != a_repr;
+    };
+    let Some(old_fid) = step.file_id(old) else {
+        return old != a_repr;
+    };
+    let Some(new_rec) = step.records.get(&new_fid) else {
+        return old != a_repr;
+    };
+    let Some(old_rec) = step.records.get(&old_fid) else {
+        return old != a_repr;
+    };
+    representation_context_file_id(new_rec) != representation_context_file_id(old_rec)
+}
 
 /// `TransferShape` (`cxx:2179-2278`).
 pub(crate) fn transfer_shape(
@@ -690,8 +724,8 @@ fn transfer_mdadr(
     }
 
     for a_repr in reps.into_iter().take(2) {
-        if old_sr.is_none() || Some(a_repr) != old_sr {
-            // Context-of-items compare residual: PrepareUnits when SR context differs.
+        // `aRepr->ContextOfItems() != mySRContext->ContextOfItems()` (`cxx:1536`).
+        if needs_prepare_units_for_context(actor, tp, old_sr, a_repr) {
             actor.prepare_units(Some(a_repr), tp, &mut local);
             reset_units = true;
         }
@@ -764,7 +798,8 @@ fn transfer_cgrr(
     }
 
     for a_crepr in creps.into_iter().take(2) {
-        if old_sr.is_none() || Some(a_crepr) != old_sr {
+        // `aCRepr->ContextOfItems() != mySRContext->ContextOfItems()` (`cxx:1463`).
+        if needs_prepare_units_for_context(actor, tp, old_sr, a_crepr) {
             actor.prepare_units(Some(a_crepr), tp, &mut local);
             reset_units = true;
         }

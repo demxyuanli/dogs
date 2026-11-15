@@ -13,7 +13,8 @@ use super::ActorRead;
 
 /// `ResetUnits` (`cxx:2397-2403`).
 pub(crate) fn reset_units(actor: &ActorRead, factors: &mut StepDataFactors) {
-    *factors = StepDataFactors::initialize(1.0, 1.0, 1.0);
+    // InitializeFactors(1,1,1) — CascadeUnit preserved (`StepData_Factors.cxx:30-39`).
+    factors.initialize_factors(1.0, 1.0, 1.0);
     let params = actor.read_params();
     let prec = Static::rval("read.precision.val").max(params.write_precision_val);
     actor.set_precision(if prec > 0.0 { prec } else { 1.0e-7 });
@@ -80,7 +81,8 @@ pub(crate) fn prepare_units(
     let has_tol = context_has_uncertainty(ctx_rec);
 
     let params = actor.read_params();
-    let cascade = params.local_length_unit.max(1.0e-30);
+    // `theLocalFactors.CascadeUnit()` (`cxx:2347` / UnitContext.cxx:421).
+    let cascade = factors.cascade_unit().max(1.0e-30);
     let mut my_unit = UnitContext::default();
 
     // Decoding and Setting the Values (`cxx:2345-2368`).
@@ -92,7 +94,7 @@ pub(crate) fn prepare_units(
             1 => 1.0,
             _ => std::f64::consts::PI / 180.0,
         };
-        *factors = StepDataFactors::initialize(
+        factors.initialize_factors(
             my_unit.length_factor(),
             angle_factor,
             my_unit.solid_angle_factor(),
@@ -129,7 +131,7 @@ pub(crate) fn prepare_units(
 }
 
 /// `StepRepr_Representation::ContextOfItems` — third attribute (`name, items, context`).
-fn representation_context_file_id(rec: &Record) -> Option<usize> {
+pub(crate) fn representation_context_file_id(rec: &Record) -> Option<usize> {
     if let Some(id) = opt_ref(rec.args.get(2).map(String::as_str)) {
         return Some(id);
     }

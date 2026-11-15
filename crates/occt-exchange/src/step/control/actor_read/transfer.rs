@@ -2,12 +2,11 @@
 
 use crate::if_select::graph::EntityId;
 use crate::if_select::interface::Static;
+use crate::step::control::write_params::StepDataFactors;
 use crate::step::step_model::StepInterfaceModel;
 use crate::transfer::binder::BinderHandle;
 use crate::transfer::process::TransientProcess;
-use crate::xs_algo::ShapeProcessor;
-
-use crate::step::control::write_params::StepDataFactors;
+use crate::xs_algo::{get_cascade_length_unit, ShapeProcessor};
 
 use super::ActorRead;
 
@@ -20,18 +19,20 @@ pub(crate) fn transfer(
     let mut a_local_factors = StepDataFactors::default();
     let model = tp.model().or_else(|| actor.model())?;
 
-    // Unit init (`cxx:373-379`).
-    let params = actor.read_params();
-    if !params.unit_initialized {
+    // Unit init (`cxx:373-379`): SetLocalLengthUnit on StepModel + CascadeUnit.
+    if let Some(step) = model.as_any().downcast_ref::<StepInterfaceModel>() {
+        if !step.is_initialized_unit() {
+            ShapeProcessor::prepare_for_transfer();
+            let cascade = get_cascade_length_unit();
+            step.set_local_length_unit(cascade);
+            a_local_factors.set_cascade_unit(cascade);
+        }
+        a_local_factors.set_cascade_unit(step.local_length_unit());
+    } else {
+        // Non-STEP model: still seed CascadeUnit from UnitsMethods after prepare.
         ShapeProcessor::prepare_for_transfer();
-        // SetLocalLengthUnit residual on StepModel — store on actor params.
-        a_local_factors = StepDataFactors::initialize(1.0, 1.0, 1.0);
+        a_local_factors.set_cascade_unit(get_cascade_length_unit());
     }
-    a_local_factors = StepDataFactors::initialize(
-        params.local_length_unit.max(1.0e-30),
-        a_local_factors.plane_angle_factor,
-        a_local_factors.solid_angle_factor,
-    );
 
     // I-DEAS preprocessor detection (`cxx:380-403`):
     // HeaderSection_FileName::PreprocessorVersion Search("I-DEAS").

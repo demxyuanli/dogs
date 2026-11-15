@@ -9,6 +9,8 @@ pub struct StepDataFactors {
     pub length_factor: f64,
     pub plane_angle_factor: f64,
     pub solid_angle_factor: f64,
+    /// `myCascadeUnit` (`StepData_Factors.cxx:24`, `SetCascadeUnit` / `CascadeUnit`).
+    pub cascade_unit: f64,
 }
 
 impl Default for StepDataFactors {
@@ -17,18 +19,37 @@ impl Default for StepDataFactors {
             length_factor: 1.0,
             plane_angle_factor: 1.0,
             solid_angle_factor: 1.0,
+            cascade_unit: 1.0,
         }
     }
 }
 
 impl StepDataFactors {
-    /// `InitializeFactors` (`ActorWrite.cxx:631-632`).
+    /// Construct with factors; cascade defaults to 1.0 (`StepData_Factors` ctor).
     pub fn initialize(length: f64, plane_angle: f64, solid_angle: f64) -> Self {
         Self {
             length_factor: length,
             plane_angle_factor: plane_angle,
             solid_angle_factor: solid_angle,
+            cascade_unit: 1.0,
         }
+    }
+
+    /// `InitializeFactors` (`StepData_Factors.cxx:30-39`) — does not touch CascadeUnit.
+    pub fn initialize_factors(&mut self, length: f64, plane_angle: f64, solid_angle: f64) {
+        self.length_factor = length;
+        self.plane_angle_factor = plane_angle;
+        self.solid_angle_factor = solid_angle;
+    }
+
+    /// `SetCascadeUnit` (`StepData_Factors.cxx:78-81`).
+    pub fn set_cascade_unit(&mut self, unit: f64) {
+        self.cascade_unit = unit;
+    }
+
+    /// `CascadeUnit` (`StepData_Factors.cxx:85-88`).
+    pub fn cascade_unit(&self) -> f64 {
+        self.cascade_unit
     }
 }
 

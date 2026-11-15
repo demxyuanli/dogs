@@ -20,6 +20,8 @@ pub struct UnitContext {
     solid_angle_factor: f64,
     has_length: bool,
     has_plane_angle: bool,
+    /// `solidAngleDone` (`cxx:445-450`).
+    has_solid_angle: bool,
     /// `hasUncertainty` (`cxx:54`, `ComputeTolerance`).
     has_uncertainty: bool,
     /// `theUncertainty` (`cxx:56` RealLast until lowered by ComputeTolerance).
@@ -36,6 +38,7 @@ impl Default for UnitContext {
             solid_angle_factor: 1.0,
             has_length: false,
             has_plane_angle: false,
+            has_solid_angle: false,
             has_uncertainty: false,
             uncertainty: f64::MAX,
             status: 0,
@@ -66,6 +69,10 @@ impl UnitContext {
 
     pub fn has_plane_angle(&self) -> bool {
         self.has_plane_angle
+    }
+
+    pub fn has_solid_angle(&self) -> bool {
+        self.has_solid_angle
     }
 
     pub fn has_uncertainty(&self) -> bool {
@@ -122,7 +129,7 @@ impl UnitContext {
 
     /// `ComputeFactors(NamedUnit, localFactors)` (`cxx:306-450`).
     ///
-    /// `local_length` is `StepData_Factors::LengthFactor()` cascade scale
+    /// `local_length` is `StepData_Factors::CascadeUnit()`
     /// (typically 1.0 when CascadeUnit is mm).
     pub fn compute_factors_named_unit(
         &mut self,
@@ -148,6 +155,13 @@ impl UnitContext {
         if let Some(f) = plane_angle_unit_factor(&unit.members, records) {
             self.plane_angle_factor = f;
             self.has_plane_angle = true;
+            self.status = 0;
+            return 0;
+        }
+        // SolidAngleUnit (`cxx:445-450`).
+        if let Some(f) = solid_angle_unit_factor(&unit.members, records) {
+            self.solid_angle_factor = f;
+            self.has_solid_angle = true;
             self.status = 0;
             return 0;
         }
@@ -185,6 +199,10 @@ impl UnitContext {
                 if tmp.has_plane_angle {
                     self.plane_angle_factor = tmp.plane_angle_factor;
                     self.has_plane_angle = true;
+                }
+                if tmp.has_solid_angle {
+                    self.solid_angle_factor = tmp.solid_angle_factor;
+                    self.has_solid_angle = true;
                 }
             }
         }
@@ -434,6 +452,30 @@ fn plane_angle_unit_factor(
     if !members
         .iter()
         .any(|(t, _)| type_upper(t) == "PLANE_ANGLE_UNIT")
+    {
+        return None;
+    }
+    if let Some((_, args)) = members
+        .iter()
+        .find(|(t, _)| type_upper(t) == "CONVERSION_BASED_UNIT")
+    {
+        let conv = args.get(1).and_then(|a| parse_hash_ref(a))?;
+        let conv = records.get(&conv)?;
+        let value = conv.args.first().and_then(|a| measure_value(a))?;
+        let target = conv.args.get(1).and_then(|a| parse_hash_ref(a))?;
+        return Some(si_unit_member_scale(&records.get(&target)?.members)? * value);
+    }
+    si_unit_member_scale(members)
+}
+
+/// `ConversionBasedUnitAndSolidAngleUnit` / `SiUnitAndSolidAngleUnit` (`cxx:445-450`).
+fn solid_angle_unit_factor(
+    members: &[(String, Vec<String>)],
+    records: &HashMap<usize, Record>,
+) -> Option<f64> {
+    if !members
+        .iter()
+        .any(|(t, _)| type_upper(t) == "SOLID_ANGLE_UNIT")
     {
         return None;
     }

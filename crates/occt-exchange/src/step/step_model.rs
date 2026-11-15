@@ -6,6 +6,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::if_select::interface::{EntityHandle, ModelEntity, ModelTable};
@@ -14,7 +15,6 @@ use crate::step::step_geom::{decode_step_geom_handles, StepGeomHandle};
 use crate::step::transfer::Record;
 
 /// Interface model holding typed STEP geom handles and the raw record map.
-#[derive(Clone)]
 pub struct StepInterfaceModel {
     table: ModelTable,
     /// Original STEP file entity id -> record.
@@ -26,6 +26,26 @@ pub struct StepInterfaceModel {
     /// `HeaderSection_FileName::PreprocessorVersion` from the physical HEADER
     /// (`STEPControl_ActorRead.cxx:386`).
     pub preprocessor_version: Option<String>,
+    /// `myLocalLengthUnit` (`StepData_StepModel.hxx:135`); millimetres.
+    local_length_unit: AtomicU64,
+    /// `myReadUnitIsInitialized` (`StepData_StepModel.hxx:136`).
+    read_unit_initialized: AtomicBool,
+}
+
+impl Clone for StepInterfaceModel {
+    fn clone(&self) -> Self {
+        Self {
+            table: self.table.clone(),
+            records: self.records.clone(),
+            slot_to_file: self.slot_to_file.clone(),
+            file_to_slot: self.file_to_slot.clone(),
+            preprocessor_version: self.preprocessor_version.clone(),
+            local_length_unit: AtomicU64::new(self.local_length_unit.load(Ordering::Relaxed)),
+            read_unit_initialized: AtomicBool::new(
+                self.read_unit_initialized.load(Ordering::Relaxed),
+            ),
+        }
+    }
 }
 
 impl std::fmt::Debug for StepInterfaceModel {
@@ -88,6 +108,8 @@ impl StepInterfaceModel {
             slot_to_file,
             file_to_slot,
             preprocessor_version,
+            local_length_unit: AtomicU64::new(1.0f64.to_bits()),
+            read_unit_initialized: AtomicBool::new(false),
         }
     }
 
@@ -106,6 +128,23 @@ impl StepInterfaceModel {
 
     pub fn table(&self) -> &ModelTable {
         &self.table
+    }
+
+    /// `IsInitializedUnit` (`StepData_StepModel.hxx:124`).
+    pub fn is_initialized_unit(&self) -> bool {
+        self.read_unit_initialized.load(Ordering::Relaxed)
+    }
+
+    /// `SetLocalLengthUnit` (`StepData_StepModel.cxx:250-254`).
+    pub fn set_local_length_unit(&self, unit: f64) {
+        self.local_length_unit
+            .store(unit.to_bits(), Ordering::Relaxed);
+        self.read_unit_initialized.store(true, Ordering::Relaxed);
+    }
+
+    /// `LocalLengthUnit` (`StepData_StepModel.cxx:258-261`).
+    pub fn local_length_unit(&self) -> f64 {
+        f64::from_bits(self.local_length_unit.load(Ordering::Relaxed))
     }
 }
 
