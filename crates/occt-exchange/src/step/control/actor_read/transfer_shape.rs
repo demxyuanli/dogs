@@ -609,33 +609,200 @@ fn transfer_face_surface(
     transfer_geometric_item(actor, ent, tp, factors, true)
 }
 
+/// `TransferRelatedSRR` (`cxx:2679-2728`).
 fn transfer_related_srr(
     actor: &ActorRead,
     tp: &TransientProcess,
     rep: EntityId,
-    _use_trsf: bool,
+    use_trsf: bool,
     factors: &StepDataFactors,
     compound: &mut TopoShape,
 ) -> Option<TopoShape> {
     let graph = tp.graph()?;
     let bld = TopoBuilder::new();
     let mut last: Option<TopoShape> = None;
+    let read_cgrr = Static::cval("read.step.constructivegeom.relationship")
+        .eq_ignore_ascii_case("ON")
+        || Static::ival("read.step.constructivegeom.relationship") == 1;
     let mut sharings = graph.sharings(rep);
     sharings.start();
     while sharings.more() {
         let sub = sharings.value();
         let ty = actor.type_name(tp, sub).to_ascii_uppercase();
-        if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
-            if let Some(b) = transfer_srr(actor, sub, tp, factors) {
-                if let Some(sh) = shape_result_from_binder(Some(b.as_ref())) {
-                    bld.add(compound, &sh);
-                    last = Some(sh);
-                }
+        // Only RepresentationRelationship subtypes (`cxx:2695-2698`).
+        if !ty.contains("REPRESENTATION_RELATIONSHIP")
+            && !ty.contains("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP")
+        {
+            sharings.next();
+            continue;
+        }
+        let binder = if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
+            transfer_srr(actor, sub, tp, factors)
+        } else if ty.contains("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP") {
+            transfer_mdadr(actor, sub, tp, factors)
+        } else if read_cgrr
+            && ty.contains("CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP")
+        {
+            let _ = use_trsf;
+            transfer_cgrr(actor, sub, tp, factors)
+        } else {
+            None
+        };
+        if let Some(b) = binder {
+            if let Some(sh) = shape_result_from_binder(Some(b.as_ref())) {
+                bld.add(compound, &sh);
+                last = Some(sh);
             }
         }
         sharings.next();
     }
     last
+}
+
+/// `TransferEntity(MechanicalDesignAndDraughtingRelationship)` (`cxx:1507-1572`).
+fn transfer_mdadr(
+    actor: &ActorRead,
+    mdadr: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    let graph = tp.graph()?;
+    let old_sr = actor.sr_context();
+    let mut local = *factors;
+    let mut reset_units = false;
+    let bld = TopoBuilder::new();
+    let mut parts: Vec<TopoShape> = Vec::new();
+
+    let mut reps: Vec<EntityId> = Vec::new();
+    let mut shareds = graph.shareds(mdadr);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("SHAPE_REPRESENTATION")
+            || (ty.contains("REPRESENTATION")
+                && !ty.contains("RELATIONSHIP")
+                && !ty.contains("CONTEXT"))
+        {
+            reps.push(sub);
+        }
+        shareds.next();
+    }
+
+    for a_repr in reps.into_iter().take(2) {
+        if old_sr.is_none() || Some(a_repr) != old_sr {
+            // Context-of-items compare residual: PrepareUnits when SR context differs.
+            actor.prepare_units(Some(a_repr), tp, &mut local);
+            reset_units = true;
+        }
+        let binder = if tp.find(a_repr).is_none() {
+            let ty = actor.type_name(tp, a_repr).to_ascii_uppercase();
+            if ty.contains("SHAPE_REPRESENTATION") {
+                transfer_shape_representation(actor, a_repr, tp, &local, false)
+            } else {
+                None
+            }
+        } else {
+            tp.find(a_repr)
+        };
+        if let Some(sh) = shape_result_from_binder(binder.as_deref()) {
+            parts.push(sh);
+        }
+    }
+
+    actor.set_sr_context(old_sr);
+    if old_sr.is_none() || reset_units {
+        actor.prepare_units(old_sr, tp, &mut local);
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+    let shape = if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        bld.make_compound_of(&parts).0
+    };
+    let binder = shape_binder(shape);
+    tp.bind(mdadr, binder.clone());
+    Some(binder)
+}
+
+/// `TransferEntity(ConstructiveGeometryRepresentationRelationship)` (`cxx:1437-1502`).
+fn transfer_cgrr(
+    actor: &ActorRead,
+    cgrr: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    use occt_core::gp::{GpAx3, GpPln};
+    use occt_core::CONFUSION;
+    use occt_geom::GeomPlane;
+    use occt_topo::brep_lib_make_face::make_face_from_surface;
+
+    let graph = tp.graph()?;
+    let old_sr = actor.sr_context();
+    let mut local = *factors;
+    let mut reset_units = false;
+    let bld = TopoBuilder::new();
+    let mut parts: Vec<TopoShape> = Vec::new();
+
+    let mut creps: Vec<EntityId> = Vec::new();
+    let mut shareds = graph.shareds(cgrr);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("CONSTRUCTIVE_GEOMETRY_REPRESENTATION")
+            || (ty.contains("REPRESENTATION")
+                && !ty.contains("RELATIONSHIP")
+                && !ty.contains("CONTEXT"))
+        {
+            creps.push(sub);
+        }
+        shareds.next();
+    }
+
+    for a_crepr in creps.into_iter().take(2) {
+        if old_sr.is_none() || Some(a_crepr) != old_sr {
+            actor.prepare_units(Some(a_crepr), tp, &mut local);
+            reset_units = true;
+        }
+        let mut items = graph.shareds(a_crepr);
+        items.start();
+        while items.more() {
+            let item = items.value();
+            let ity = actor.type_name(tp, item).to_ascii_uppercase();
+            if ity.contains("AXIS2_PLACEMENT") {
+                if let Some(ax2) = super::transform::axis_from_entity(actor, tp, item, &local) {
+                    let plane = GeomPlane::new(GpPln::new(GpAx3::from_ax2(&ax2)));
+                    let face: TopoShape =
+                        make_face_from_surface(std::sync::Arc::new(plane), CONFUSION).into();
+                    let axisbinder = shape_binder(face.clone());
+                    tp.bind(item, axisbinder);
+                    parts.push(face);
+                }
+            }
+            items.next();
+        }
+    }
+
+    actor.set_sr_context(old_sr);
+    if old_sr.is_none() || reset_units {
+        actor.prepare_units(old_sr, tp, &mut local);
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+    let shape = if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        bld.make_compound_of(&parts).0
+    };
+    let binder = shape_binder(shape);
+    tp.bind(cgrr, binder.clone());
+    Some(binder)
 }
 
 fn old_way(

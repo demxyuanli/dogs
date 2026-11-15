@@ -190,7 +190,7 @@ pub(crate) fn compute_srrwt(
 }
 
 /// `StepToGeom::MakeAxis2Placement` via typed `StepGeom_Axis2Placement3d`.
-fn axis_from_entity(
+pub(crate) fn axis_from_entity(
     actor: &ActorRead,
     tp: &TransientProcess,
     ent: EntityId,

@@ -23,6 +23,9 @@ pub struct StepInterfaceModel {
     pub slot_to_file: HashMap<i32, usize>,
     /// File entity id -> model slot (1-based).
     pub file_to_slot: HashMap<usize, i32>,
+    /// `HeaderSection_FileName::PreprocessorVersion` from the physical HEADER
+    /// (`STEPControl_ActorRead.cxx:386`).
+    pub preprocessor_version: Option<String>,
 }
 
 impl std::fmt::Debug for StepInterfaceModel {
@@ -36,6 +39,13 @@ impl std::fmt::Debug for StepInterfaceModel {
 
 impl StepInterfaceModel {
     pub fn from_records(records: HashMap<usize, Record>) -> Self {
+        Self::from_records_with_header(records, None)
+    }
+
+    pub fn from_records_with_header(
+        records: HashMap<usize, Record>,
+        preprocessor_version: Option<String>,
+    ) -> Self {
         let typed = decode_step_geom_handles(&records);
         let mut table = ModelTable::new();
         let mut ids: Vec<usize> = records.keys().copied().collect();
@@ -77,6 +87,7 @@ impl StepInterfaceModel {
             records,
             slot_to_file,
             file_to_slot,
+            preprocessor_version,
         }
     }
 

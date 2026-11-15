@@ -2,6 +2,7 @@
 
 use crate::if_select::graph::EntityId;
 use crate::if_select::interface::Static;
+use crate::step::step_model::StepInterfaceModel;
 use crate::transfer::binder::BinderHandle;
 use crate::transfer::process::TransientProcess;
 use crate::xs_algo::ShapeProcessor;
@@ -32,17 +33,25 @@ pub(crate) fn transfer(
         a_local_factors.solid_angle_factor,
     );
 
-    // I-DEAS preprocessor detection (`cxx:380-403`) — header FILE_NAME residual
-    // without typed header entities; scan type names for FILE_NAME.
-    for i in 1..=model.nb_entities() {
-        let ty = model.type_name(i).to_ascii_uppercase();
-        if ty.contains("FILE_NAME") {
-            // Content residual; mark I-DEAS when static hints so.
-            if Static::cval("read.step.ideas")
-                .to_ascii_uppercase()
-                .contains("ON")
-            {
+    // I-DEAS preprocessor detection (`cxx:380-403`):
+    // HeaderSection_FileName::PreprocessorVersion Search("I-DEAS").
+    if let Some(step) = model.as_any().downcast_ref::<StepInterfaceModel>() {
+        if let Some(pp) = step.preprocessor_version.as_deref() {
+            if pp.to_ascii_uppercase().contains("I-DEAS") {
                 actor.nm_tool_mut().set_ideas_case(true);
+            }
+        }
+    } else {
+        // Fallback when model is not StepInterfaceModel: scan type names.
+        for i in 1..=model.nb_entities() {
+            let ty = model.type_name(i).to_ascii_uppercase();
+            if ty.contains("FILE_NAME") {
+                if Static::cval("read.step.ideas")
+                    .to_ascii_uppercase()
+                    .contains("ON")
+                {
+                    actor.nm_tool_mut().set_ideas_case(true);
+                }
             }
         }
     }

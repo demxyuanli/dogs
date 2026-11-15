@@ -12,7 +12,7 @@ use crate::step::transfer::Record;
 /// Cascade length unit for `ComputeFactors` (`cxx:424-428`); millimetres.
 const CASCADE_UNIT: f64 = 1.0;
 
-/// `STEPConstruct_UnitContext` state after `ComputeFactors`.
+/// `STEPConstruct_UnitContext` state after `ComputeFactors` / `ComputeTolerance`.
 #[derive(Debug, Clone)]
 pub struct UnitContext {
     length_factor: f64,
@@ -20,6 +20,10 @@ pub struct UnitContext {
     solid_angle_factor: f64,
     has_length: bool,
     has_plane_angle: bool,
+    /// `hasUncertainty` (`cxx:54`, `ComputeTolerance`).
+    has_uncertainty: bool,
+    /// `theUncertainty` (`cxx:56` RealLast until lowered by ComputeTolerance).
+    uncertainty: f64,
     status: i32,
 }
 
@@ -32,6 +36,8 @@ impl Default for UnitContext {
             solid_angle_factor: 1.0,
             has_length: false,
             has_plane_angle: false,
+            has_uncertainty: false,
+            uncertainty: f64::MAX,
             status: 0,
         }
     }
@@ -62,8 +68,33 @@ impl UnitContext {
         self.has_plane_angle
     }
 
+    pub fn has_uncertainty(&self) -> bool {
+        self.has_uncertainty
+    }
+
+    pub fn uncertainty(&self) -> f64 {
+        self.uncertainty
+    }
+
     pub fn status(&self) -> i32 {
         self.status
+    }
+
+    /// `StatusMessage` (`cxx:601-640`).
+    pub fn status_message(status: i32) -> &'static str {
+        match status {
+            0 => "",
+            1 => "No GlobalUnitAssignedContext, default taken",
+            2 => "No LengthMeasureWithUnit, default taken",
+            3 => "No SiUnit for LengthMeasure undefined, default taken",
+            4 => "No PlaneAngleMeasureWithUnit, default taken",
+            5 => "No SiUnit for PlaneAngleMeasure undefined, default taken",
+            6 => "No SolidAngleMeasureWithUnit, default taken",
+            7 => "No SiUnit for SolidAngleMeasure undefined, default taken",
+            11 => "SiUnitName not recognized",
+            40 => "No GlobalUncertaintyAssignedContext",
+            _ => "UnitContext status",
+        }
     }
 
     /// `ConvertSiPrefix` (`cxx:210-250`).
@@ -161,6 +192,57 @@ impl UnitContext {
         self.status
     }
 
+    /// `ComputeTolerance` (`STEPConstruct_UnitContext.cxx:480-541`).
+    ///
+    /// Walks `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` uncertainty measures and
+    /// keeps the minimum length-unit uncertainty (caller multiplies by
+    /// `LengthFactor`).
+    pub fn compute_tolerance(
+        &mut self,
+        records: &HashMap<usize, Record>,
+        context_id: usize,
+    ) -> i32 {
+        self.has_uncertainty = false;
+        let Some(rec) = records.get(&context_id) else {
+            self.status = 40;
+            return 40;
+        };
+        let uncertainties = context_uncertainty_ids(rec);
+        if uncertainties.is_empty() && !context_has_uncertainty_member(rec) {
+            self.status = 40;
+            return 40;
+        }
+        for uid in uncertainties {
+            let Some(umwu) = records.get(&uid) else {
+                continue;
+            };
+            let Some(value) = uncertainty_value(umwu) else {
+                continue;
+            };
+            let Some(unit_id) = uncertainty_unit_ref(umwu) else {
+                continue;
+            };
+            let Some(unit) = records.get(&unit_id) else {
+                continue;
+            };
+            // `cxx:506-536`: SiUnitAndLengthUnit or ConversionBasedUnitAndLengthUnit.
+            if !unit
+                .members
+                .iter()
+                .any(|(t, _)| type_upper(t) == "LENGTH_UNIT")
+                && type_upper(&unit.type_name) != "LENGTH_UNIT"
+            {
+                continue;
+            }
+            if self.uncertainty > value {
+                self.uncertainty = value;
+            }
+            self.has_uncertainty = true;
+        }
+        self.status = 0;
+        0
+    }
+
     /// Factor for a MEASURE_WITH_UNIT / ReprItemAndMeasureWithUnit entity
     /// (`STEPCAFControl_Reader.cxx:4571-4585` pattern).
     pub fn factor_for_measure(
@@ -221,6 +303,68 @@ fn context_unit_ids(rec: &Record) -> Vec<usize> {
         return crate::step::dim_tol::parse_util::ref_or_list(rec.args.first().map(String::as_str));
     }
     Vec::new()
+}
+
+fn context_has_guac_member(rec: &Record) -> bool {
+    rec.members
+        .iter()
+        .any(|(t, _)| type_upper(t) == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
+        || type_upper(&rec.type_name).contains("GLOBAL_UNIT_ASSIGNED_CONTEXT")
+}
+
+fn context_has_uncertainty_member(rec: &Record) -> bool {
+    rec.members
+        .iter()
+        .any(|(t, _)| type_upper(t) == "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")
+        || type_upper(&rec.type_name).contains("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")
+}
+
+fn context_uncertainty_ids(rec: &Record) -> Vec<usize> {
+    for (ty, args) in &rec.members {
+        if type_upper(ty) == "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT" {
+            return crate::step::dim_tol::parse_util::ref_or_list(args.first().map(String::as_str));
+        }
+    }
+    if type_upper(&rec.type_name).contains("GLOBAL_UNCERTAINTY") {
+        return crate::step::dim_tol::parse_util::ref_or_list(rec.args.first().map(String::as_str));
+    }
+    Vec::new()
+}
+
+fn uncertainty_value(rec: &Record) -> Option<f64> {
+    if let Some(v) = rec.args.first().and_then(|a| measure_value(a)) {
+        return Some(v);
+    }
+    for (ty, args) in &rec.members {
+        if type_upper(ty).contains("MEASURE_WITH_UNIT") || type_upper(ty).contains("UNCERTAINTY") {
+            if let Some(v) = args.first().and_then(|a| measure_value(a)) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn uncertainty_unit_ref(rec: &Record) -> Option<usize> {
+    if let Some(u) = opt_ref(rec.args.get(1).map(String::as_str)) {
+        return Some(u);
+    }
+    for (ty, args) in &rec.members {
+        if type_upper(ty).contains("MEASURE_WITH_UNIT") || type_upper(ty).contains("UNCERTAINTY") {
+            return opt_ref(args.get(1).map(String::as_str));
+        }
+    }
+    None
+}
+
+/// True when the representation context carries a GUAC member (`cxx:2316-2338`).
+pub fn context_has_guac(rec: &Record) -> bool {
+    context_has_guac_member(rec)
+}
+
+/// True when the representation context carries uncertainty (`cxx:2331-2338`).
+pub fn context_has_uncertainty(rec: &Record) -> bool {
+    context_has_uncertainty_member(rec)
 }
 
 fn measure_unit_ref(rec: &Record) -> Option<usize> {
