@@ -77,25 +77,26 @@ pub(in crate::shhealing) fn split_wire(face: &Face, wire: &Wire) -> Vec<Wire> {
             };
             if closed {
                 // cxx:294-298: `BRep_Tool::CurveOnSurface(E1/E2, face, a/b)`.
-                let c1 = crate::boptools_2d::curve_on_surface_oriented(&e1, face, false)
-                    .map(|(pc, a, _b)| (pc, a));
-                let c2 = crate::boptools_2d::curve_on_surface_oriented(&e2, face, false)
-                    .map(|(pc, _a, b)| (pc, b));
-                let (Some((curve1, mut a1)), Some((curve2, mut b2))) = (c1, c2) else {
+                let c1 = crate::boptools_2d::curve_on_surface_oriented(&e1, face, false);
+                let c2 = crate::boptools_2d::curve_on_surface_oriented(&e2, face, false);
+                let (Some((curve1, mut a1, b1)), Some((curve2, a2, mut b2))) = (c1, c2) else {
                     abandoned = true; // cxx:299-302
                     break;
                 };
-                // cxx:305-312: a reversed edge is evaluated at its other end.
+                // cxx:305-312: evaluate FirstVertex of E1 and LastVertex of E2
+                // on the geometric pcurve ranges from CurveOnSurface (not the
+                // curve's own First/LastParameter).
                 if e1.0.orientation() == Orientation::Reversed {
-                    a1 = curve1.last_parameter();
+                    a1 = b1;
                 }
                 if e2.0.orientation() == Orientation::Reversed {
-                    b2 = curve2.first_parameter();
+                    b2 = a2;
                 }
                 let p0 = curve1.d0(a1); // cxx:313
                 let p1 = curve2.d0(b2); // cxx:314
                 // cxx:315-318: `GeomAdaptor_Surface::UResolution/VResolution`
-                // times two, against the larger endpoint tolerance.
+                // times two, against the larger endpoint tolerance. OCCT
+                // compares SquareDistance to the linear maxResolution.
                 let (Some(surf), Some(vv0), Some(vv1)) =
                     (BRepTool::face_surface(face), v0.as_ref(), v1.as_ref())
                 else {

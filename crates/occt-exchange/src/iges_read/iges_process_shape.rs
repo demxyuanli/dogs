@@ -333,13 +333,9 @@ fn perform_face(
                         split_loop_wires(rf);
                     }
                 }
-                if removed_segment {
-                    for rf in &sub_faces {
-                        split_face_after_removed_segment(rf, ctx);
-                    }
-                }
+                // `cxx:640-683` NeedCheckSplitWire lives inside fix_face_second_part.
                 for rf in &sub_faces {
-                    fix_face_second_part(&mut sff, rf);
+                    fix_face_second_part(&mut sff, rf, removed_segment);
                 }
                 for rf in &sub_faces {
                     trace_face_wires("face-post-seam", rf);
@@ -348,8 +344,8 @@ fn perform_face(
             }
         }
     }
-    // `cxx:508-627` on the unsplit face, then `cxx:629-674` when a segment
-    // was removed, then `cxx:676-716`.
+    // `cxx:508-627` on the unsplit face, then `cxx:640-683` when a segment
+    // was removed, then `cxx:686-716` — SplitWire is inside fix_face_second_part.
     let mut removed_segment = false;
     for mut wire in wires_stored_on_face(&face) {
         if manifold_edge_count(&wire) == 0 {
@@ -364,10 +360,7 @@ fn perform_face(
     if face_modes.need_fix_loop_wires() {
         split_loop_wires(&face);
     }
-    if removed_segment {
-        split_face_after_removed_segment(&face, ctx);
-    }
-    let res = fix_face_second_part(&mut sff, &face);
+    let res = fix_face_second_part(&mut sff, &face, removed_segment);
     for f in sub_faces_of(&res) {
         trace_face_wires("face-post-second-part", &f);
     }
@@ -462,11 +455,27 @@ fn drop_empty_manifold_wires(face: &Face) {
     }
 }
 
-/// `ShapeFix_Face::Perform` second-part loop (`ShapeFix_Face.cxx:676-716`).
-fn fix_face_second_part(sff: &mut ShapeFixFace, face: &Face) -> TopoShape {
-    let face = fix_face_wire_pairs(sff, face);
+/// `ShapeFix_Face::Perform` second-part loop (`ShapeFix_Face.cxx:640-716`):
+/// `NeedCheckSplitWire` / `SplitWire` (`cxx:640-683`) then wire pairs /
+/// orientation / natural bound / split face.
+fn fix_face_second_part(
+    sff: &mut ShapeFixFace,
+    face: &Face,
+    need_check_split_wire: bool,
+) -> TopoShape {
+    let mut face = face.clone();
+    // cxx:640-683.
+    if need_check_split_wire && split_face_after_removed_segment(&face, &mut sff.context) {
+        sff.status |= 0x0080; // ShapeExtend_DONE8
+        let applied = sff.context.apply(&face.0);
+        if applied.is_face() {
+            face = Face(applied);
+        }
+        sff.face = Some(face.clone());
+    }
+    let face = fix_face_wire_pairs(sff, &face);
     let face = fix_face_orientation(sff, &face);
-    // `BRepTools::Update(myFace)` (`cxx:700`) only drops the cached
+    // `BRepTools::Update(myFace)` (`cxx:711`) only drops the cached
     // triangulation. None is stored at transfer time.
     let mut need_split = true;
     sff.face = Some(face.clone());

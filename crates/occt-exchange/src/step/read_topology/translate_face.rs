@@ -336,14 +336,18 @@ impl<'a> Resolver<'a> {
                     Vec::new()
                 };
                 if !sub_faces.is_empty() {
+                    // `cxx:517` / `:587-590`: `NeedCheckSplitWire` when any
+                    // wire's second round reports `StatusRemovedSegment`.
+                    let mut need_check_split_wire = false;
                     for rf in &sub_faces {
                         for mut w in wires_stored_on_face(rf) {
-                            occt_topo::shhealing::perform_wire_second_round(
+                            let round = occt_topo::shhealing::perform_wire_second_round(
                                 &mut w,
                                 rf,
                                 wire_preci,
                                 &second_round,
                             );
+                            need_check_split_wire |= round.removed_segment;
                         }
                     }
                     // `ShapeFix_Face::Perform`'s `FixLoopWire`
@@ -357,13 +361,13 @@ impl<'a> Resolver<'a> {
                         }
                     }
                     // `ShapeFix_Face::Perform`'s second-part loop
-                    // (`ShapeFix_Face.cxx:676-716`) runs on every face of
+                    // (`ShapeFix_Face.cxx:640-716`) runs on every face of
                     // `myResult`, substituting the rebuilt faces through the
                     // shared context (`cxx:1639-1641`, `cxx:917`, `cxx:1098`).
                     let mut healed: Vec<occt_topo::shape::TopoShape> =
                         Vec::with_capacity(sub_faces.len());
                     for rf in &sub_faces {
-                        let h = fix_face_second_part(&mut sff, rf);
+                        let h = fix_face_second_part(&mut sff, rf, need_check_split_wire);
                         healed.push(h);
                     }
                     let split_happened = healed
@@ -425,21 +429,26 @@ impl<'a> Resolver<'a> {
             .filter(|s| s.shape_type() == occt_topo::abs::ShapeType::Face)
             .map(occt_topo::shape::Face)
             .unwrap_or_else(|| face.clone());
+        // `cxx:517` / `:587-590`: `NeedCheckSplitWire` when any wire reports
+        // `StatusRemovedSegment`.
+        let mut need_check_split_wire = false;
         for mut w in wires_stored_on_face(&second_face) {
-            occt_topo::shhealing::perform_wire_second_round(
+            let round = occt_topo::shhealing::perform_wire_second_round(
                 &mut w,
                 &second_face,
                 wire_preci,
                 &second_round,
             );
+            need_check_split_wire |= round.removed_segment;
         }
         if face_modes.need_fix_loop_wires() {
             occt_topo::shhealing::split_loop_wires(&second_face);
         }
-        // `ShapeFix_Face::Perform`'s second-part loop (`ShapeFix_Face.cxx:676-716`):
-        // the wire steps (`cxx:676-685`), `FixOrientation` (`cxx:687-697`),
-        // `FixAddNaturalBound` (`cxx:702-708`) and `FixSplitFace` (`cxx:710-716`).
-        let res = fix_face_second_part(&mut sff, &face);
+        // `ShapeFix_Face::Perform`'s second-part loop (`ShapeFix_Face.cxx:640-716`):
+        // `NeedCheckSplitWire` / `SplitWire` (`cxx:640-683`), wire steps
+        // (`cxx:686-696`), `FixOrientation` (`cxx:698-708`),
+        // `FixAddNaturalBound` (`cxx:713-719`) and `FixSplitFace` (`cxx:721-727`).
+        let res = fix_face_second_part(&mut sff, &face, need_check_split_wire);
         // `ShapeFix_Face::Perform`'s tail (`ShapeFix_Face.cxx:722-736`):
         // `SetPrecision(aSavPreci)` (a no-op here — the port never mutated the
         // tool's precision, only the value passed to the wire rounds), then one

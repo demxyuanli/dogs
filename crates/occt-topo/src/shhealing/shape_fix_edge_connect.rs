@@ -9,6 +9,7 @@ use occt_geom::Curve;
 
 use crate::abs::{Orientation, ShapeType};
 use crate::brep_tool::BRepTool;
+use crate::builder::TopoBuilder;
 use crate::shape::{Edge, TopoShape, Vertex};
 use crate::tgeometry::{GeometryRegistry, VertexGeom};
 use crate::shhealing::wire_fix::{first_vertex, last_vertex};
@@ -187,10 +188,45 @@ impl ShapeFixEdgeConnect {
                 },
             );
 
-            // UNPORTED: full `B.Remove` / `B.Add` vertex rebinding on each edge
-            // (`ShapeFix_EdgeConnect.cxx:294-348`) when the shared vertex is not
-            // already the edge endpoint TShape — requires mutating edge child
-            // lists in place. Positions and tolerances are updated above.
+            // cxx:293-348: iterate edges, Replace vertices via Remove/Add.
+            let builder = TopoBuilder::new();
+            for (the_vertex, the_edge) in &list {
+                let mut edge = the_edge.clone();
+                edge.0.set_orientation(Orientation::Forward); // cxx:302
+                let (start, end) = edge_vertices(&edge);
+                let use_start = start
+                    .as_ref()
+                    .is_some_and(|s| is_same(&s.0, &the_vertex.0));
+                let use_end = end.as_ref().is_some_and(|s| is_same(&s.0, &the_vertex.0));
+                // cxx:308-316: start preferred for closed edges.
+                let Some(old_vertex) = (if use_start { start } else { end }) else {
+                    continue;
+                };
+                // cxx:318-330.
+                let mut new_vertex = shared_vertex.clone();
+                if use_start {
+                    new_vertex.0.set_orientation(Orientation::Forward);
+                } else {
+                    new_vertex.0.set_orientation(Orientation::Reversed);
+                }
+                if is_same(&old_vertex.0, &new_vertex.0) {
+                    continue; // cxx:331
+                }
+                // cxx:334-346.
+                let freeflag = edge.0.free();
+                edge.0.set_free(true);
+                builder.remove(&mut edge.0, &old_vertex.0);
+                builder.add(&mut edge.0, &new_vertex.0);
+                if use_start && use_end {
+                    let mut old_rev = old_vertex.clone();
+                    old_rev.0.set_orientation(Orientation::Reversed);
+                    let mut new_rev = new_vertex.clone();
+                    new_rev.0.set_orientation(Orientation::Reversed);
+                    builder.remove(&mut edge.0, &old_rev.0);
+                    builder.add(&mut edge.0, &new_rev.0);
+                }
+                edge.0.set_free(freeflag);
+            }
         }
         self.clear();
     }

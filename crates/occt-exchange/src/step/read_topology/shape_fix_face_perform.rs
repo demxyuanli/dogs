@@ -1,6 +1,9 @@
 //! `ShapeFix_Face::Perform` second-part loop and the `TopoDS_Iterator` helpers it uses, with the `ShapeBuild_ReShape` orientation restore. Source: `ShapeFix_Face.cxx:365-716`, `ShapeBuild_ReShape.cxx:317`.
 use super::*;
 
+use occt_topo::shape_fix_compose_shell::ReShape;
+use occt_topo::shhealing::split_face_after_removed_segment;
+
 /// Direct child edges of a wire **without** composing the wire orientation
 /// (`TopoDS_Iterator` with `cumOri=false`). Used for `TranslateEdgeLoop`
 /// SelectForwardSeam `EdgeO` (`cxx:700`).
@@ -57,50 +60,83 @@ pub(super) fn fix_face_orientation(sff: &mut occt_topo::shhealing::ShapeFixFace,
 }
 
 /// `ShapeFix_Face::Perform`'s second-part loop, the wire steps that precede
-/// `FixOrientation` (`ShapeFix_Face.cxx:676-685`): `FixWiresTwoCoincEdges`
-/// (`cxx:676-679`) then, under `NeedFix(myFixIntersectingWiresMode)`,
-/// `FixIntersectingWires` (`cxx:680-685`).
+/// `FixOrientation` (`ShapeFix_Face.cxx:686-696`): `FixWiresTwoCoincEdges`
+/// (`cxx:686-689`) then, under `NeedFix(myFixIntersectingWiresMode)`,
+/// `FixIntersectingWires` (`cxx:691-696`).
 ///
 /// Both substitutes rebuild the face and record `Context()->Replace`
 /// (`cxx:2894`, `cxx:2526`), so the current face has to be taken back off the
 /// tool before `FixOrientation` runs on it.
 pub(super) fn fix_face_wire_pairs(sff: &mut occt_topo::shhealing::ShapeFixFace, face: &Face) -> Face {
     sff.face = Some(face.clone()); // cxx:505
-    sff.fix_wires_two_coinc_edges(); // cxx:676-679, `ShapeExtend_DONE7`
+    sff.fix_wires_two_coinc_edges(); // cxx:686-689, `ShapeExtend_DONE7`
     if sff.modes.need_fix_intersecting_wires() {
-        sff.fix_intersecting_wires(); // cxx:680-685, `ShapeExtend_DONE6`
+        sff.fix_intersecting_wires(); // cxx:691-696, `ShapeExtend_DONE6`
     }
     sff.face.clone().unwrap_or_else(|| face.clone())
 }
 
+/// `NeedCheckSplitWire` / file-local `SplitWire` (`ShapeFix_Face.cxx:640-683`).
+/// Called only when some wire's `FixSelfIntersection` removed a segment
+/// (`StatusRemovedSegment`, `cxx:587-590`). Replaces the face when
+/// `SplitWire` produces more wires than the face had (`cxx:671-682`).
+fn need_check_split_wire(
+    sff: &mut occt_topo::shhealing::ShapeFixFace,
+    face: &Face,
+) -> Face {
+    if !split_face_after_removed_segment(face, &mut sff.context) {
+        return face.clone();
+    }
+    // cxx:681-682: `myStatus |= DONE8`; `myFace = tmpFace`.
+    sff.status |= 0x0080; // ShapeExtend_DONE8
+    let applied = sff.context.apply(&face.0);
+    let face = if applied.is_face() {
+        Face(applied)
+    } else {
+        face.clone()
+    };
+    sff.face = Some(face.clone());
+    face
+}
+
 /// `ShapeFix_Face::Perform`'s second-part loop for one face of `myResult`
-/// (`ShapeFix_Face.cxx:676-716`): the intersected-wire pair steps
-/// (`cxx:676-685`), `FixOrientation(MapWires)` (`cxx:687-697`),
-/// `FixAddNaturalBound` (`cxx:702-708`, whose `true` turns `NeedSplit` off) and
-/// `FixSplitFace` (`cxx:710-716`, gated on `NeedFix(myFixSplitFaceMode)`,
-/// `NeedSplit` and `MapWires.Extent() > 1`).
+/// (`ShapeFix_Face.cxx:640-716`): `NeedCheckSplitWire` / `SplitWire`
+/// (`cxx:640-683`), the intersected-wire pair steps (`cxx:686-696`),
+/// `FixOrientation(MapWires)` (`cxx:698-708`), `FixAddNaturalBound`
+/// (`cxx:713-719`, whose `true` turns `NeedSplit` off) and `FixSplitFace`
+/// (`cxx:721-727`, gated on `NeedFix(myFixSplitFaceMode)`, `NeedSplit` and
+/// `MapWires.Extent() > 1`).
+///
+/// `need_check_split_wire` is the local flag set when the second wire round
+/// reported `StatusRemovedSegment` (`cxx:587-590`, `:517`).
 ///
 /// Returns `myResult` for this face, which `FixSplitFace` replaces by a
 /// compound (`cxx:2993`); every other step keeps it a face.
 ///
-/// UNPORTED: `NeedCheckSplitWire` / `SplitWire` (`cxx:629-674`) and the first
-/// wire round (`cxx:365-480`, `ShapeFix_Wire::Perform`) run in the caller, on
-/// the substituted wire data.
+/// The first wire round (`cxx:365-480`, `ShapeFix_Wire::Perform`) runs in the
+/// caller, on the substituted wire data.
 pub(super) fn fix_face_second_part(
     sff: &mut occt_topo::shhealing::ShapeFixFace,
     face: &Face,
+    need_check_split_wire_flag: bool,
 ) -> occt_topo::shape::TopoShape {
-    let face = fix_face_wire_pairs(sff, face); // cxx:676-685
-    let face = fix_face_orientation(sff, &face); // cxx:687-697
-    // cxx:700: `BRepTools::Update(myFace)` is a no-op in the port.
-    // cxx:702-708.
+    // cxx:640-683.
+    let face = if need_check_split_wire_flag {
+        need_check_split_wire(sff, face)
+    } else {
+        face.clone()
+    };
+    let face = fix_face_wire_pairs(sff, &face); // cxx:686-696
+    let face = fix_face_orientation(sff, &face); // cxx:698-708
+    // cxx:711: `BRepTools::Update(myFace)` is a no-op in the port.
+    // cxx:713-719.
     let mut need_split = true;
     sff.face = Some(face.clone());
     if sff.fix_add_natural_bound() {
         need_split = false;
     }
     let face = sff.face.clone().unwrap_or(face);
-    // cxx:710-716.
+    // cxx:721-727.
     if sff.modes.need_fix_split_face() && need_split && sff.map_wires.len() > 1 {
         sff.face = Some(face.clone());
         if sff.fix_split_face() {
