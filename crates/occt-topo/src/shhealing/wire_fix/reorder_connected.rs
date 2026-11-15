@@ -49,6 +49,15 @@ pub(crate) fn stored_manifold_edges(wire: &Wire) -> Vec<Edge> {
 /// `ShapeAnalysis_Wire.cxx:617-621` (a missing edge vertex), for which the
 /// caller sees ReorderOK = true and status 0.
 pub(in crate::shhealing) fn build_wire_order_3d(wire: &Wire) -> Option<(WireOrder, Vec<Edge>)> {
+    build_wire_order_3d_closed(wire, false)
+}
+
+/// Same as [`build_wire_order_3d`] with `ShapeFix_Wire::ClosedWireMode`
+/// passed to `WireOrder::Perform(isClosed)` (`ShapeAnalysis_Wire.cxx:667`).
+pub(in crate::shhealing) fn build_wire_order_3d_closed(
+    wire: &Wire,
+    closed: bool,
+) -> Option<(WireOrder, Vec<Edge>)> {
     let stored = stored_manifold_edges(wire);
     if stored.len() < 2 {
         return None;
@@ -60,7 +69,7 @@ pub(in crate::shhealing) fn build_wire_order_3d(wire: &Wire) -> Option<(WireOrde
         };
         order.add_edge_xyz(BRepTool::vertex_point(&v1), BRepTool::vertex_point(&v2));
     }
-    order.perform();
+    order.perform_closed(closed);
     Some((order, stored))
 }
 
@@ -80,7 +89,13 @@ pub fn check_order_3d(wire: &Wire) -> bool {
 /// wire in 3D. Returns (ReorderOK, `ShapeAnalysis_WireOrder::Status`);
 /// `Reversed` is the `myStatusReorder` DONE3 case of `cxx:524-527`.
 pub fn fix_reorder_wire_3d(wire: &Wire) -> (bool, WireOrderStatus) {
-    let Some((order, stored)) = build_wire_order_3d(wire) else {
+    fix_reorder_wire_3d_closed(wire, false)
+}
+
+/// `FixReorder` with `ClosedWireMode` (`ShapeFix_Wire.cxx:500` /
+/// `TranslateCompositeCurve.cxx:305-306`).
+pub fn fix_reorder_wire_3d_closed(wire: &Wire, closed: bool) -> (bool, WireOrderStatus) {
+    let Some((order, stored)) = build_wire_order_3d_closed(wire, closed) else {
         return (true, WireOrderStatus::Same);
     };
     let status = order.status();
