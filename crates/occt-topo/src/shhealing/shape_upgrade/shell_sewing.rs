@@ -1,12 +1,11 @@
 //! `ShapeUpgrade_ShellSewing`
 //! (`ShapeUpgrade_ShellSewing.cxx`, ~138 lines).
 
-use occt_core::precision::CONFUSION;
-
 use crate::abs::ShapeType;
 use crate::brep_builder_api_sewing::Sewing;
 use crate::shape::TopoShape;
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
+use crate::shhealing::shape_analysis_shape_tolerance::ShapeAnalysisShapeTolerance;
 use crate::topo_tools::explorer_shapes;
 
 /// `ShapeUpgrade_ShellSewing`.
@@ -80,9 +79,9 @@ impl ShellSewing {
             return shape.clone();
         }
         let use_tol = if tol <= 0.0 {
-            // UNPORTED: `ShapeAnalysis_ShapeTolerance` mean face tol (`cxx:122-128`);
-            // fall back to Confusion.
-            CONFUSION
+            // `ShapeAnalysis_ShapeTolerance::Tolerance(shape, 0)` (`cxx:127-128`).
+            let mut stu = ShapeAnalysisShapeTolerance::new();
+            stu.tolerance(shape, 0, ShapeType::Shape)
         } else {
             tol
         };

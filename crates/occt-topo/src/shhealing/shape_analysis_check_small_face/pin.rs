@@ -1,12 +1,14 @@
 //! Pin-face / pin-edge checks for `ShapeAnalysis_CheckSmallFace`.
 
+use crate::builder::TopoBuilder;
 use crate::brep_tool::BRepTool;
-use crate::shape::{Edge, Face};
+use crate::meshing::wire_order::WireOrder;
+use crate::shape::{Edge, Face, Wire};
 use crate::shape_extend::{SHAPEEXTEND_DONE, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_DONE3};
 use crate::shhealing::shape_analysis_curve;
+use crate::shhealing::shape_analysis_wire::ShapeAnalysisWire;
 use crate::shhealing::wire_fix::{first_vertex, last_vertex};
-use crate::topo_tools::{edges_of, wires_of_face};
-
+use crate::topo_tools::{edges_of, edges_of_wire, wires_of_face};
 
 use super::helpers::{
     check_poles, is_elementary_surface, iso_stat, surface_poles,
@@ -154,10 +156,6 @@ impl ShapeAnalysisCheckSmallFace {
     }
 
     /// `CheckPinFace` (`cxx:1065-1197`).
-    ///
-    /// UNPORTED: full `ShapeAnalysis_WireOrder` reorder of the outer wire
-    /// (`cxx:1075-1095`) when `WireOrder` 3D mode is unavailable on this face;
-    /// the edge walk still runs on explorer order.
     pub fn check_pin_face(
         &mut self,
         face: &Face,
@@ -167,6 +165,39 @@ impl ShapeAnalysisCheckSmallFace {
         if wires.is_empty() {
             return None;
         }
+        // `cxx:1071-1095`: WireOrder rebuild of the first face wire into a
+        // local `ShapeExtend_WireData`. OCCT then walks `TopExp_Explorer(F,
+        // EDGE)` (`cxx:1101`), not `theCurWire`, so the rebuild is retained for
+        // TRUE control flow and the edge walk stays on the face.
+        let the_cur_wire = &wires[0];
+        let mut wi = WireOrder::new();
+        let mut sfw = ShapeAnalysisWire::new();
+        sfw.load(the_cur_wire);
+        // `CheckOrder(wi)` defaults: isClosed=true, mode3d=true, modeBoth=false.
+        sfw.check_order_into(&mut wi, true, true, false);
+        let sbwd = edges_of_wire(the_cur_wire);
+        let nb = wi.nb_edges();
+        let mut newedges: Vec<Edge> = Vec::with_capacity(nb);
+        for i in 1..=nb {
+            // `sbwd->Edge(wi.Ordered(i))` (`cxx:1086`): negative Ordered reverses.
+            let signed = wi.ordered(i);
+            let idx = signed.unsigned_abs() as usize;
+            if idx == 0 || idx > sbwd.len() {
+                continue;
+            }
+            let mut e = sbwd[idx - 1].clone();
+            if signed < 0 {
+                e.0.reverse();
+            }
+            newedges.push(e);
+        }
+        let builder = TopoBuilder::new();
+        let mut rebuilt = Wire::new();
+        for e in &newedges {
+            builder.add_edge(&mut rebuilt, e);
+        }
+        let _the_cur_wire = rebuilt;
+
         let mut coef1 = 0.0;
         let mut the_first: Option<Edge> = None;
         let mut i = 1i32;

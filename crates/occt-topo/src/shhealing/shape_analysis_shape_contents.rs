@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use occt_core::toploc::TopLocLocation;
 
 use crate::abs::ShapeType;
+use crate::boptools_2d::curve_on_surface_oriented;
 use crate::brep_tool::BRepTool;
 use crate::shape::{Face, TopoShape};
 use crate::tgeometry::GeometryRegistry;
@@ -162,10 +163,20 @@ impl ShapeAnalysisShapeContents {
                     }
                 }
             }
-            // UNPORTED: `Geom_ElementarySurface::Position().Direct()` false
-            // (`cxx:198-208`) — no Direct() probe on the Surface trait.
-            // UNPORTED: `IsKind(Geom_OffsetSurface)` (`cxx:210-217`).
-            if surf.is_bezier_surface() {
+            // `Geom_ElementarySurface::Position().Direct()` (`cxx:198-208`).
+            if let Some(false) = elementary_position_direct(surf.as_ref()) {
+                self.nb_indirect_surf += 1;
+                if self.indirect_mode {
+                    self.indirect_sec.push(face.clone());
+                }
+            }
+            // `IsKind(Geom_OffsetSurface)` / Bezier (`cxx:210-221`).
+            if surf.is_offset_surface() {
+                self.nb_offset_surf += 1;
+                if self.offset_surface_mode {
+                    self.offset_surface_sec.push(face.clone());
+                }
+            } else if surf.is_bezier_surface() {
                 self.nb_bezier_surf += 1;
             }
 
@@ -178,10 +189,33 @@ impl ShapeAnalysisShapeContents {
                     if BRepTool::is_closed_edge_face(&edge, &face) {
                         nbseam += 1;
                     }
-                    // UNPORTED: `IsKind(Geom_TrimmedCurve)` / `Geom2d_OffsetCurve`
-                    // / `Geom2d_TrimmedCurve` dynamic arms (`cxx:238-269`).
-                    if crate::boptools_2d::curve_on_surface_range(&edge, &face).is_none() {
-                        self.nb_no_pcurve += 1;
+                    // `cxx:237-247`: trimmed 3d curve on the edge.
+                    if let Some(c3d) = BRepTool::edge_curve(&edge) {
+                        if c3d.is_geom_trimmed() {
+                            self.nb_trimmed_curve3d += 1;
+                            if self.trimmed3d_mode {
+                                self.trimmed3d_sec.push(face.clone());
+                            }
+                        }
+                    }
+                    // `cxx:249-269`: pcurve null / offset / trimmed2d.
+                    match curve_on_surface_oriented(&edge, &face, false) {
+                        None => {
+                            self.nb_no_pcurve += 1;
+                        }
+                        Some((c2d, _, _)) => {
+                            if c2d.offset_basis().is_some() {
+                                self.nb_offset_curves += 1;
+                                if self.offset_curve_mode {
+                                    self.offset_curve_sec.push(face.0.clone());
+                                }
+                            } else if c2d.trimmed_basis().is_some() {
+                                self.nb_trimmed_curve2d += 1;
+                                if self.trimmed2d_mode {
+                                    self.trimmed2d_sec.push(face.clone());
+                                }
+                            }
+                        }
                     }
                 }
                 if nbseam > maxseam {
@@ -216,8 +250,18 @@ impl ShapeAnalysisShapeContents {
             e.set_location(&TopLocLocation::identity());
             mapsh.insert(GeometryRegistry::shape_key(&e));
             self.nb_edges += 1;
-            // UNPORTED: offset / C0 curve kind arms (`cxx:314-325`).
-            let _ = BRepTool::edge_curve(&edge);
+            // `cxx:313-325`: offset 3d / C0 continuity on the edge curve.
+            if let Some(c3d) = BRepTool::edge_curve(&edge) {
+                if c3d.offset_curve().is_some() {
+                    self.nb_offset_curves += 1;
+                    if self.offset_curve_mode {
+                        self.offset_curve_sec.push(edge.0.clone());
+                    }
+                }
+                if !c3d.is_cn(1).unwrap_or(true) {
+                    self.nb_c0_curves += 1;
+                }
+            }
         }
         self.nb_shared_edges = mapsh.len() as i32;
 
@@ -248,4 +292,25 @@ impl ShapeAnalysisShapeContents {
         }
         self.nb_shared_free_wires = mapsh.len() as i32;
     }
+}
+
+/// `Geom_ElementarySurface::Position().Direct()` for the gp elementary kinds
+/// (`ShapeAnalysis_ShapeContents.cxx:198-208`).
+fn elementary_position_direct(surf: &dyn occt_geom::Surface) -> Option<bool> {
+    if let Some(pln) = surf.gp_pln() {
+        return Some(pln.is_direct());
+    }
+    if let Some(cyl) = surf.gp_cylinder() {
+        return Some(cyl.is_direct());
+    }
+    if let Some(cone) = surf.gp_cone() {
+        return Some(cone.is_direct());
+    }
+    if let Some(sph) = surf.gp_sphere() {
+        return Some(sph.is_direct());
+    }
+    if let Some(tor) = surf.gp_torus() {
+        return Some(tor.is_direct());
+    }
+    None
 }
