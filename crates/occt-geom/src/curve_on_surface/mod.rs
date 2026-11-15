@@ -12,26 +12,27 @@
 //! / `Ellipse` / `Hyperbola` / `Parabola` / `Bezier` / `BSpline` queries plus
 //! the `GeomAbs_Line` / `GeomAbs_Circle` fast paths of `EvalD0`/`D1`/`D2` read.
 //!
+//! `NbIntervals` / `Intervals` (`cxx:1045-1130`) add the roots of the pcurve
+//! crossing each surface discontinuity to the 2D curve's own break points
+//! (`Adaptor3d_InterFunc` + `math_FunctionRoots` + `AddIntervals`).
+//!
+//! `Trim` (`cxx:1133-1141`) rebuilds the adaptor from
+//! `myCurve->Trim(First, Last, Tol)` via [`TrimmedAdaptor2d`].
+//!
 //! `myFirstSurf` / `myLastSurf` (`EvalFirstLastSurf`, `cxx:1736-1832`) switch the
 //! evaluation to the surface of the adjacent face when the pcurve reaches the
 //! parameter-space boundary of a B-spline / extrusion / revolution surface. That
 //! is UNPORTED: this port always evaluates on `mySurface`.
-//!
-//! `NbIntervals` / `Intervals` (`cxx:1045-1130`) add the roots of the pcurve
-//! crossing each surface discontinuity to the 2D curve's own break points
-//! (`Adaptor3d_InterFunc` + `math_FunctionRoots` + `AddIntervals`). UNPORTED:
-//! the port forwards to the 2D curve's break points only.
-//!
-//! `Trim` (`cxx:1133-1141`) rebuilds the adaptor from `myCurve->Trim(First,
-//! Last, Tol)`; wire it through `TrimmedAdaptor2d` once the type-table cache
-//! is settled. UNPORTED.
 
 mod eval_k_part;
+mod intervals;
 
 use std::sync::Arc;
 
 use occt_core::elib::clib;
 use occt_core::gp::{GpCirc, GpElips, GpHypr, GpLin, GpParab, GpPnt, GpTrsf, GpVec};
+use occt_core::precision::PCONFUSION;
+use occt_geom2d::adaptor_trim::TrimmedAdaptor2d;
 use occt_geom2d::curve::Curve2d;
 
 use crate::approx_same_parameter::{u_resolution, v_resolution};
@@ -39,6 +40,8 @@ use crate::curve::Curve;
 use crate::surface::Surface;
 
 use eval_k_part::{eval_k_part, KPart};
+
+pub use intervals::curve_on_surface_intervals;
 
 /// `class Adaptor3d_CurveOnSurface : public Adaptor3d_Curve` (`hxx:29-...`).
 #[derive(Clone)]
@@ -93,6 +96,14 @@ impl CurveOnSurface {
     /// `GetSurface()` (`cxx:1531-1534`).
     pub fn surface(&self) -> &Arc<dyn Surface> {
         &self.surface
+    }
+
+    /// `Trim(First, Last, Tol)` (`cxx:1133-1141`):
+    /// `Load(mySurface)` then `Load(myCurve->Trim(First, Last, Tol))`.
+    pub fn trim(&self, first: f64, last: f64, _tol: f64) -> Self {
+        let trimmed: Arc<dyn Curve2d> =
+            Arc::new(TrimmedAdaptor2d::new(self.curve.clone(), first, last));
+        Self::new(trimmed, self.surface.clone())
     }
 }
 
@@ -246,7 +257,6 @@ impl Curve for CurveOnSurface {
         self.kpart_poles.as_ref()?.nurbs_degree()
     }
 
-    /// `Trim` (`cxx:1133-1141`) is UNPORTED (see the module note), and
     /// `Adaptor3d_Curve` has no `Transform`; this is a no-op.
     fn transform(&mut self, _t: &GpTrsf) {}
 
@@ -259,14 +269,50 @@ impl Curve for CurveOnSurface {
         Box::new(self.clone())
     }
 
-    /// `NbIntervals(S)` (`cxx:1045-1111`) is UNPORTED (see the module note); the
-    /// 2D curve's own break points are the only ones reported.
+    /// `NbIntervals(S)` (`cxx:1045-1114`):
+    /// `myIntervals->Length() - 1` after merging pcurve and surface cuts.
     fn nb_intervals(&self, s: u8) -> i32 {
-        self.curve.nb_intervals(s)
+        let intervals = curve_on_surface_intervals(self.curve.as_ref(), self.surface.as_ref(), s);
+        (intervals.len() as i32) - 1
     }
 
-    /// `Intervals(T, S)` (`cxx:1119-1130`) is UNPORTED (see the module note).
+    /// `Intervals(T, S)` (`cxx:1119-1129`): fills from the `NbIntervals` sequence.
     fn parameter_intervals(&self, s: u8) -> Vec<f64> {
-        self.curve.parameter_intervals(s)
+        curve_on_surface_intervals(self.curve.as_ref(), self.surface.as_ref(), s)
+    }
+
+    /// `GeomLib_CurveOnSurfaceEvaluator::Evaluate` (`GeomLib.cxx:1009-1046`):
+    /// re-`Trim` when `StartEnd` changes, then `D0`/`D1`/`D2` on the trimmed
+    /// adaptor. No evaluator-side cache here (OCCT keeps `TrimCurve` on the
+    /// evaluator object).
+    fn approx_eval(&self, first: f64, last: f64, u: f64, order: i32, out: &mut [f64]) -> i32 {
+        let trimmed = self.trim(first, last, PCONFUSION);
+        match order {
+            0 => {
+                let p = trimmed.d0(u);
+                out[0] = p.x();
+                out[1] = p.y();
+                out[2] = p.z();
+            }
+            1 => {
+                let (_, v) = trimmed.d1(u);
+                out[0] = v.x();
+                out[1] = v.y();
+                out[2] = v.z();
+            }
+            2 => {
+                let (_, _, v) = trimmed.d2(u);
+                out[0] = v.x();
+                out[1] = v.y();
+                out[2] = v.z();
+            }
+            _ => {
+                out[0] = 0.0;
+                out[1] = 0.0;
+                out[2] = 0.0;
+                return 3;
+            }
+        }
+        0
     }
 }
