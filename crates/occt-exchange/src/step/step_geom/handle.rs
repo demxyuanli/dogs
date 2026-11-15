@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::{
     Axis1Placement, Axis2Placement3d, BSplineCurveWithKnots, BSplineSurfaceWithKnots, CartesianPoint,
     CartesianTransformationOperator3d, Circle, CompositeCurve, ConicalSurface, CurveBoundedSurface,
-    CurveReplica, CylindricalSurface, Direction, Ellipse, Line, OffsetCurve3d, OffsetSurface, Plane,
-    RectangularCompositeSurface, SphericalSurface, SurfaceCurve, SurfaceOfLinearExtrusion,
+    CurveReplica, CylindricalSurface, Direction, Ellipse, Line, OffsetCurve3d, OffsetSurface, Pcurve,
+    Plane, RectangularCompositeSurface, SphericalSurface, SurfaceCurve, SurfaceOfLinearExtrusion,
     SurfaceOfRevolution, SurfaceReplica, ToroidalSurface, TrimmedCurve, Vector,
 };
 
@@ -33,6 +33,7 @@ pub enum StepGeomHandle {
     CurveReplica(Arc<CurveReplica>),
     OffsetCurve3d(Arc<OffsetCurve3d>),
     SurfaceCurve(Arc<SurfaceCurve>),
+    Pcurve(Arc<Pcurve>),
     CompositeCurve(Arc<CompositeCurve>),
     Plane(Arc<Plane>),
     CylindricalSurface(Arc<CylindricalSurface>),
@@ -66,6 +67,7 @@ impl StepGeomHandle {
             Self::CurveReplica(_) => "CURVE_REPLICA",
             Self::OffsetCurve3d(_) => "OFFSET_CURVE_3D",
             Self::SurfaceCurve(_) => "SURFACE_CURVE",
+            Self::Pcurve(_) => "PCURVE",
             Self::CompositeCurve(_) => "COMPOSITE_CURVE",
             Self::Plane(_) => "PLANE",
             Self::CylindricalSurface(_) => "CYLINDRICAL_SURFACE",
@@ -90,6 +92,7 @@ impl StepGeomHandle {
             Self::CurveReplica(c) => Some(c.entity_id),
             Self::OffsetCurve3d(c) => Some(c.entity_id),
             Self::SurfaceCurve(c) => Some(c.entity_id),
+            Self::Pcurve(c) => Some(c.entity_id),
             Self::CompositeCurve(c) => Some(c.entity_id),
             Self::SurfaceOfLinearExtrusion(s) => Some(s.entity_id),
             Self::SurfaceOfRevolution(s) => Some(s.entity_id),
@@ -191,6 +194,13 @@ impl StepGeomHandle {
     pub fn as_surface_curve(&self) -> Option<&Arc<SurfaceCurve>> {
         match self {
             Self::SurfaceCurve(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn as_pcurve(&self) -> Option<&Arc<Pcurve>> {
+        match self {
+            Self::Pcurve(c) => Some(c),
             _ => None,
         }
     }

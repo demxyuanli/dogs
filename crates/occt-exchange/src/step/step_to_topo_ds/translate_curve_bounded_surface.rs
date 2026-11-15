@@ -26,6 +26,8 @@ pub fn translate_curve_bounded_surface(
     cbs: &CurveBoundedSurface,
     typed: &HashMap<usize, Arc<StepGeomHandle>>,
     factors: &StepDataFactors,
+    records: Option<&HashMap<usize, Record>>,
+    read_surface_curve_mode: Option<i32>,
     warnings: &mut Vec<String>,
 ) -> Option<Face> {
     let basis_input = SurfaceInput::from_handle(&cbs.basis_surface)?;
@@ -73,6 +75,8 @@ pub fn translate_curve_bounded_surface(
             factors,
             Some(cbs.basis_surface.as_ref()),
             Some(&surf),
+            records,
+            read_surface_curve_mode,
             warnings,
         ) {
             Some(tr) => {
@@ -91,12 +95,19 @@ pub fn translate_curve_bounded_surface(
 pub fn translate_curve_bounded_surface_for_geometric_set(
     eid: usize,
     typed: &HashMap<usize, Arc<StepGeomHandle>>,
-    _records: &HashMap<usize, Record>,
+    records: &HashMap<usize, Record>,
     factors: &StepDataFactors,
     warnings: &mut Vec<String>,
 ) -> Option<TopoShape> {
     let h = typed.get(&eid)?;
     let cbs = h.as_curve_bounded_surface()?;
-    let face = translate_curve_bounded_surface(cbs, typed, factors, warnings)?;
+    let face = translate_curve_bounded_surface(
+        cbs,
+        typed,
+        factors,
+        Some(records),
+        None,
+        warnings,
+    )?;
     Some(face.0)
 }

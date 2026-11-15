@@ -42,6 +42,10 @@ pub struct StepWriteParams {
     pub write_precision_mode: i32,
     pub write_precision_val: f64,
     pub write_surface_curve_mode: i32,
+    /// `DESTEP_Parameters::ReadSurfaceCurveMode` / `read.surfacecurve.mode`
+    /// (`TranslateCompositeCurve.cxx:106-110`, `TranslateEdgeLoop.cxx:233`).
+    /// `-3` = 3DUse_Forced (disable SurfMode pcurves).
+    pub read_surface_curve_mode: i32,
     pub write_scaling_trsf: bool,
     pub write_product_name: String,
     pub angle_unit: i32,
@@ -61,6 +65,7 @@ impl Default for StepWriteParams {
             write_precision_mode: 2,
             write_precision_val: 1.0e-7,
             write_surface_curve_mode: 1,
+            read_surface_curve_mode: 0,
             write_scaling_trsf: false,
             write_product_name: String::new(),
             angle_unit: 0,
@@ -104,6 +109,7 @@ impl StepWriteParams {
             p.write_precision_val = pv;
         }
         p.write_surface_curve_mode = Static::ival("write.surfacecurve.mode");
+        p.read_surface_curve_mode = Static::ival("read.surfacecurve.mode");
         p.write_scaling_trsf = Static::ival("write.step.unit") != 0
             || Static::cval("write.step.scaling.trsf")
                 .eq_ignore_ascii_case("ON");

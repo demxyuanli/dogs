@@ -6,6 +6,7 @@
 //! onto that path and returns [`crate::transfer_brep::ShapeBinder`].
 
 mod builder;
+mod make_pcurve;
 mod translate_composite_curve;
 mod translate_curve_bounded_surface;
 mod translate_tessellated;

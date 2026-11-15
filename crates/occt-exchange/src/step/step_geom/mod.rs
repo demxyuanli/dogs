@@ -20,6 +20,7 @@ mod handle;
 mod line;
 mod offset_curve3d;
 mod offset_surface;
+mod pcurve;
 mod surface_curve;
 mod surface_replica;
 mod swept_surface;
@@ -47,6 +48,7 @@ pub use handle::{StepGeomHandle, StepRecordRef};
 pub use line::Line;
 pub use offset_curve3d::OffsetCurve3d;
 pub use offset_surface::OffsetSurface;
+pub use pcurve::Pcurve;
 pub use surface_curve::SurfaceCurve;
 pub use surface_replica::SurfaceReplica;
 pub use swept_surface::{SurfaceOfLinearExtrusion, SurfaceOfRevolution};
@@ -189,7 +191,11 @@ pub fn decode_step_geom_handles(
             if let Some(c) = SurfaceCurve::from_record(id, rec, &out) {
                 out.insert(id, Arc::new(StepGeomHandle::SurfaceCurve(Arc::new(c))));
             }
-        } else if ty == "COMPOSITE_CURVE" {
+        } else if ty == "PCURVE" {
+            if let Some(c) = Pcurve::from_record(id, rec, &out) {
+                out.insert(id, Arc::new(StepGeomHandle::Pcurve(Arc::new(c))));
+            }
+        } else if ty == "COMPOSITE_CURVE" || ty == "BOUNDARY_CURVE" {
             if let Some(c) = CompositeCurve::from_record(id, rec, &out, records) {
                 out.insert(id, Arc::new(StepGeomHandle::CompositeCurve(Arc::new(c))));
             }
@@ -243,7 +249,9 @@ pub fn decode_step_geom_handles(
                 | "OFFSET_CURVE_3D"
                 | "SURFACE_CURVE"
                 | "SEAM_CURVE"
+                | "PCURVE"
                 | "COMPOSITE_CURVE"
+                | "BOUNDARY_CURVE"
                 | "SURFACE_OF_LINEAR_EXTRUSION"
                 | "SURFACE_OF_REVOLUTION"
                 | "OFFSET_SURFACE"
@@ -275,7 +283,11 @@ pub fn decode_step_geom_handles(
             if let Some(c) = SurfaceCurve::from_record(id, rec, &out) {
                 out.insert(id, Arc::new(StepGeomHandle::SurfaceCurve(Arc::new(c))));
             }
-        } else if ty == "COMPOSITE_CURVE" {
+        } else if ty == "PCURVE" {
+            if let Some(c) = Pcurve::from_record(id, rec, &out) {
+                out.insert(id, Arc::new(StepGeomHandle::Pcurve(Arc::new(c))));
+            }
+        } else if ty == "COMPOSITE_CURVE" || ty == "BOUNDARY_CURVE" {
             if let Some(c) = CompositeCurve::from_record(id, rec, &out, records) {
                 out.insert(id, Arc::new(StepGeomHandle::CompositeCurve(Arc::new(c))));
             }
