@@ -453,7 +453,7 @@ pub(super) fn expand_knots(mults: &[usize], knots: &[f64]) -> Vec<f64> {
 /// `CARTESIAN_POINT` references (`StepGeom_TrimmingSelect` is a select of
 /// `parameter_value` / `cartesian_point`; consumed by
 /// `StepToGeom::ExtractParameter`, `StepToGeom.cxx:2221-2317`).
-pub(super) fn parse_trimming_select(s: &str) -> (Vec<f64>, Vec<usize>) {
+pub(in crate::step) fn parse_trimming_select(s: &str) -> (Vec<f64>, Vec<usize>) {
     let mut params = Vec::new();
     let mut rest = s;
     while let Some(i) = rest.find("PARAMETER_VALUE") {

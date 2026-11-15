@@ -16,7 +16,9 @@ mod ellipse;
 mod line;
 mod plane;
 mod surface;
+mod swept_surface;
 mod transformation3d;
+mod trimmed_curve;
 mod vector;
 
 pub use axis1::make_axis1_placement;
@@ -39,7 +41,9 @@ pub use plane::make_plane;
 pub use surface::{
     make_bounded_surface, make_elementary_surface, make_surface, SurfaceInput,
 };
+pub use swept_surface::{make_surface_of_linear_extrusion, make_surface_of_revolution};
 pub use transformation3d::make_transformation3d;
+pub use trimmed_curve::{extract_parameter, make_trimmed_curve};
 pub use vector::{make_vector_with_magnitude, make_vector_with_magnitude2d};
 
 use occt_core::gp::{GpAx2, GpTrsf};

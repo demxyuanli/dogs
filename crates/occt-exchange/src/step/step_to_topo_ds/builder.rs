@@ -210,8 +210,10 @@ impl Builder {
 
             let mut res: Option<TopoShape> = None;
 
-            // Curve arm (`cxx:740-796`).
-            if is_curve_type(&ty) {
+            // Curve arm (`cxx:740-796`), including CompositeCurve (`cxx:744-771`).
+            if ty == "COMPOSITE_CURVE" {
+                res = translate_composite_curve_lite(&b, eid, &typed, factors, &mut self.warnings);
+            } else if is_curve_type(&ty) {
                 if let Ok(c) = resolver.resolve_curve(eid) {
                     res = Some(edge_from_curve(&b, c));
                 } else if let Some(h) = typed.get(&eid) {
@@ -225,6 +227,21 @@ impl Builder {
                 // Point arm (`cxx:799-811`).
                 if let Ok(p) = resolver.resolve_point(eid) {
                     res = Some(b.make_vertex(p, 0.0).0);
+                }
+            } else if ty == "RECTANGULAR_COMPOSITE_SURFACE" {
+                // `cxx:834-854`: compound of TranslateBoundedSurf on patches.
+                res = translate_rectangular_composite(&b, eid, &typed, factors, self.precision);
+            } else if ty == "CURVE_BOUNDED_SURFACE" {
+                // Full TranslateCurveBoundedSurface is UNPORTED; try basis as
+                // bounded surface when typed MakeSurface succeeds (`cxx:819-831`).
+                if let Some(h) = typed.get(&eid) {
+                    if let Some(cbs) = h.as_curve_bounded_surface() {
+                        if let Some(input) = SurfaceInput::from_handle(&cbs.basis_surface) {
+                            if let Some(surf) = make_surface(&input, factors) {
+                                res = translate_bounded_surf(&b, surf, self.precision);
+                            }
+                        }
+                    }
                 }
             } else if is_surface_type(&ty) {
                 // Surface arm (`cxx:814-860`): TranslateBoundedSurf for bounded.
@@ -441,16 +458,12 @@ impl Builder {
     }
 
     /// `Init(TessellatedSolid|Shell|Face|SurfaceSet)` (`cxx:905-1054`).
-    ///
-    /// Full `TranslateSolid` / `TranslateFace` tessellation mapping is not yet
-    /// on the Resolver path — matching OCCT's "not mapped" warning when
-    /// `Translate*.IsDone()` is false (`cxx:930-935` etc.).
     pub fn init_tessellated(
         &mut self,
         file_id: usize,
         type_name: &str,
         records: &HashMap<usize, Record>,
-        _factors: &StepDataFactors,
+        factors: &StepDataFactors,
     ) {
         self.value = None;
         self.done = false;
@@ -460,21 +473,33 @@ impl Builder {
         if !records.contains_key(&file_id) {
             return;
         }
-        let ty = type_name.to_ascii_uppercase();
-        let msg = if ty.contains("TESSELLATED_SOLID") {
-            " TessellatedSolid not mapped to TopoDS"
-        } else if ty.contains("TESSELLATED_SHELL") {
-            " TessellatedShell not mapped to TopoDS"
-        } else if ty.contains("TESSELLATED_FACE") {
-            " TessellatedFace not mapped to TopoDS"
-        } else if ty.contains("TESSELLATED_SURFACE_SET") {
-            " TessellatedSurfaceSet not mapped to TopoDS"
-        } else {
-            " Tessellated entity not mapped to TopoDS"
-        };
-        self.warnings.push(msg.to_string());
-        // UNPORTED: StepToTopoDS_TranslateSolid/Shell/Face tessellation Init
-        // (StepToTopoDS_Builder.cxx:905-1054) — needs triangulation poly arms.
+        match super::translate_tessellated::init_tessellated_shape(
+            file_id, type_name, records, factors,
+        ) {
+            Ok((shape, warns)) => {
+                self.warnings.extend(warns);
+                self.value = Some(shape);
+                self.error = BuilderError::BuilderDone;
+                self.done = true;
+            }
+            Err(_) => {
+                let ty = type_name.to_ascii_uppercase();
+                let msg = if ty.contains("TESSELLATED_SOLID") {
+                    " TessellatedSolid not mapped to TopoDS"
+                } else if ty.contains("TESSELLATED_SHELL") {
+                    " TessellatedShell not mapped to TopoDS"
+                } else if ty.contains("TESSELLATED_FACE") {
+                    " TessellatedFace not mapped to TopoDS"
+                } else if ty.contains("TESSELLATED_SURFACE_SET") {
+                    " TessellatedSurfaceSet not mapped to TopoDS"
+                } else {
+                    " Tessellated entity not mapped to TopoDS"
+                };
+                self.warnings.push(msg.to_string());
+                self.done = false;
+                self.error = BuilderError::BuilderOther;
+            }
+        }
     }
 }
 
@@ -541,4 +566,62 @@ fn translate_bounded_surf(
     }
     let face = b.make_face_with_tolerance(surf, &[], tol);
     Some(face.0)
+}
+
+/// Lite CompositeCurve arm for GeometricSet (`cxx:744-771`): edges from each
+/// segment parent via typed `MakeCurve`. Full `TranslateCompositeCurve` wire
+/// topology / infinite-segment compound is UNPORTED.
+fn translate_composite_curve_lite(
+    b: &TopoBuilder,
+    eid: usize,
+    typed: &HashMap<usize, Arc<crate::step::step_geom::StepGeomHandle>>,
+    factors: &StepDataFactors,
+    warnings: &mut Vec<String>,
+) -> Option<TopoShape> {
+    let h = typed.get(&eid)?;
+    let cc = h.as_composite_curve()?;
+    let mut edges: Vec<TopoShape> = Vec::new();
+    for seg in &cc.segments {
+        if let Some(input) = CurveInput::from_handle(&seg.parent_curve) {
+            if let Some(c) = make_curve(&input, factors) {
+                edges.push(edge_from_curve(b, c));
+            }
+        }
+    }
+    if edges.is_empty() {
+        warnings.push(format!("CompositeCurve not mapped to TopoDS (#{eid})"));
+        return None;
+    }
+    if edges.len() == 1 {
+        return Some(edges.remove(0));
+    }
+    Some(b.make_compound_of(&edges).0)
+}
+
+/// RectangularCompositeSurface GeometricSet arm (`cxx:834-854`).
+fn translate_rectangular_composite(
+    b: &TopoBuilder,
+    eid: usize,
+    typed: &HashMap<usize, Arc<crate::step::step_geom::StepGeomHandle>>,
+    factors: &StepDataFactors,
+    tol: f64,
+) -> Option<TopoShape> {
+    let h = typed.get(&eid)?;
+    let rcs = h.as_rectangular_composite_surface()?;
+    let mut faces: Vec<TopoShape> = Vec::new();
+    for row in &rcs.segments {
+        for patch in row {
+            if let Some(input) = SurfaceInput::from_handle(&patch.parent_surface) {
+                if let Some(surf) = make_surface(&input, factors) {
+                    if let Some(f) = translate_bounded_surf(b, surf, tol) {
+                        faces.push(f);
+                    }
+                }
+            }
+        }
+    }
+    if faces.is_empty() {
+        return None;
+    }
+    Some(b.make_compound_of(&faces).0)
 }

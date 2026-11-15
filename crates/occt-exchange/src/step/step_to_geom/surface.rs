@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use occt_geom::bspline_surface::GeomBSplineSurface;
-use occt_geom::Surface;
+use occt_geom::{GeomOffsetSurface, Surface};
 
 use crate::step::control::write_params::StepDataFactors;
 use crate::step::step_geom::{
-    BSplineSurfaceWithKnots, ConicalSurface, CylindricalSurface, Plane, SphericalSurface,
-    StepGeomHandle, ToroidalSurface,
+    BSplineSurfaceWithKnots, ConicalSurface, CylindricalSurface, OffsetSurface, Plane,
+    SphericalSurface, StepGeomHandle, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
+    SurfaceReplica, ToroidalSurface,
 };
 
 use super::bspline_surface::make_bspline_surface;
@@ -17,6 +18,8 @@ use super::elementary_surfaces::{
     make_conical_surface, make_cylindrical_surface, make_plane_entity, make_spherical_surface,
     make_toroidal_surface,
 };
+use super::swept_surface::{make_surface_of_linear_extrusion, make_surface_of_revolution};
+use super::transformation3d::make_transformation3d;
 
 /// Typed surface input for `MakeSurface` / `MakeElementarySurface`.
 #[derive(Debug, Clone)]
@@ -27,6 +30,10 @@ pub enum SurfaceInput {
     Spherical(SphericalSurface),
     Toroidal(ToroidalSurface),
     BSpline(BSplineSurfaceWithKnots),
+    LinearExtrusion(SurfaceOfLinearExtrusion),
+    Revolution(SurfaceOfRevolution),
+    Offset(OffsetSurface),
+    Replica(SurfaceReplica),
 }
 
 impl SurfaceInput {
@@ -38,6 +45,12 @@ impl SurfaceInput {
             StepGeomHandle::SphericalSurface(s) => Some(Self::Spherical((**s).clone())),
             StepGeomHandle::ToroidalSurface(s) => Some(Self::Toroidal((**s).clone())),
             StepGeomHandle::BSplineSurfaceWithKnots(s) => Some(Self::BSpline((**s).clone())),
+            StepGeomHandle::SurfaceOfLinearExtrusion(s) => {
+                Some(Self::LinearExtrusion((**s).clone()))
+            }
+            StepGeomHandle::SurfaceOfRevolution(s) => Some(Self::Revolution((**s).clone())),
+            StepGeomHandle::OffsetSurface(s) => Some(Self::Offset((**s).clone())),
+            StepGeomHandle::SurfaceReplica(s) => Some(Self::Replica((**s).clone())),
             _ => None,
         }
     }
@@ -64,7 +77,7 @@ pub fn make_elementary_surface(
         SurfaceInput::Toroidal(s) => {
             make_toroidal_surface(s, factors).map(|s| Arc::new(s) as Arc<dyn Surface>)
         }
-        SurfaceInput::BSpline(_) => None,
+        _ => None,
     }
 }
 
@@ -76,15 +89,47 @@ pub fn make_bounded_surface(
     make_bspline_surface(ss, factors)
 }
 
-/// `StepToGeom::MakeSurface` (`cxx:1908-1999`) typed dispatch.
+/// OffsetSurface arm (`cxx:1939-1965`).
 ///
-/// OffsetSurface / SurfaceReplica / SweptSurface remain on the Resolver record
-/// path; this covers ElementarySurface + BoundedSurface BSpline for ActorRead.
+/// `C0ShapeToC1Shape` repair (`cxx:1948-1959`) is UNPORTED — when basis
+/// continuity is C0 the arm returns null matching OCCT's post-repair failure.
+fn make_offset_surface(os: &OffsetSurface, factors: &StepDataFactors) -> Option<Arc<dyn Surface>> {
+    let basis_input = SurfaceInput::from_handle(&os.basis_surface)?;
+    let a_basis = make_surface(&basis_input, factors)?;
+    let an_offset = os.distance * factors.length_factor;
+    // `continuity() == 0` → GeomAbs_C0 (`Surface::continuity` u8).
+    if a_basis.continuity() == 0 {
+        // UNPORTED: ShapeAlgo::C0ShapeToC1Shape (`StepToGeom.cxx:1948-1959`).
+        return None;
+    }
+    Some(Arc::new(GeomOffsetSurface::new(a_basis, an_offset)) as Arc<dyn Surface>)
+}
+
+/// SurfaceReplica arm (`cxx:1967-1986`).
+fn make_surface_replica(sr: &SurfaceReplica, factors: &StepDataFactors) -> Option<Arc<dyn Surface>> {
+    if sr.parent_surface.file_id() == Some(sr.entity_id) {
+        return None;
+    }
+    let parent_input = SurfaceInput::from_handle(&sr.parent_surface)?;
+    let mut s1 = make_surface(&parent_input, factors)?;
+    let mut t1 = occt_core::gp::GpTrsf::identity();
+    if !make_transformation3d(&sr.transformation, &mut t1, factors) {
+        return None;
+    }
+    s1 = Arc::from(s1.transformed(&t1));
+    Some(s1)
+}
+
+/// `StepToGeom::MakeSurface` (`cxx:1908-1999`) typed dispatch.
 pub fn make_surface(ss: &SurfaceInput, factors: &StepDataFactors) -> Option<Arc<dyn Surface>> {
     match ss {
         SurfaceInput::BSpline(b) => {
             make_bounded_surface(b, factors).map(|s| Arc::new(s) as Arc<dyn Surface>)
         }
+        SurfaceInput::LinearExtrusion(s) => make_surface_of_linear_extrusion(s, factors),
+        SurfaceInput::Revolution(s) => make_surface_of_revolution(s, factors),
+        SurfaceInput::Offset(s) => make_offset_surface(s, factors),
+        SurfaceInput::Replica(s) => make_surface_replica(s, factors),
         other => make_elementary_surface(other, factors),
     }
 }

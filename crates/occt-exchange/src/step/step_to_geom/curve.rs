@@ -3,15 +3,21 @@
 
 use std::sync::Arc;
 
-use occt_geom::{Curve, GeomBSplineCurve, GeomCircle, GeomEllipse, GeomLine};
+use occt_geom::{Curve, GeomBSplineCurve, GeomCircle, GeomEllipse, GeomLine, GeomOffsetCurve};
 
 use crate::step::control::write_params::StepDataFactors;
-use crate::step::step_geom::{BSplineCurveWithKnots, Circle, Ellipse, StepGeomHandle};
+use crate::step::step_geom::{
+    BSplineCurveWithKnots, Circle, CurveReplica, Ellipse, OffsetCurve3d, StepGeomHandle,
+    SurfaceCurve, TrimmedCurve,
+};
 
 use super::bspline_curve::make_bspline_curve;
 use super::circle::make_circle;
+use super::direction::make_direction;
 use super::ellipse::make_ellipse;
 use super::line::{make_line, Line};
+use super::transformation3d::make_transformation3d;
+use super::trimmed_curve::make_trimmed_curve;
 
 /// Typed curve input for `MakeCurve` (ActorRead / GeometricSet arms).
 #[derive(Debug, Clone)]
@@ -20,15 +26,27 @@ pub enum CurveInput {
     Circle(Circle),
     Ellipse(Ellipse),
     BSpline(BSplineCurveWithKnots),
+    Trimmed(TrimmedCurve),
+    Replica(CurveReplica),
+    Offset3d(OffsetCurve3d),
+    SurfaceCurve(SurfaceCurve),
 }
 
 impl CurveInput {
     /// Build from a decoded [`StepGeomHandle`].
     pub fn from_handle(h: &StepGeomHandle) -> Option<Self> {
         match h {
+            StepGeomHandle::Line(l) => Some(Self::Line(Line {
+                pnt: (*l.pnt).clone(),
+                dir: (*l.dir).clone(),
+            })),
             StepGeomHandle::Circle(c) => Some(Self::Circle((**c).clone())),
             StepGeomHandle::Ellipse(e) => Some(Self::Ellipse((**e).clone())),
             StepGeomHandle::BSplineCurveWithKnots(c) => Some(Self::BSpline((**c).clone())),
+            StepGeomHandle::TrimmedCurve(c) => Some(Self::Trimmed((**c).clone())),
+            StepGeomHandle::CurveReplica(c) => Some(Self::Replica((**c).clone())),
+            StepGeomHandle::OffsetCurve3d(c) => Some(Self::Offset3d((**c).clone())),
+            StepGeomHandle::SurfaceCurve(c) => Some(Self::SurfaceCurve((**c).clone())),
             _ => None,
         }
     }
@@ -53,10 +71,6 @@ pub fn make_bounded_curve(
 }
 
 /// `StepToGeom::MakeCurve` (`cxx:1328-1394`) typed dispatch.
-///
-/// TrimmedCurve / CurveReplica / OffsetCurve3d / SurfaceCurve remain on the
-/// Resolver record path (need nested entity graph); this arm covers Line /
-/// Conic / BoundedCurve BSpline families ActorRead GeometricSet needs.
 pub fn make_curve(sc: &CurveInput, factors: &StepDataFactors) -> Option<Arc<dyn Curve>> {
     match sc {
         CurveInput::Line(l) => {
@@ -67,7 +81,44 @@ pub fn make_curve(sc: &CurveInput, factors: &StepDataFactors) -> Option<Arc<dyn 
         CurveInput::BSpline(b) => {
             make_bounded_curve(b, factors).map(|c| Arc::new(c) as Arc<dyn Curve>)
         }
+        CurveInput::Trimmed(t) => make_trimmed_curve(t, factors),
+        CurveInput::Replica(r) => make_curve_replica(r, factors),
+        CurveInput::Offset3d(o) => make_offset_curve3d(o, factors),
+        CurveInput::SurfaceCurve(s) => make_surface_curve(s, factors),
     }
+}
+
+/// CurveReplica arm (`cxx:1351-1371`).
+fn make_curve_replica(cr: &CurveReplica, factors: &StepDataFactors) -> Option<Arc<dyn Curve>> {
+    // `!T.IsNull() && PC != SC` (`cxx:1358`).
+    if cr.parent_curve.file_id() == Some(cr.entity_id) {
+        return None;
+    }
+    let parent_input = CurveInput::from_handle(&cr.parent_curve)?;
+    let mut c1 = make_curve(&parent_input, factors)?;
+    let mut t1 = occt_core::gp::GpTrsf::identity();
+    if !make_transformation3d(&cr.transformation, &mut t1, factors) {
+        return None;
+    }
+    c1 = Arc::from(c1.transformed(&t1));
+    Some(c1)
+}
+
+/// OffsetCurve3d arm (`cxx:1372-1387`) — distance is negated per cxx:1384.
+fn make_offset_curve3d(oc: &OffsetCurve3d, factors: &StepDataFactors) -> Option<Arc<dyn Curve>> {
+    if oc.basis_curve.file_id() == Some(oc.entity_id) {
+        return None;
+    }
+    let basis_input = CurveInput::from_handle(&oc.basis_curve)?;
+    let c1 = make_curve(&basis_input, factors)?;
+    let rd = make_direction(&oc.ref_direction)?;
+    Some(Arc::new(GeomOffsetCurve::new(c1, -oc.distance, rd)) as Arc<dyn Curve>)
+}
+
+/// SurfaceCurve arm (`cxx:1389-1392`): forward to Curve3d.
+fn make_surface_curve(sc: &SurfaceCurve, factors: &StepDataFactors) -> Option<Arc<dyn Curve>> {
+    let c3d = CurveInput::from_handle(&sc.curve_3d)?;
+    make_curve(&c3d, factors)
 }
 
 /// Convenience: `MakeCircle` as `Arc<dyn Curve>`.
