@@ -40,7 +40,7 @@
 
 use occt_core::elib::clib;
 use occt_core::gp::{GpPnt, GpXyz};
-use occt_core::precision::{Precision, CONFUSION, PCONFUSION, REAL_SMALL};
+use occt_core::precision::{Precision, CONFUSION, PCONFUSION, REAL_SMALL, SQUARE_CONFUSION};
 use occt_geom::extrema_pc::extrema_ext_pc_min_in_range;
 use occt_geom::Curve;
 
@@ -632,6 +632,54 @@ pub fn is_planar_points(pnts: &[GpPnt], normal: &mut GpXyz, preci: f64) -> bool 
         maxd = maxd.max(dev);
     }
     (maxd - mind) <= precision
+}
+
+/// `ShapeAnalysis_Curve::IsPlanar(curve, Normal, preci)` (`cxx:1175-1254`).
+///
+/// Type walk: Line, Conic, Trimmed, Offset, BSpline poles, Bezier poles.
+/// `ShapeExtend_ComplexCurve` (`cxx:1235-1251`) is not ported — answers false.
+pub fn is_planar_curve(curve: &dyn Curve, normal: &mut GpXyz, preci: f64) -> bool {
+    let precision = if preci > 0.0 { preci } else { CONFUSION };
+    let no_norm = normal.square_modulus() == 0.0;
+
+    if let Some(line) = curve.gp_line() {
+        let n1 = *line.direction().xyz();
+        if no_norm {
+            *normal = get_any_normal(n1);
+            return true;
+        }
+        return n1.dot(normal).abs() < CONFUSION;
+    }
+
+    // `Geom_Conic` (`cxx:1195-1207`): circle / ellipse / hyperbola / parabola.
+    let conic_axis = curve
+        .gp_circ()
+        .map(|c| *c.axis().direction().xyz())
+        .or_else(|| curve.gp_ellipse().map(|e| *e.axis().direction().xyz()))
+        .or_else(|| curve.gp_hyperbola().map(|h| *h.axis().direction().xyz()))
+        .or_else(|| curve.gp_parabola().map(|p| *p.axis().direction().xyz()));
+    if let Some(n1) = conic_axis {
+        if no_norm {
+            *normal = n1;
+            return true;
+        }
+        return n1.crossed(normal).square_modulus() < SQUARE_CONFUSION;
+    }
+
+    if let Some((basis, _, _)) = curve.geom_trimmed_immediate() {
+        return is_planar_curve(basis.as_ref(), normal, precision);
+    }
+    if let Some((basis, _)) = curve.offset_curve() {
+        return is_planar_curve(basis.as_ref(), normal, precision);
+    }
+    if let Some(bs) = curve.as_bspline_curve() {
+        return is_planar_points(&bs.poles, normal, precision);
+    }
+    if let Some(poles) = curve.bezier_poles() {
+        return is_planar_points(poles, normal, precision);
+    }
+    // UNPORTED: `ShapeExtend_ComplexCurve` (`cxx:1235-1251`) — no ported type.
+    false
 }
 
 /// `ShapeAnalysis_Curve::IsClosed(curve, preci)` (`cxx:1424-1446`).

@@ -432,30 +432,30 @@ fn rebuild_vertex(the_vertex: &Vertex) -> Vertex {
     vertex
 }
 
-/// `BRep_Tool::CurveOnSurface(E, F, First, Last)` (`BRep_Tool.cxx:301-315`,
-/// `:327-372`): the pcurve of `edge` on `face` with the representation's
-/// parameter range.
+/// `BRep_Tool::CurveOnSurface(E, F, First, Last)` (`BRep_Tool.cxx:335-407`):
+/// the pcurve of `edge` on `face` with the representation's parameter range.
 ///
-/// A reversed face reverses the local edge (`cxx:310-313`), and a reversed
+/// A reversed face reverses the local edge (`cxx:343-347`), and a reversed
 /// local edge selects the *second* pcurve of a closed-surface representation
-/// (`cxx:356-361`) — the port keeps those two pcurves in
+/// (`cxx:388-395`) — the port keeps those two pcurves in
 /// forward-then-reversed order, so the selection is an index.
 ///
-/// UNPORTED: the `CurveOnPlane` fallback (`cxx:363-373`, `:377-450`) — when the
-/// face carries no CurveOnSurface representation for this surface, OCCT
-/// projects the 3D curve through `GeomProjLib::ProjectOnPlane` +
-/// `ProjLib_ProjectedCurve`. This port answers "no pcurve" instead, which
-/// leaves the COS range unset for that edge.
+/// When no CurveOnSurface representation is stored, falls through to
+/// `BRep_Tool::CurveOnPlane` (`cxx:401-406`, `:413-487`).
 fn curve_on_surface(edge: &Edge, face: &Face) -> (Option<Arc<dyn Curve2d>>, f64, f64) {
     let geometry = GeometryRegistry::global();
-    // `cxx:306-313`: `aLocalEdge.Reverse()` for a reversed face, then
+    // `cxx:343-347`: `aLocalEdge.Reverse()` for a reversed face, then
     // `Eisreversed = (E.Orientation() == REVERSED)`.
     let local_reversed =
         edge.0.orientation().is_reversed() != face.0.orientation().is_reversed();
     let face_key = GeometryRegistry::shape_key(&face.0);
     let pcurves = geometry.edge_pcurves(&edge.0, face_key);
     if pcurves.is_empty() {
-        return (None, 0.0, 0.0);
+        // `cxx:401-406`: no COS representation -> `CurveOnPlane`.
+        return match occt_topology::brep_tool_curve_on_surface::curve_on_plane(edge, face) {
+            Some((pc, first, last)) => (Some(pc), first, last),
+            None => (None, 0.0, 0.0),
+        };
     }
     let pc = if pcurves.len() >= 2 && local_reversed {
         pcurves[1].clone()
