@@ -15,8 +15,18 @@
 //! `Perform` (`cxx:205-690`) covers ModeBoth elect, loop split/join,
 //! `myKeepLoops` concatenate, and shift-status detection.
 
-use occt_core::gp::{GpPnt, GpPnt2d};
+use occt_core::gp::{GpPnt, GpPnt2d, GpXY, GpXyz};
 use occt_core::precision::{PCONFUSION, REAL_SMALL, SQUARE_CONFUSION};
+
+/// `DISTABS` (`ShapeAnalysis_WireOrder.cxx:170-173`).
+fn distabs(v1: &GpXyz, v2: &GpXyz) -> f64 {
+    (v1.x() - v2.x()).abs() + (v1.y() - v2.y()).abs() + (v1.z() - v2.z()).abs()
+}
+
+/// `gp_XYZ::IsEqual(Other, Tolerance)` (`gp_XYZ.hxx:164-168`) — strict `<`.
+pub(crate) fn xyz_is_equal(a: &GpXyz, b: &GpXyz, tol: f64) -> bool {
+    (a.x() - b.x()).abs() < tol && (a.y() - b.y()).abs() < tol && (a.z() - b.z()).abs() < tol
+}
 
 /// Result status of the order analysis (mirrors `ShapeAnalysis_WireOrder::Status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +181,42 @@ impl WireOrder {
             Some(&v) if v != 0 => v,
             _ => idx as i32,
         }
+    }
+
+    /// `XYZ(theIdx, start, end)` (`cxx:720-724`).
+    ///
+    /// `theIdx` is a signed original edge number (positive = forward).
+    pub fn xyz(&self, idx: i32) -> (GpXyz, GpXyz) {
+        let start = self.point_at(idx, true);
+        let end = self.point_at(idx, false);
+        (*start.xyz(), *end.xyz())
+    }
+
+    /// `XY(theIdx, start, end)` (`cxx:728-742`).
+    pub fn xy(&self, idx: i32) -> (GpXY, GpXY) {
+        if self.mode == WireOrderMode::ModeBoth {
+            let e = idx.unsigned_abs() as usize - 1;
+            let (b, en) = (self.begins2d[e], self.ends2d[e]);
+            let (s, t) = if idx > 0 { (b, en) } else { (en, b) };
+            (GpXY::new(s.x(), s.y()), GpXY::new(t.x(), t.y()))
+        } else {
+            let (s3, e3) = self.xyz(idx);
+            (GpXY::new(s3.x(), s3.y()), GpXY::new(e3.x(), e3.y()))
+        }
+    }
+
+    /// `Gap(num)` for `num != 0` — DISTABS between end of `Ordered(num-1)` and
+    /// start of `Ordered(num)` (`cxx:751-757`).
+    pub fn gap_at(&self, num: i32) -> f64 {
+        if num == 0 {
+            return self.gap;
+        }
+        let nb = self.nb_edges() as i32;
+        let n1 = self.ordered(num as usize);
+        let n0 = self.ordered(if num == 1 { nb as usize } else { (num - 1) as usize });
+        let (_, end0) = self.xyz(n0);
+        let (start1, _) = self.xyz(n1);
+        distabs(&end0, &start1)
     }
 
     /// Traversal start (`want_start == true`) or end (`false`) point of the edge

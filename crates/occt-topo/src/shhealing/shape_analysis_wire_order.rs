@@ -2,9 +2,10 @@
 //!
 //! Live `Perform` control flow is [`WireOrder::perform_closed`]
 //! (`meshing/wire_order.rs`, OCCT `cxx:205-690`). This type is the OCCT-named
-//! shhealing export. The former greedy chain stub is removed.
+//! shhealing export. Query APIs `XYZ` / `XY` / `Gap` / `SetChains` follow
+//! `cxx:720-834`.
 
-use crate::meshing::wire_order::{WireOrder, WireOrderMode, WireOrderStatus};
+use crate::meshing::wire_order::{self, WireOrder, WireOrderMode, WireOrderStatus};
 use occt_core::gp::{GpPnt, GpPnt2d, GpXY, GpXyz};
 use occt_core::precision::CONFUSION;
 
@@ -14,6 +15,8 @@ pub struct ShapeAnalysisWireOrder {
     tol: f64,
     /// `IsDone` — true after a non-empty `Perform` allocated `myOrd` (`cxx:694-697`).
     done: bool,
+    /// `myChains` (`cxx:762-802` / `NbChains` / `Chain`). `None` == null handle.
+    chains: Option<Vec<i32>>,
 }
 
 impl Default for ShapeAnalysisWireOrder {
@@ -29,6 +32,7 @@ impl ShapeAnalysisWireOrder {
             inner: WireOrder::new(),
             tol: CONFUSION,
             done: false,
+            chains: None,
         }
     }
 
@@ -61,7 +65,7 @@ impl ShapeAnalysisWireOrder {
         *self.inner.keep_loops_mode() = keep;
     }
 
-    /// `Clear` (`cxx:113-119`).
+    /// `Clear` (`cxx:113-119`). Does not nullify `myChains` (OCCT same).
     pub fn clear(&mut self) {
         self.inner.clear();
         self.done = false;
@@ -145,31 +149,83 @@ impl ShapeAnalysisWireOrder {
         self.inner.ordered(idx as usize)
     }
 
-    /// `Gap(0)` seed (`cxx:746-749`). Non-zero `num` DISTABS path: UNPORTED
-    /// (`ShapeAnalysis_WireOrder.cxx:751-757`).
+    /// `XYZ` (`cxx:720-724`).
+    pub fn xyz(&self, idx: i32, start: &mut GpXyz, end: &mut GpXyz) {
+        let (s, e) = self.inner.xyz(idx);
+        *start = s;
+        *end = e;
+    }
+
+    /// `XY` (`cxx:728-742`).
+    pub fn xy(&self, idx: i32, start: &mut GpXY, end: &mut GpXY) {
+        let (s, e) = self.inner.xy(idx);
+        *start = s;
+        *end = e;
+    }
+
+    /// `Gap(num)` (`cxx:746-757`). `num == 0` returns `myGap`; else DISTABS.
     pub fn gap(&self, num: i32) -> f64 {
-        if num == 0 {
-            return self.inner.gap();
+        self.inner.gap_at(num)
+    }
+
+    /// `SetChains` (`cxx:762-802`).
+    pub fn set_chains(&mut self, gap: f64) {
+        let nb = self.nb_edges();
+        if nb == 0 {
+            return;
         }
-        // UNPORTED: DISTABS between Ordered(num) and Ordered(num-1) ends
-        // (`ShapeAnalysis_WireOrder.cxx:751-757`).
-        0.0
+        let mut chain: Vec<i32> = Vec::new();
+        let mut n0 = 0i32;
+        chain.push(1);
+        // `f13d`/`l13d` as OCCT (`cxx:772`); only `l13d` is tested for IsEqual.
+        let mut l13d = GpXyz::zero();
+        for n1 in 1..=nb {
+            if n0 == 0 {
+                n0 = n1;
+                let (_f, l) = self.inner.xyz(self.ordered(n0));
+                l13d = l;
+            }
+            let n2 = if n1 == nb { n0 } else { n1 + 1 };
+            let (f3d, l3d) = self.inner.xyz(self.ordered(n2));
+            if !wire_order::xyz_is_equal(&f3d, &l13d, gap) {
+                chain.push(n2);
+                n0 = 0;
+            }
+            // OCCT also assigns `f13d = f3d` (`cxx:789`); unused until next reset.
+            let _f13d = f3d;
+            l13d = l3d;
+        }
+        if chain.is_empty() {
+            return;
+        }
+        self.chains = Some(chain);
     }
 
-    /// `SetChains` — UNPORTED (`ShapeAnalysis_WireOrder.cxx:762-802`).
-    pub fn set_chains(&mut self, _gap: f64) {
-        // UNPORTED: ShapeAnalysis_WireOrder.cxx:762-802
-    }
-
-    /// `NbChains` — UNPORTED (`ShapeAnalysis_WireOrder.cxx:806-809`).
+    /// `NbChains` (`cxx:806-809`).
     pub fn nb_chains(&self) -> i32 {
-        0
+        match &self.chains {
+            Some(c) => c.len() as i32,
+            None => 0,
+        }
     }
 
-    /// `Chain` — UNPORTED (`ShapeAnalysis_WireOrder.cxx:813-834`).
-    pub fn chain(&self, _num: i32, n1: &mut i32, n2: &mut i32) {
+    /// `Chain` (`cxx:813-834`).
+    pub fn chain(&self, num: i32, n1: &mut i32, n2: &mut i32) {
         *n1 = 0;
         *n2 = 0;
+        let Some(chains) = self.chains.as_ref() else {
+            return;
+        };
+        let nb = chains.len() as i32;
+        if num == 0 || num > nb {
+            return;
+        }
+        *n1 = chains[(num - 1) as usize];
+        if num == nb {
+            *n2 = self.nb_edges();
+        } else {
+            *n2 = chains[num as usize] - 1;
+        }
     }
 
     /// `SetCouples` — unimplemented in OCCT (`cxx:838-843`).
@@ -197,9 +253,6 @@ impl ShapeAnalysisWireOrder {
     }
 
     fn inner_mode(&self) -> WireOrderMode {
-        // WireOrder::mode is private; infer from ModeBoth storage / set_mode path.
-        // Use perform-path ModeBoth detection: begins2d length matches when ModeBoth.
-        // Expose via a thin helper on WireOrder instead.
         self.inner.mode()
     }
 }
