@@ -2,6 +2,7 @@
 
 use occt_core::toploc::TopLocLocation;
 use occt_topo::abs::ShapeType;
+use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::TopoShape;
 
 use super::super::guids::ASSEMBLY_GUID;
@@ -31,22 +32,16 @@ impl ShapeTool {
         if labels.len() == 1 {
             return self.get_shape(doc, labels[0]);
         }
-        let mut compound = TopoShape::new(ShapeType::Compound);
-        let mut any = false;
+        let mut parts = Vec::new();
         for &lab in labels {
             if let Some(s) = self.get_shape(doc, lab) {
-                // UNPORTED: BRep_Builder::Add into compound children list —
-                // TopoShape compound child wiring lives in brep builder; keep
-                // the free-shape compound shell and record presence.
-                let _ = s;
-                any = true;
+                parts.push(s);
             }
         }
-        if any {
-            Some(compound)
-        } else {
-            let _ = compound;
+        if parts.is_empty() {
             None
+        } else {
+            Some(TopoBuilder::new().make_compound_of(&parts).0)
         }
     }
 

@@ -585,9 +585,10 @@ impl BRepModel {
 
     /// Collect all shapes into a single compound (top-level).
     pub fn as_compound(&self) -> TopoShape {
-        let comp = TopoShape::new(ShapeType::Compound);
-        // In this port compound children are not stored on TShape; return bare compound.
-        comp
+        let parts: Vec<TopoShape> = self.shapes.iter().map(|s| s.shape.clone()).collect();
+        occt_topo::builder::TopoBuilder::new()
+            .make_compound_of(&parts)
+            .0
     }
 
     /// Merge another model into this one (name collision → keep both, suffix _2).

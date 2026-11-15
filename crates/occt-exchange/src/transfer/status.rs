@@ -44,6 +44,11 @@ pub enum CheckStatus {
     CheckWarning,
     CheckFail,
     CheckAny,
+    /// Warning or Fail (`Interface_CheckMessage`).
+    CheckMessage,
+    /// Warning or OK (`Interface_CheckNoFail`).
+    CheckNoFail,
+    /// Legacy alias kept for early callers (`CheckNo` == `CheckNoFail`).
     CheckNo,
 }
 

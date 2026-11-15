@@ -3,9 +3,12 @@
 use occt_core::gp::{GpPnt, GpTrsf};
 use occt_core::toploc::TopLocLocation;
 use occt_topo::abs::ShapeType;
+use occt_topo::builder::TopoBuilder;
+use occt_topo::iterator::cumulated_children;
 use occt_topo::shape::TopoShape;
 
 use super::super::attrs::location_attr;
+use super::super::attrs::shape_map::ShapeMapTool;
 use super::super::guids::{ASSEMBLY_GUID, EXTERN_REF_GUID, SHAPE_REF_GUID};
 use super::super::label::{LabelId, XcafDocument};
 use super::ShapeTool;
@@ -25,8 +28,11 @@ impl ShapeTool {
 
     /// `SetShape` (`cxx:423-438`).
     pub fn set_shape(&mut self, doc: &mut XcafDocument, lab: usize, shape: TopoShape) {
+        let mut map = ShapeMapTool::new();
+        map.set_shape(&shape);
         if let Some(l) = doc.get_mut(lab) {
             l.shape = Some(shape.clone());
+            l.shape_map = Some(map);
             l.alive = true;
         }
         if self.lookup_shape(&shape).is_none() {
@@ -84,6 +90,24 @@ impl ShapeTool {
         None
     }
 
+    /// Attach `XCAFDoc_ShapeMapTool::SetShape` and bind `mySubShapes` (`cxx:525-583`).
+    fn attach_shape_map(&mut self, doc: &mut XcafDocument, shape_label: usize, shape: &TopoShape) {
+        let mut map = ShapeMapTool::new();
+        map.set_shape(shape);
+        if !self.is_assembly(doc, shape_label) {
+            for mapped in map.iter() {
+                self.sub_shapes.insert(mapped.shape_id(), shape_label);
+                if !mapped.location().is_identity() {
+                    let s0 = mapped.located(&TopLocLocation::identity());
+                    self.sub_shapes.insert(s0.shape_id(), shape_label);
+                }
+            }
+        }
+        if let Some(l) = doc.get_mut(shape_label) {
+            l.shape_map = Some(map);
+        }
+    }
+
     /// `addShape` (`cxx:496-586`).
     pub fn add_shape_inner(
         &mut self,
@@ -120,33 +144,46 @@ impl ShapeTool {
             if Self::auto_naming() {
                 doc.set_name(shape_label, "ASSEMBLY");
             }
-            // Compound children expansion requires TopoDS_Iterator — UNPORTED
-            // beyond marking the assembly flag when the caller supplies components
-            // via `AddComponent` (`cxx:548-561`).
-        }
-
-        if !self.is_assembly(doc, shape_label) {
-            self.sub_shapes.insert(shape.shape_id(), shape_label);
-            if !shape.location().is_identity() {
-                let mut s0 = shape.clone();
+            // Iterate compound children (`cxx:548-561`).
+            for scomp in cumulated_children(&shape) {
+                let mut s0 = scomp.clone();
                 s0.set_location(&TopLocLocation::identity());
-                self.sub_shapes.insert(s0.shape_id(), shape_label);
+                let comp_l = self.add_shape_inner(doc, s0, make_assembly)?;
+                let ref_label = doc.new_child(shape_label);
+                self.make_reference(doc, ref_label, comp_l, scomp.location().clone());
             }
         }
 
+        self.attach_shape_map(doc, shape_label, &shape);
         self.bind_shape(&shape, shape_label);
         Some(shape_label)
     }
 
     /// `prepareAssembly` (`cxx:590-629`) — ensure non-identity locations on compound children.
     pub fn prepare_assembly(shape: &TopoShape) -> TopoShape {
-        // Without compound child iteration, return the input; callers that need
-        // OCC1669 location injection must expand via AddComponent.
+        if shape.shape_type() != ShapeType::Compound {
+            return shape.clone();
+        }
         let mut out = shape.clone();
-        if out.shape_type() == ShapeType::Compound && out.location().is_identity() {
-            let mut trsf = GpTrsf::identity();
-            let _ = trsf.set_scale(&GpPnt::new(0.0, 0.0, 0.0), 1.0);
-            out.set_location(&TopLocLocation::composed(&trsf, TopLocLocation::identity()));
+        if !out.free() {
+            out.set_free(true);
+        }
+        let children: Vec<TopoShape> = cumulated_children(shape);
+        let builder = TopoBuilder::new();
+        for scomp in &children {
+            builder.remove(&mut out, scomp);
+        }
+        for scomp in children {
+            let mut a_new = Self::prepare_assembly(&scomp);
+            if a_new.location().is_identity() {
+                let mut trsf = GpTrsf::identity();
+                let _ = trsf.set_scale(&GpPnt::new(0.0, 0.0, 0.0), 1.0);
+                a_new.set_location(&TopLocLocation::composed(
+                    &trsf,
+                    TopLocLocation::identity(),
+                ));
+            }
+            builder.add(&mut out, &a_new);
         }
         out
     }
@@ -201,26 +238,24 @@ impl ShapeTool {
         true
     }
 
-    /// `AddSubShape` (`cxx:1129-1190`).
+    /// `AddSubShape` (`cxx:1129-1190`). Returns `(label, is_new)`.
     pub fn add_sub_shape(
         &mut self,
         doc: &mut XcafDocument,
         shape_l: usize,
         sub: TopoShape,
-    ) -> Result<usize, ()> {
+    ) -> Result<(usize, bool), ()> {
         if let Some(existing) = self.find_sub_shape(doc, shape_l, &sub) {
-            return Ok(existing);
+            return Ok((existing, false));
         }
-        if !self.is_sub_shape_of(doc, shape_l, &sub) {
-            // Still allow explicit attach when map says so (`cxx:1139+` bool overload).
-        }
+        let _ = self.is_sub_shape_of(doc, shape_l, &sub);
         let lab = doc.new_child(shape_l);
         if let Some(l) = doc.get_mut(lab) {
             l.shape = Some(sub.clone());
             l.alive = true;
         }
         self.sub_shapes.insert(sub.shape_id(), shape_l);
-        Ok(lab)
+        Ok((lab, true))
     }
 
     /// `SetExternRefs` (`cxx:1437-1471`).
@@ -241,4 +276,3 @@ impl ShapeTool {
             .unwrap_or_default()
     }
 }
-

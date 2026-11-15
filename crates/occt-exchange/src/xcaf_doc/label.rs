@@ -11,6 +11,7 @@ use occt_topo::shape::TopoShape;
 use super::attrs::dim_tol::DgtAttr;
 use super::attrs::material::MaterialData;
 use super::attrs::note::NoteData;
+use super::attrs::shape_map::ShapeMapTool;
 use super::color_type::ColorType;
 use super::graph_node::GraphNodeLinks;
 
@@ -27,6 +28,8 @@ pub struct LabelData {
     pub tag: i32,
     /// `TNaming_NamedShape` payload.
     pub shape: Option<TopoShape>,
+    /// `XCAFDoc_ShapeMapTool` sub-shape index (`SetShape` path).
+    pub shape_map: Option<ShapeMapTool>,
     /// `XCAFDoc_Location` on a reference label.
     pub location: Option<TopLocLocation>,
     /// ShapeRef TreeNode father (product) when this label is a reference.

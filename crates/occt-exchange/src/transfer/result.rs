@@ -306,7 +306,12 @@ impl ResultFromModel {
             CheckStatus::CheckOK => st == CheckStatus::CheckOK,
             CheckStatus::CheckWarning => st == CheckStatus::CheckWarning,
             CheckStatus::CheckFail => st == CheckStatus::CheckFail,
-            CheckStatus::CheckNo => st == CheckStatus::CheckOK,
+            CheckStatus::CheckMessage => {
+                st == CheckStatus::CheckWarning || st == CheckStatus::CheckFail
+            }
+            CheckStatus::CheckNoFail | CheckStatus::CheckNo => {
+                st == CheckStatus::CheckOK || st == CheckStatus::CheckWarning
+            }
         };
         if ok {
             vec![m.start()]

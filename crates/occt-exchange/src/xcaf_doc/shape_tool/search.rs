@@ -47,7 +47,9 @@ impl ShapeTool {
             return None;
         }
         let main = self.find_main_shape_using_map(shape)?;
-        self.add_sub_shape(doc, main, shape.clone()).ok()
+        self.add_sub_shape(doc, main, shape.clone())
+            .ok()
+            .map(|(lab, _)| lab)
     }
 
     /// `Search` (`cxx:200-259`).
@@ -88,7 +90,9 @@ impl ShapeTool {
             return None;
         }
         let main = self.find_main_shape(doc, shape)?;
-        self.add_sub_shape(doc, main, shape.clone()).ok()
+        self.add_sub_shape(doc, main, shape.clone())
+            .ok()
+            .map(|(lab, _)| lab)
     }
 
     /// `FindShape` (`cxx:263-307`).
@@ -138,17 +142,15 @@ impl ShapeTool {
 
     /// `IsSubShape(shapeL, sub)` (`cxx:1058-1073`).
     pub fn is_sub_shape_of(&self, doc: &XcafDocument, shape_l: usize, sub: &TopoShape) -> bool {
+        if let Some(map) = doc.get(shape_l).and_then(|l| l.shape_map.as_ref()) {
+            return map.is_sub_shape(sub);
+        }
         let Some(main) = self.get_shape(doc, shape_l) else {
             return false;
         };
-        // Approximate: same TShape or main is compound containing sub id in map.
-        if main.same_tshape(sub) {
-            return true;
-        }
-        self.sub_shapes
-            .get(&sub.shape_id())
-            .copied()
-            == Some(shape_l)
+        let mut map = super::super::attrs::shape_map::ShapeMapTool::new();
+        map.set_shape(&main);
+        map.is_sub_shape(sub)
     }
 
     /// `FindSubShape` (`cxx:1077-1125`).

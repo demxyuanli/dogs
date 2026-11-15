@@ -18,7 +18,12 @@ pub mod signature;
 
 pub use enums::{EditValue, PrintCount, PrintFail, RemainMode, ReturnStatus};
 pub use graph::{EntityId, EntityIterator, GraphView};
-pub use interface::{BitMap, Cumulate, IntList, ShareTool};
+pub use interface::{
+    BitMap, Category, Check, CheckTool, Cumulate, EntityCluster, EntityHandle, EntityList,
+    FileParameter, FloatWriter, IntList, InterfaceCheckIterator, InterfaceEntityIterator,
+    LineBuffer, Msg, ParamSet, ParamType, ReportEntity, ShareFlags, ShareTool, Stat, Static,
+    StaticKind, UndefinedContent,
+};
 pub use io::{
     AppliedModifiers, ContextModif, ContextWrite, CopyTool, DispPerCount, DispPerFiles, DispPerOne,
     DispPerSignature, Dispatch, DispatchState, GeneralModifier, GeneralModifierState, IgesWorkLibrary,

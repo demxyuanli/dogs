@@ -3,12 +3,16 @@
 //! Shape-oriented binders and helpers on top of [`crate::transfer`].
 
 mod binder_of_shape;
+mod checks;
 mod reader;
 mod result_info;
 mod shape_list_binder;
 mod shapes;
 
 pub use binder_of_shape::{BinderOfShape, ShapeBinder};
+pub use checks::{
+    check_from_messages, check_object, checked, checked_shapes, result_check_list,
+};
 pub use reader::TransferBRepReader;
 pub use result_info::TransferResultInfo;
 pub use shape_list_binder::ShapeListBinder;

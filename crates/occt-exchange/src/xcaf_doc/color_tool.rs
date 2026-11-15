@@ -270,10 +270,24 @@ impl ColorTool {
         }
     }
 
-    /// `ReverseChainsOfTreeNodes` residual (`cxx:500+`) — UNPORTED OCAF TreeNode
-    /// chain reverse; color links already use prepend semantics in
-    /// [`Self::set_color_label`].
-    pub fn reverse_chains_of_tree_nodes(&self, _doc: &mut XcafDocument) {
-        // no-op: link order maintained at SetColor time
+    /// `ReverseChainsOfTreeNodes` (`cxx:689-709`) + `ReverseTreeNodes` (`cxx:665-685`).
+    ///
+    /// Reverses each color label's `color_users` lists for Surf/Curv/Gen —
+    /// the port's stand-in for OCAF TreeNode First/Next/Previous chains.
+    pub fn reverse_chains_of_tree_nodes(&self, doc: &mut XcafDocument) -> bool {
+        let color_labs: Vec<usize> = {
+            let Some(base) = doc.get(self.base) else {
+                return true;
+            };
+            base.children.clone()
+        };
+        for lab in color_labs {
+            if let Some(l) = doc.get_mut(lab) {
+                for ty in ColorType::all() {
+                    l.color_users[ty.index()].reverse();
+                }
+            }
+        }
+        true
     }
 }

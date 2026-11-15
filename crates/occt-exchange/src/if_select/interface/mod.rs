@@ -1,11 +1,47 @@
-//! Interface package pieces used by IFSelect Graph / ShareTool.
+//! Interface package pieces used by IFSelect Graph / ShareTool / Transfer.
+//!
+//! Ports from `TKXSBase/Interface` (Batch34 pad).
 
 mod bit_map;
+mod category;
+mod check;
+mod check_iterator;
+mod check_tool;
 mod cumulate;
+mod entity_cluster;
+mod entity_iterator;
+mod entity_list;
+mod file_parameter;
+mod float_writer;
 mod int_list;
+mod line_buffer;
+mod msg;
+mod param_set;
+mod report_entity;
+mod share_flags;
 mod share_tool;
+mod stat;
+mod static_param;
+mod undefined_content;
 
 pub use bit_map::BitMap;
+pub use category::Category;
+pub use check::Check;
+pub use check_iterator::CheckIterator as InterfaceCheckIterator;
+pub use check_tool::CheckTool;
 pub use cumulate::Cumulate;
+pub use entity_cluster::{EntityCluster, EntityHandle};
+pub use entity_iterator::EntityIterator as InterfaceEntityIterator;
+pub use entity_list::EntityList;
+pub use file_parameter::{FileParameter, ParamType};
+pub use float_writer::FloatWriter;
 pub use int_list::IntList;
+pub use line_buffer::LineBuffer;
+pub use msg::Msg;
+pub use param_set::ParamSet;
+pub use report_entity::ReportEntity;
+pub use share_flags::ShareFlags;
 pub use share_tool::ShareTool;
+pub use stat::Stat;
+pub use static_param::{Static, StaticKind};
+pub use undefined_content::UndefinedContent;
