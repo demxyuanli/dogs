@@ -85,6 +85,12 @@ impl ShapeBuildEdge {
         GeometryRegistry::global().remove_pcurves_on_surface(&edge.0, &face.0);
     }
 
+    /// `RemoveCurve3d(edge)` (`cxx:704-710`):
+    /// `B.UpdateEdge(edge, nullCurve, 0.)`.
+    pub fn remove_curve3d(&self, edge: &Edge) {
+        GeometryRegistry::global().remove_edge_curve3d(&edge.0);
+    }
+
     /// `SetRange3d(edge, first, last)` (`cxx:338-356`).
     pub fn set_range3d(&self, edge: &Edge, first: f64, last: f64) {
         GeometryRegistry::global().set_edge_range(&edge.0, first, last);

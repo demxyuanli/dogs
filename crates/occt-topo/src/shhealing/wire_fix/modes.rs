@@ -144,10 +144,10 @@ impl WireFixModes {
         // (`ShapeProcess_OperLibrary.cxx:860-861`).
         modes.set_max_tail_angle_deg(parameters.max_tail_angle as f64);
         modes.max_tail_width = parameters.max_tail_width as f64;
-        // FixRemovePCurve / FixRemoveCurve3d / FixSeam algorithms remain
-        // UNPORTED; mode ints are carried so FillParameterMap and
-        // from_parameters stay aligned with the DE bag. FixTails is ported
-        // (`wire_fix/notched/tails.rs`) and gated by `fix_tail_mode != 0`.
+        // FixRemovePCurve / FixRemoveCurve3d / FixSeam are ported and gated by
+        // `NeedFix(mode, false)` inside FixEdgeCurves (off at the DE default
+        // `-1`). FixTails is ported (`wire_fix/notched/tails.rs`) and gated
+        // by `fix_tail_mode != 0`.
         modes
     }
 

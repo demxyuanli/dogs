@@ -35,6 +35,7 @@ mod lacking;
 mod notched;
 mod singularity;
 mod add_curve3d;
+mod seam;
 mod gaps;
 mod gap3d;
 mod gap2d;
@@ -49,6 +50,7 @@ pub use degenerated::*;
 pub(in crate::shhealing) use lacking::*;
 pub use notched::*;
 pub use add_curve3d::*;
+pub(in crate::shhealing) use seam::fix_seam;
 pub use gaps::{fix_gaps2d, fix_gaps3d, GapsFixStatus};
 
 

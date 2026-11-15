@@ -113,6 +113,25 @@ pub fn perform_wire_first_round(
     let mut cache = crate::pcurve_full::ProjectorCache::new();
     let mut overdegen: Option<usize> = None;
     let mut edge_curves_changed = false;
+    // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:618-633`):
+    // `isReady && NeedFix(myFixReversed2dMode)` — default `-1` resolves true.
+    if need_fix(modes.fix_edge_curves_mode, true)
+        && need_fix(modes.fix_reversed2d_mode, true)
+    {
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
+        for edge in edges_of_wire(wire) {
+            edge_curves_changed |= sfe.fix_reversed_2d(&edge, &face.0);
+        }
+    }
+    // `cxx:636-650`: `NeedFix(myFixRemovePCurveMode, false)` — off at `-1`.
+    if need_fix(modes.fix_edge_curves_mode, true)
+        && need_fix(modes.fix_remove_pcurve_mode, false)
+    {
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
+        for edge in edges_of_wire(wire) {
+            edge_curves_changed |= sfe.fix_remove_pcurve(&edge, face);
+        }
+    }
     let mut i = 0usize;
     while i < edges_of_wire(wire).len() {
         let edges = edges_of_wire(wire);
@@ -134,6 +153,15 @@ pub fn perform_wire_first_round(
         super::super::singularity::adjust_overdegen_pcurve(wire, face, k, preci, &mut cache);
         edge_curves_changed = true;
     }
+    // `cxx:866-880`: `NeedFix(myFixRemoveCurve3dMode, false)` — off at `-1`.
+    if need_fix(modes.fix_edge_curves_mode, true)
+        && need_fix(modes.fix_remove_curve3d_mode, false)
+    {
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
+        for edge in edges_of_wire(wire) {
+            edge_curves_changed |= sfe.fix_remove_curve3d(&edge);
+        }
+    }
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:881-918`):
     // `NeedFix(myFixAddCurve3dMode)` is true at the tool default `-1`
     // (`cxx:181`), so every edge without a 3D curve gets one built from its
@@ -143,25 +171,14 @@ pub fn perform_wire_first_round(
     {
         edge_curves_changed |= fix_add_curve3d_or_drop(wire, face, preci);
     }
-    // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:920-933`): `FixSeam` is
-    // NOT PORTED and is NOT REACHED. The gate is
-    // `isReady && NeedFix(myFixSeamMode, false)` and `NeedFix(Flag, need)` is
-    // `Flag < 0 ? need : Flag > 0` (`ShapeFix_Root.lxx:101-104`), so the
-    // `false` argument is what a default `-1` mode resolves to - the arm is off
-    // unless the mode is explicitly positive. `myFixSeamMode` is `-1`
-    // (`ShapeFix_Wire.cxx:182`), the IGES operator leaves it at `-1`
-    // (`FromIGES.FixShape.FixSeamMode`, `IGESData.cxx:150`) and so does the DE
-    // map (`DE_ShapeFixParameters.hxx:73` `FixMode::FixOrNot = -1`,
-    // `XSAlgo_ShapeProcessor.cxx:679`), and `ShapeProcess_OperLibrary.cxx:856`
-    // passes that through. Both read paths therefore skip the arm, and the
-    // `DONE6` / `FAIL6` accumulation with it. Not porting `FixSeam`
-    // (`ShapeFix_Wire.cxx:1615-1670`) is the faithful result.
-    //
-    // The two arms in the same block that are off by the same rule are
-    // `FixRemovePCurve` (`cxx:637`, `NeedFix(myFixRemovePCurveMode, false)`,
-    // modes `-1` at `IGESData.cxx:146` / `DE_ShapeFixParameters.hxx:69`) and
-    // `FixRemoveCurve3d` (`cxx:866`, `IGESData.cxx:147` / `hxx:70`), which are
-    // likewise not ported and not reached.
+    // `cxx:920-936`: `NeedFix(myFixSeamMode, false)` — off at `-1` unless the
+    // mode is explicitly positive; algorithm body is `FixSeam` (`cxx:1615-1637`).
+    if need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_seam_mode, false) {
+        let nb = edges_of_wire(wire).len();
+        for i in 1..=nb {
+            edge_curves_changed |= fix_seam(wire, face, i, preci);
+        }
+    }
     if need_fix(modes.fix_edge_curves_mode, true) {
         let shifted_mode = if modes.fix_shifted_mode == FIX_OR_NOT && !reorder_ok {
             NOT_FIX
@@ -357,10 +374,37 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
     }
     let mut cache = crate::pcurve_full::ProjectorCache::new();
     let edges = edges_of_wire(wire);
-    if need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_add_pcurve_mode, true) {
-        for (i, edge) in edges.iter().enumerate() {
-            let is_seam = is_seam_use(&edges, i);
-            let _ = fix_add_pcurve(edge, face, is_seam, precision, &mut cache);
+    // `cxx:618-633` / `cxx:636-650` / `cxx:866-880` / `cxx:920-936`.
+    if need_fix(modes.fix_edge_curves_mode, true) {
+        if need_fix(modes.fix_reversed2d_mode, true) {
+            let mut sfe = crate::shhealing::ShapeFixEdge::new();
+            for edge in &edges {
+                fixed |= sfe.fix_reversed_2d(edge, &face.0);
+            }
+        }
+        if need_fix(modes.fix_remove_pcurve_mode, false) {
+            let mut sfe = crate::shhealing::ShapeFixEdge::new();
+            for edge in &edges {
+                fixed |= sfe.fix_remove_pcurve(edge, face);
+            }
+        }
+        if need_fix(modes.fix_add_pcurve_mode, true) {
+            for (i, edge) in edges.iter().enumerate() {
+                let is_seam = is_seam_use(&edges, i);
+                let _ = fix_add_pcurve(edge, face, is_seam, precision, &mut cache);
+            }
+        }
+        if need_fix(modes.fix_remove_curve3d_mode, false) {
+            let mut sfe = crate::shhealing::ShapeFixEdge::new();
+            for edge in edges_of_wire(wire) {
+                fixed |= sfe.fix_remove_curve3d(&edge);
+            }
+        }
+        if need_fix(modes.fix_seam_mode, false) {
+            let nb = edges_of_wire(wire).len();
+            for i in 1..=nb {
+                fixed |= fix_seam(wire, face, i, precision);
+            }
         }
     }
     if reorder_ok {

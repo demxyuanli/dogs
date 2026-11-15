@@ -11,6 +11,7 @@ use occt_geom2d::trimmed::Geom2dTrimmedCurve;
 
 use crate::brep_lib_same_range::{rep_ranges, set_rep_ranges};
 use crate::brep_tool::BRepTool;
+use crate::shhealing::shape_analysis_edge::ShapeAnalysisEdge;
 use crate::shhealing::{geom_lib_same_range, ShapeBuildEdge};
 use crate::shape::{Edge, Face, TopoShape};
 use crate::shape_extend::{
@@ -36,6 +37,34 @@ impl ShapeFixEdge {
     /// `ShapeFix_Edge::Status(status)` (`ShapeFix_Edge.hxx:41-44`).
     pub fn status(&self, status: i32) -> bool {
         decode_status(self.status, status)
+    }
+
+    /// `FixRemovePCurve(edge, face)` (`ShapeFix_Edge.cxx:78-83` -> `:87-99`).
+    ///
+    /// `myStatus` stays `OK` even when the pcurve is removed (`cxx:91-98`);
+    /// callers that want the "changed" signal use the return value, not
+    /// `Status(DONE)`.
+    pub fn fix_remove_pcurve(&mut self, edge: &Edge, face: &Face) -> bool {
+        self.status = SHAPEEXTEND_OK;
+        let mut ea = ShapeAnalysisEdge::new();
+        let result = ea.check_vertices_with_pcurve(edge, face, -1.0, 0);
+        if result {
+            ShapeBuildEdge.remove_pcurve(edge, face);
+        }
+        result
+    }
+
+    /// `FixRemoveCurve3d(edge)` (`ShapeFix_Edge.cxx:103-113`).
+    ///
+    /// Same status rule as [`Self::fix_remove_pcurve`]: `myStatus` stays `OK`.
+    pub fn fix_remove_curve3d(&mut self, edge: &Edge) -> bool {
+        self.status = SHAPEEXTEND_OK;
+        let mut ea = ShapeAnalysisEdge::new();
+        let result = ea.check_vertices_with_curve3d(edge, -1.0, 0);
+        if result {
+            ShapeBuildEdge.remove_curve3d(edge);
+        }
+        result
     }
 }
 
@@ -206,7 +235,9 @@ impl ShapeFixEdge {
     /// 3D ends already match the pcurve ends (`CheckPoints`, `cxx:429-445`).
     /// `DONE1` is the crossed pairing, and only that bit reverses the stored
     /// pcurve and rewrites its range.
-    pub fn fix_reversed_2d(&self, edge: &Edge, face: &TopoShape) -> bool {
+    pub fn fix_reversed_2d(&mut self, edge: &Edge, face: &TopoShape) -> bool {
+        // `cxx:748`: `myStatus = EncodeStatus(OK)`.
+        self.status = SHAPEEXTEND_OK;
         let reg = GeometryRegistry::global();
         let Some(surf) = reg.face_surface(face) else {
             return false;
@@ -216,10 +247,12 @@ impl ShapeFixEdge {
         }
         let key = GeometryRegistry::shape_key(face);
         let Some(c2d) = reg.edge_pcurves(&edge.0, key).into_iter().next() else {
-            return false; // cxx:392-395 FAIL1
+            self.status |= SHAPEEXTEND_FAIL1; // cxx:392-395 / :752-754
+            return false;
         };
         let Some(c3d) = reg.edge_curve(&edge.0) else {
-            return false; // cxx:400-403 FAIL2
+            self.status |= SHAPEEXTEND_FAIL2; // cxx:400-403 / :756-758
+            return false;
         };
         let (Some(v1), Some(v2)) = (first_vertex(edge), last_vertex(edge)) else {
             return false; // cxx:409-411
@@ -257,6 +290,7 @@ impl ShapeFixEdge {
             reg.set_same_range(&edge.0, false); // cxx:781
             reg.set_same_parameter(&edge.0, false); // cxx:782
         }
+        self.status |= SHAPEEXTEND_DONE1; // cxx:784
         true
     }
 

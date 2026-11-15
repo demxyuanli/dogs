@@ -79,10 +79,37 @@ pub fn check_pcurves_and_shift(wire: &mut Wire, face: &Face, preci: f64, modes: 
     } else {
         modes.fix_shifted_mode
     };
+    // `cxx:618-633`: `NeedFix(myFixReversed2dMode)`.
+    if edge_curves && need_fix(modes.fix_reversed2d_mode, true) {
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
+        for e in &edges {
+            let _ = sfe.fix_reversed_2d(e, &face.0);
+        }
+    }
+    // `cxx:636-650`: `NeedFix(myFixRemovePCurveMode, false)`.
+    if edge_curves && need_fix(modes.fix_remove_pcurve_mode, false) {
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
+        for e in &edges {
+            let _ = sfe.fix_remove_pcurve(e, face);
+        }
+    }
     if edge_curves && need_fix(modes.fix_add_pcurve_mode, true) {
         for (i, e) in edges.iter().enumerate() {
             let is_seam = is_seam_use(&edges, i);
             let _ = fix_add_pcurve(e, face, is_seam, preci, &mut cache);
+        }
+    }
+    // `cxx:866-880`: `NeedFix(myFixRemoveCurve3dMode, false)`.
+    if edge_curves && need_fix(modes.fix_remove_curve3d_mode, false) {
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
+        for e in &edges {
+            let _ = sfe.fix_remove_curve3d(e);
+        }
+    }
+    // `cxx:920-936`: `NeedFix(myFixSeamMode, false)`.
+    if edge_curves && need_fix(modes.fix_seam_mode, false) {
+        for i in 1..=edges.len() {
+            let _ = fix_seam(wire, face, i, preci);
         }
     }
     // `ShapeFix_Wire.cxx:938-951`: `isReady && NeedFix(myFixShiftedMode)`.
