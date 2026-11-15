@@ -6,15 +6,18 @@ use occt_core::elib::clib;
 use occt_core::gp::{GpDir, GpLin, GpPnt, GpVec};
 use occt_core::precision::CONFUSION;
 use occt_geom::line::GeomLine;
+use occt_geom2d::curve::Curve2d;
 
 use crate::abs::{Orientation, ShapeType};
 use crate::brep_tool::BRepTool;
+use crate::brep_tool_curve_on_surface::curve_on_surface_range;
 use crate::builder::TopoBuilder;
 use crate::shape::{Compound, Edge, Face, TopoShape, Vertex, Wire};
 use crate::shape_extend::{
     decode_status, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE3, SHAPEEXTEND_OK,
 };
 use crate::shape_fix_compose_shell::{MapReShape, ReShape, SharedReShape};
+use crate::shhealing::geom_lib_same_range;
 use crate::shhealing::shape_analysis_check_small_face::ShapeAnalysisCheckSmallFace;
 use crate::shhealing::shape_analysis_curve;
 use crate::shhealing::shape_fix_edge::ShapeFixEdge;
@@ -167,7 +170,13 @@ impl ShapeFixFixSmallFace {
         e2: &Edge,
         tol: f64,
     ) -> bool {
-        let shared = self.compute_shared_edge_for_strip_face(face, e1, e2, face, tol);
+        // Simplified caller until `ReplaceInCaseOfStrip` (`cxx:312-407`) is
+        // fully ported: pass the strip face as F1 for the pcurve arm.
+        let Some(shared) =
+            self.compute_shared_edge_for_strip_face(face, e1, e2, face, tol)
+        else {
+            return false;
+        };
         self.context.replace(&e1.0, &shared.0);
         self.context.replace(&e2.0, &shared.0);
         true
@@ -179,21 +188,166 @@ impl ShapeFixFixSmallFace {
         true
     }
 
-    /// `ComputeSharedEdgeForStripFace` (`cxx`).
+    /// `ComputeSharedEdgeForStripFace` (`ShapeFix_FixSmallFace.cxx:417-673`).
     ///
-    /// UNPORTED: full average-edge construction from two strip edges
-    /// (`ShapeFix_FixSmallFace.cxx` ComputeSharedEdgeForStripFace body that
-    /// builds a new 3D curve); returns `e1` when the strip check already
-    /// succeeded so the reshape replace still collapses the pair.
+    /// Returns `None` for OCCT's null `TopoDS_Edge` (not a strip pair).
     pub fn compute_shared_edge_for_strip_face(
-        &self,
+        &mut self,
         _f: &Face,
         e1: &Edge,
-        _e2: &Edge,
-        _f1: &Face,
-        _tol: f64,
-    ) -> Edge {
-        e1.clone()
+        e2: &Edge,
+        f1: &Face,
+        tol: f64,
+    ) -> Option<Edge> {
+        let builder = TopoBuilder::new();
+        let reg = GeometryRegistry::global();
+
+        let (Some(v1), Some(v2)) = edge_vertices(e1) else {
+            return None;
+        };
+        let (Some(v3), Some(v4)) = edge_vertices(e2) else {
+            return None;
+        };
+
+        let p1 = BRepTool::vertex_point(&v1);
+        let p2 = BRepTool::vertex_point(&v3);
+        let mut dev = p1.distance(&p2);
+
+        // Empty `MakeVertex` placeholders (`cxx:437-438`); filled or replaced below.
+        let mut the_first_ver = Vertex::new();
+        let mut the_second_ver = Vertex::new();
+
+        if (dev <= BRepTool::vertex_tolerance(&v1))
+            || (dev <= BRepTool::vertex_tolerance(&v3))
+            || (dev <= tol)
+        {
+            // cxx:442-518: V1 pairs with V3, V2 with V4.
+            if is_same(&v1.0, &v3.0) {
+                the_first_ver = v1.clone();
+            } else {
+                dev = (dev / 2.0) * 1.0001;
+                let the_position = p1.xyz().added(p2.xyz()).divided(2.0);
+                let mid = GpPnt::from_xyz(&the_position);
+                the_first_ver.set_point(mid);
+                reg.raise_vertex_tolerance(&the_first_ver.0, dev);
+                replace_vertex_oriented(&mut self.context, &v1, &the_first_ver);
+                replace_vertex_oriented(&mut self.context, &v3, &the_first_ver);
+            }
+            if is_same(&v1.0, &v2.0) || is_same(&v3.0, &v4.0) {
+                the_second_ver = the_first_ver.clone();
+            } else if !is_same(&v2.0, &v4.0) {
+                let p1b = BRepTool::vertex_point(&v2);
+                let p2b = BRepTool::vertex_point(&v4);
+                let dev_b = p1b.distance(&p2b);
+                let the_position = p1b.xyz().added(p2b.xyz()).divided(2.0);
+                let mid = GpPnt::from_xyz(&the_position);
+                // cxx:487-489: `UpdateVertex` uses raw midpoint distance as tol.
+                the_second_ver.set_point(mid);
+                reg.raise_vertex_tolerance(&the_second_ver.0, dev_b);
+            } else {
+                the_second_ver = v2.clone();
+            }
+            if !is_same(&v2.0, &the_second_ver.0) {
+                replace_vertex_oriented(&mut self.context, &v2, &the_second_ver);
+                replace_vertex_oriented(&mut self.context, &v4, &the_second_ver);
+            }
+        } else {
+            // cxx:519-607: V1 pairs with V4, V2 with V3.
+            let p2b = BRepTool::vertex_point(&v4);
+            let mut dev_b = p1.distance(&p2b);
+            if (dev_b <= BRepTool::vertex_tolerance(&v1))
+                || (dev_b <= BRepTool::vertex_tolerance(&v4))
+                || (dev_b <= tol)
+            {
+                if is_same(&v1.0, &v4.0) {
+                    the_first_ver = v1.clone();
+                } else {
+                    dev_b = (dev_b / 2.0) * 1.0001;
+                    let the_position = p1.xyz().added(p2b.xyz()).divided(2.0);
+                    let mid = GpPnt::from_xyz(&the_position);
+                    the_first_ver.set_point(mid);
+                    reg.raise_vertex_tolerance(&the_first_ver.0, dev_b);
+                    replace_vertex_oriented(&mut self.context, &v1, &the_first_ver);
+                    replace_vertex_oriented(&mut self.context, &v4, &the_first_ver);
+                }
+                if is_same(&v1.0, &v2.0) || is_same(&v3.0, &v4.0) {
+                    the_second_ver = the_first_ver.clone();
+                } else if !is_same(&v2.0, &v3.0) {
+                    let p1c = BRepTool::vertex_point(&v2);
+                    let p2c = BRepTool::vertex_point(&v3);
+                    let dev_c = p1c.distance(&p2c);
+                    let the_position = p1c.xyz().added(p2c.xyz()).divided(2.0);
+                    let mid = GpPnt::from_xyz(&the_position);
+                    the_second_ver.set_point(mid);
+                    reg.raise_vertex_tolerance(&the_second_ver.0, dev_c);
+                } else {
+                    the_second_ver = v2.clone();
+                }
+                if !is_same(&v2.0, &the_second_ver.0) {
+                    replace_vertex_oriented(&mut self.context, &v2, &the_second_ver);
+                    replace_vertex_oriented(&mut self.context, &v3, &the_second_ver);
+                }
+            } else {
+                // cxx:601-607: not a strip face — null edge.
+                return None;
+            }
+        }
+
+        // cxx:609-612: `theFirstVer.IsNull() || theSecondVer.IsNull()` — both
+        // were `MakeVertex`'d above, so this arm is unreachable in OCCT too.
+
+        // cxx:613-672: build the shared edge from E1's 3D curve (+ optional pcurve).
+        let mut the_new_edge = Edge::new();
+        the_new_edge.0.set_free(true);
+
+        let (f, l) = BRepTool::edge_parameters(e1);
+        let mut thenew1: Option<Arc<dyn Curve2d>> = None;
+        // Face is always a live wrapper here; OCCT's `F1.IsNull()` arm is the
+        // null-handle case the port models by skipping when no COS is stored.
+        if let Some((the2dcurve1, fp1, lp1)) = curve_on_surface_range(e1, f1) {
+            // cxx:623: exact `fp1 != f && lp1 != l` (not a precision test).
+            if fp1 != f && lp1 != l {
+                thenew1 = Some(geom_lib_same_range(
+                    CONFUSION,
+                    the2dcurve1,
+                    fp1,
+                    lp1,
+                    f,
+                    l,
+                ));
+            }
+        }
+
+        let tol1 = BRepTool::vertex_tolerance(&the_first_ver);
+        let tol2 = BRepTool::vertex_tolerance(&the_second_ver);
+        let maxdev = if tol1 <= tol2 { tol2 } else { tol1 };
+        reg.raise_vertex_tolerance(&the_first_ver.0, maxdev);
+        reg.raise_vertex_tolerance(&the_second_ver.0, maxdev);
+
+        reg.set_same_parameter(&the_new_edge.0, false);
+        if let Some(the3dcurve) = BRepTool::edge_curve(e1) {
+            let (f2, l2) = BRepTool::edge_parameters(e1);
+            reg.set_edge_curve3d(&the_new_edge.0, the3dcurve, maxdev);
+            reg.set_edge_range(&the_new_edge.0, f2, l2);
+        }
+        if let Some(pc) = thenew1 {
+            reg.set_edge_pcurve(
+                &the_new_edge.0,
+                GeometryRegistry::shape_key(&f1.0),
+                pc,
+            );
+            reg.raise_edge_tolerance(&the_new_edge.0, maxdev);
+        }
+
+        builder.add(
+            &mut the_new_edge.0,
+            &the_first_ver.0.oriented(Orientation::Forward),
+        );
+        builder.add(
+            &mut the_new_edge.0,
+            &the_second_ver.0.oriented(Orientation::Reversed),
+        );
+        Some(the_new_edge)
     }
 
     /// `FixSplitFace` (`ShapeFix_FixSmallFace.cxx:675-707`).
@@ -510,6 +664,16 @@ pub fn face_edges(face: &Face) -> Vec<Edge> {
 
 /// Vertex list for spot replacement.
 #[allow(dead_code)]
+/// `Context()->Replace(V, shared.Oriented(V.Orientation()))` for a strip-face
+/// shared vertex (`ShapeFix_FixSmallFace.cxx:458-473` and siblings).
+fn replace_vertex_oriented(context: &mut SharedReShape, old: &Vertex, shared: &Vertex) {
+    if old.0.orientation() == Orientation::Forward {
+        context.replace(&old.0, &shared.0.oriented(Orientation::Forward));
+    } else {
+        context.replace(&old.0, &shared.0.oriented(Orientation::Reversed));
+    }
+}
+
 pub fn face_vertices(face: &Face) -> Vec<Vertex> {
     vertices_of(&face.0)
 }
