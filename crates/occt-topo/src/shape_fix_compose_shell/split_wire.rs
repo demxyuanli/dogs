@@ -386,10 +386,16 @@ impl ComposeShell {
                                     }
                                     // cxx:1339-1344.
                                     crate::shhealing::copy_pcurves(&new_edge, &an_init_edge);
-                                    let mut tool = crate::shhealing::transfer_params::TransferParametersProj::new();
-                                    tool.set_max_tolerance(self.max_tolerance());
-                                    tool.init(&an_init_edge, &face);
-                                    tool.transfer_range(&mut new_edge, prev_par, curr_par, true);
+                                    // `GetTransferParamTool()` (`cxx:1341-1344`).
+                                    let max_tol = self.max_tolerance();
+                                    self.transfer_param_tool.set_max_tolerance(max_tol);
+                                    self.transfer_param_tool.init(&an_init_edge, &face);
+                                    self.transfer_param_tool.transfer_range(
+                                        &mut new_edge,
+                                        prev_par,
+                                        curr_par,
+                                        true,
+                                    );
                                     // cxx:1346-1356.
                                     if !is_manifold {
                                         if code == IOR_UNDEF {

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use occt_core::kernel::geomabs::Shape as GeomAbsShape;
 use occt_core::precision::{CONFUSION, PCONFUSION};
 use occt_geom::bspline_surface::GeomBSplineSurface;
-use occt_geom::Surface;
+use occt_geom::surface_of_linear_extrusion::GeomSurfaceOfLinearExtrusion;
+use occt_geom::{Curve, Surface};
 
 use crate::shape_extend::{SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_DONE3};
 
@@ -218,8 +219,18 @@ impl SplitSurfaceContinuity {
             }
             if spc.status(SHAPEEXTEND_DONE3) {
                 self.base.or_status_bits(SHAPEEXTEND_DONE3);
-                // UNPORTED: SetBasisCurve on Geom_SurfaceOfLinearExtrusion
-                // (`cxx:174-175`) — Surface trait has no mutator for basis curve.
+                // `Surface->SetBasisCurve(spc.GetCurve())` (`cxx:174-175`):
+                // OCCT copies the curve into the existing extrusion handle;
+                // replace `mySurface` with a new extrusion of the same
+                // direction (no `Arc<dyn Surface>` in-place mutator).
+                if let (Some(new_bas), Some(dir)) =
+                    (spc.curve().cloned(), surf.extrusion_direction())
+                {
+                    let copied: Arc<dyn Curve> = Arc::from(new_bas.as_ref().clone_dyn());
+                    self.base.set_surface(Arc::new(GeomSurfaceOfLinearExtrusion::new(
+                        copied, dir,
+                    )));
+                }
             }
             return;
         }

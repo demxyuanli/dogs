@@ -269,6 +269,16 @@ impl WireDivide {
         self.fix_small = tool;
     }
 
+    /// `SetTransferParamTool` (`ShapeUpgrade_WireDivide.cxx:966-970`).
+    pub fn set_transfer_param_tool(&mut self, tool: TransferParametersProj) {
+        self.transfer = tool;
+    }
+
+    /// `GetTransferParamTool` (`ShapeUpgrade_WireDivide.cxx:974-977`).
+    pub fn get_transfer_param_tool(&self) -> &TransferParametersProj {
+        &self.transfer
+    }
+
     /// `SetEdgeDivideTool` (`ShapeUpgrade_WireDivide.hxx`).
     pub fn set_edge_divide_tool(&mut self, tool: EdgeDivide) {
         self.edge_divide = tool;

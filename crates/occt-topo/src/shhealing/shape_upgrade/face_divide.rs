@@ -352,8 +352,11 @@ impl FaceDivide {
         comp.init(grid, &face, self.tool.precision());
         comp.set_context(self.tool.context().clone());
         comp.set_max_tolerance(self.tool.max_tolerance());
-        // UNPORTED: CompShell.SetTransferParamTool from WireDivide
+        // `CompShell.SetTransferParamTool(GetWireDivideTool()->GetTransferParamTool())`
         // (`ShapeUpgrade_FaceDivide.cxx:187-191`).
+        if let Some(wd) = self.wire_divide.as_ref() {
+            comp.set_transfer_param_tool(wd.get_transfer_param_tool().clone());
+        }
         comp.perform();
         if comp.status_of(SHAPEEXTEND_FAIL) || !comp.status_of(SHAPEEXTEND_DONE) {
             self.status |= SHAPEEXTEND_FAIL2;

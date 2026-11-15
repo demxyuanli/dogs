@@ -13,6 +13,7 @@ use occt_core::precision::{CONFUSION, PCONFUSION};
 use crate::abs::Orientation;
 use crate::brep_tool::BRepTool;
 use crate::shape::{Edge, Face, TopoShape};
+use crate::shhealing::transfer_params::TransferParametersProj;
 
 use super::composite_surface::CompositeSurface;
 use super::helpers::*;
@@ -47,6 +48,8 @@ pub struct ComposeShell {
     /// cxx:209 and CollectWires raises it at cxx:2731; MakeFacesOnPatch reads
     /// it at cxx:2997).
     pub(super) invert_edge_status: bool,
+    /// `myTransferParamTool` (`hxx:266`, ctor `cxx:91`).
+    pub(super) transfer_param_tool: TransferParametersProj,
 }
 
 impl Default for ComposeShell {
@@ -79,6 +82,7 @@ impl ComposeShell {
             result: None,
             context: SharedReShape::new(),
             invert_edge_status: true,
+            transfer_param_tool: TransferParametersProj::new(),
         }
     }
 
@@ -145,6 +149,21 @@ impl ComposeShell {
     /// `ShapeFix_Root::SetContext` (`ShapeFix_Root.cxx:...`).
     pub fn set_context(&mut self, ctx: SharedReShape) {
         self.context = ctx;
+    }
+
+    /// `ShapeFix_ComposeShell::SetTransferParamTool` (`cxx:3588-3592`).
+    pub fn set_transfer_param_tool(&mut self, tool: TransferParametersProj) {
+        self.transfer_param_tool = tool;
+    }
+
+    /// `ShapeFix_ComposeShell::GetTransferParamTool` (`cxx:3596-3599`).
+    pub fn transfer_param_tool(&self) -> &TransferParametersProj {
+        &self.transfer_param_tool
+    }
+
+    /// Mutable access for `SplitWire` (`cxx:1341-1344`).
+    pub fn transfer_param_tool_mut(&mut self) -> &mut TransferParametersProj {
+        &mut self.transfer_param_tool
     }
 
     /// Init(Grid, L, Face, Prec) (cxx:96-202). `L` (a TopLoc_Location) is not
