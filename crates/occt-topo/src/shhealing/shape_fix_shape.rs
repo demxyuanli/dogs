@@ -7,19 +7,12 @@
 //!
 //! Ported arms:
 //! * `COMPOUND` / `COMPSOLID` recursion (`cxx:131-159`).
+//! * `SOLID` (`cxx:159-179`) via [`ShapeFixSolid::perform`].
+//! * `SHELL` (`cxx:181-192`) via nested `FixShellTool`.
+//! * `FACE` (`cxx:193-210`) via nested `FixFaceTool`.
 //! * `WIRE` (`cxx:212-237`), the free-wire arm and the only in-tree consumer
 //!   (`BRepAlgo::ConcatenateWireC0`, `BRepAlgo.cxx:412-417`).
 //! * `EDGE` (`cxx:238-246`).
-//!
-//! UNPORTED arms, deliberately: `SOLID` (`cxx:159-179`), `SHELL`
-//! (`cxx:181-192`) and `FACE` (`cxx:193-210`) call `ShapeFix_Solid::Perform`,
-//! `ShapeFix_Shell::Perform` and `ShapeFix_Face::Perform` as *class* drivers.
-//! The port runs those stages from the reader pipelines instead, bound to their
-//! `FromSTEP.FixShape` / `FromIGES.FixShape` presets:
-//! `iges_read::iges_process_shape::{perform_iges_solid, perform_iges_shell,
-//! perform_face}` and `step::read_topology::shape_fix_face_perform`. This
-//! driver therefore leaves those three shape types untouched and returns
-//! `false` (no fix recorded), rather than inventing a second preset-less path.
 //!
 //! `ShapeFix::FixVertexPosition` (`ShapeFix.cxx:565-787`) runs before the
 //! shape-type switch under `NeedFix(myFixVertexPositionMode)` (`cxx:118-121`).
@@ -33,6 +26,7 @@ use crate::shape_extend::{
     SHAPEEXTEND_OK,
 };
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
+use crate::shhealing::shape_fix_solid::ShapeFixSolid;
 use crate::shhealing::wire_fix::{check_order_3d, WireFixModes, FIX_OR_NOT, NOT_FIX};
 use occt_core::toploc::TopLocLocation;
 
@@ -53,10 +47,9 @@ pub struct ShapeFixShape {
     /// location-stripped `TShape` of every shape already being fixed, so a
     /// self-referencing assembly does not recurse forever.
     my_map_fixing_shape: HashSet<usize>,
-    /// `ShapeFix_Face`'s mode set, read only for the
-    /// `FixSmallAreaWireMode()` save / restore the prologue does
-    /// (`ShapeFix_Shape.cxx:87-97`, `:297-301`).
-    face_modes: ShapeFixFaceModes,
+    /// `myFixSolid` (`ShapeFix_Shape.cxx:49`): owns nested shell/face tools
+    /// (`ShapeFix_Shape.lxx:24-41`).
+    fix_solid: ShapeFixSolid,
     /// `ShapeFix_Wire`'s mode set: the free-wire tool the class builds is a
     /// `ClearModes` tool (`ShapeFix_Wire.cxx:167-201`) that `Perform` then
     /// overrides per call (`ShapeFix_Shape.cxx:216-223`).
@@ -87,7 +80,7 @@ impl ShapeFixShape {
             // mode.
             my_context: SharedReShape::new(),
             my_map_fixing_shape: HashSet::new(),
-            face_modes: ShapeFixFaceModes::from_parameters(parameters),
+            fix_solid: ShapeFixSolid::with_parameters(parameters),
             wire_modes: WireFixModes::from_parameters(parameters),
         }
     }
@@ -97,8 +90,9 @@ impl ShapeFixShape {
         &mut self.modes.fix_wire_mode
     }
 
-    /// `ShapeFix_Root::SetPrecision` (`ShapeFix_Root.cxx:58-68`): the min and
-    /// max tolerances follow the precision up / down.
+    /// `ShapeFix_Root::SetPrecision` (`ShapeFix_Root.cxx:58-68` /
+    /// `ShapeFix_Shape.cxx:330-335`): the min and max tolerances follow the
+    /// precision up / down, and the solid tool is forwarded.
     pub fn set_precision(&mut self, preci: f64) {
         self.my_precision = preci;
         if self.my_max_tol < preci {
@@ -107,16 +101,21 @@ impl ShapeFixShape {
         if self.my_min_tol > preci {
             self.my_min_tol = preci;
         }
+        self.fix_solid.set_precision(preci);
     }
 
-    /// `ShapeFix_Root::SetMinTolerance` (`ShapeFix_Root.cxx:72-76`).
+    /// `ShapeFix_Root::SetMinTolerance` (`ShapeFix_Root.cxx:72-76` /
+    /// `ShapeFix_Shape.cxx:338-343`).
     pub fn set_min_tolerance(&mut self, min_tol: f64) {
         self.my_min_tol = min_tol;
+        self.fix_solid.set_min_tolerance(min_tol);
     }
 
-    /// `ShapeFix_Root::SetMaxTolerance` (`ShapeFix_Root.cxx:80-84`).
+    /// `ShapeFix_Root::SetMaxTolerance` (`ShapeFix_Root.cxx:80-84` /
+    /// `ShapeFix_Shape.cxx:346-351`).
     pub fn set_max_tolerance(&mut self, max_tol: f64) {
         self.my_max_tol = max_tol;
+        self.fix_solid.set_max_tolerance(max_tol);
     }
 
     /// `ShapeFix_Shape::Shape()` (`ShapeFix_Shape.cxx:316-319`).
@@ -133,13 +132,23 @@ impl ShapeFixShape {
     pub fn perform(&mut self) -> bool {
         let sav_fix_vertex_tol_mode = self.modes.fix_vertex_tol_mode;
 
-        // `cxx:87-97`: `FixSmallAreaWireMode` is saved and, when it is still
-        // `-1` and the shape is a face, switched on for the pass.
-        let sav_fix_small_area_wire_mode = self.face_modes.fix_small_area_wire_mode;
+        // `cxx:87-97`: `FixSmallAreaWireMode` on `FixFaceTool()` is saved and,
+        // when it is still `-1` and the shape is a face, switched on for the
+        // pass.
+        let sav_fix_small_area_wire_mode = self
+            .fix_solid
+            .fix_shell
+            .fix_face
+            .modes
+            .fix_small_area_wire_mode;
         if sav_fix_small_area_wire_mode == FIX_OR_NOT
             && self.my_shape.shape_type() == ShapeType::Face
         {
-            self.face_modes.fix_small_area_wire_mode = 1;
+            self.fix_solid
+                .fix_shell
+                .fix_face
+                .modes
+                .fix_small_area_wire_mode = 1;
         }
 
         self.my_status = SHAPEEXTEND_OK;
@@ -189,15 +198,43 @@ impl ShapeFixShape {
                 self.my_shape = shape_null_loc;
             }
             ShapeType::Solid => {
-                // `cxx:159-179`: UNPORTED, see the module note.
+                // `cxx:159-179`.
+                if self.modes.need_fix_solid() {
+                    self.fix_solid.init(&s);
+                    self.fix_solid.set_context(self.my_context.clone());
+                    if self.fix_solid.perform() {
+                        status = true;
+                    }
+                }
                 self.my_status |= SHAPEEXTEND_DONE4;
             }
             ShapeType::Shell => {
-                // `cxx:181-192`: UNPORTED, see the module note.
+                // `cxx:181-192`.
+                if self.modes.need_fix_shell() {
+                    let sfsh = self.fix_solid.fix_shell_tool();
+                    sfsh.init(&s);
+                    sfsh.set_context(self.my_context.clone());
+                    if sfsh.perform() {
+                        status = true;
+                    }
+                }
                 self.my_status |= SHAPEEXTEND_DONE4;
             }
             ShapeType::Face => {
-                // `cxx:193-210`: UNPORTED, see the module note.
+                // `cxx:193-210`.
+                if self.modes.need_fix_face() {
+                    let sff = &mut self.fix_solid.fix_shell.fix_face;
+                    let sav_topo_mode = sff.wire_modes.topo_mode;
+                    sff.wire_modes.topo_mode = true;
+                    if let Some(face) = Face::wrap(s.clone()) {
+                        sff.init(&face);
+                        sff.set_context(self.my_context.clone());
+                        if sff.perform() {
+                            status = true;
+                        }
+                    }
+                    self.fix_solid.fix_shell.fix_face.wire_modes.topo_mode = sav_topo_mode;
+                }
                 self.my_status |= SHAPEEXTEND_DONE3;
             }
             ShapeType::Wire => {
@@ -252,7 +289,11 @@ impl ShapeFixShape {
         self.my_result = self.my_context.apply(&self.my_result);
 
         // `cxx:297-301`.
-        self.face_modes.fix_small_area_wire_mode = sav_fix_small_area_wire_mode;
+        self.fix_solid
+            .fix_shell
+            .fix_face
+            .modes
+            .fix_small_area_wire_mode = sav_fix_small_area_wire_mode;
 
         status
     }

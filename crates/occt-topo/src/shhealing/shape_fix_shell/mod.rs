@@ -53,6 +53,8 @@ pub struct ShapeFixShell {
     pub fix_face: ShapeFixFace,
     /// Aggregated `ShapeExtend_DONE1` from the face loop / orientation.
     status: bool,
+    /// `myNbShells` (`ShapeFix_Shell.cxx:74`, `:96`, `:1618-1630`).
+    nb_shells: i32,
 }
 
 impl Default for ShapeFixShell {
@@ -70,18 +72,25 @@ impl ShapeFixShell {
             modes: ShapeFixShellModes::default(),
             fix_face: ShapeFixFace::default(),
             status: false,
+            nb_shells: 0,
         }
     }
 
-    /// `Init(shell)` / `Load`.
+    /// `Init(shell)` / `Load` (`cxx:92-97`).
     pub fn init(&mut self, shell: &TopoShape) {
         self.shell = Some(shell.clone());
         self.status = false;
+        self.nb_shells = 0;
     }
 
     /// `SetContext`.
     pub fn set_context(&mut self, ctx: SharedReShape) {
         self.context = ctx;
+    }
+
+    /// `NbShells()` (`cxx:1717-1720`).
+    pub fn nb_shells(&self) -> i32 {
+        self.nb_shells
     }
 
     /// `Perform` (`ShapeFix_Shell.cxx:101-173`): per-face `myFixFace` loop, then
@@ -111,13 +120,16 @@ impl ShapeFixShell {
         let newsh = self.context.apply(&shell);
         if self.modes.need_fix_orientation() && newsh.shape_type() == ShapeType::Shell {
             // `FixFaceOrientation(TopoDS::Shell(newsh), true, myNonManifold)`
-            // (`cxx:139-143`).
-            let _ = fix_face_orientation_with_context(
+            // (`cxx:139-143`). `myNbShells` is written even when orientation
+            // reports unchanged (`cxx:1614-1631` before the `done` return).
+            let (changed, nb) = fix_face_orientation_with_context_nb(
                 &newsh,
                 &mut self.context,
                 true,
                 self.modes.non_manifold,
             );
+            self.nb_shells = nb;
+            let _ = changed;
         }
 
         // `cxx:145-163`: closed shells that still expose free edges clear the flag.
@@ -348,15 +360,31 @@ pub fn fix_face_orientation_with_context(
     is_account_multi_conex: bool,
     non_manifold: bool,
 ) -> bool {
+    fix_face_orientation_with_context_nb(shell, ctx, is_account_multi_conex, non_manifold).0
+}
+
+/// Same as [`fix_face_orientation_with_context`], also returning the
+/// `myNbShells` count `FixFaceOrientation` would have written
+/// (`cxx:1614-1631`).
+pub fn fix_face_orientation_with_context_nb(
+    shell: &TopoShape,
+    ctx: &mut SharedReShape,
+    is_account_multi_conex: bool,
+    non_manifold: bool,
+) -> (bool, i32) {
     let (shape, status) =
         fix_face_orientation(shell.clone(), is_account_multi_conex, non_manifold);
+    let nb = match shape.shape_type() {
+        ShapeType::Shell => 1,
+        _ => explorer_shapes(&shape, ShapeType::Shell).len().max(1) as i32,
+    };
     if status == ShellFaceOrientationStatus::Unchanged {
-        return false;
+        return (false, nb);
     }
     if !is_same(&shape, shell) {
         ctx.replace(shell, &shape);
     }
-    true
+    (true, nb)
 }
 
 /// `ShapeFix_Shell::FixFaceOrientation` closed-flag update
@@ -388,6 +416,17 @@ pub fn shell_open_by_free_edge(shell: &TopoShape) -> bool {
     shell_analysis_has_free_edges(shell)
 }
 
+/// Outcome of the single-shell arm / `SolidFromShell`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolidFromOneShellResult {
+    /// Orientation already correct; no reshape.
+    Unchanged,
+    /// Infinite-point was IN; shell reversed (`ShapeExtend_DONE2`).
+    OrientationFixed,
+    /// Open shell replaced the solid (`ShapeExtend_DONE3`).
+    OpenShellReplaced,
+}
+
 /// Single-shell arm of `ShapeFix_Solid::Perform` (`ShapeFix_Solid.cxx:520-570`)
 /// followed by `SolidFromShell` (`:655-702`).
 pub fn fix_solid_from_one_shell(
@@ -395,12 +434,12 @@ pub fn fix_solid_from_one_shell(
     shell: &TopoShape,
     ctx: &mut SharedReShape,
     create_open_solid_mode: bool,
-) {
+) -> SolidFromOneShellResult {
     let is_closed = !shell_open_by_free_edge(shell);
     shell.set_closed(is_closed);
     if !is_closed && !create_open_solid_mode {
         ctx.replace(solid, shell);
-        return;
+        return SolidFromOneShellResult::OpenShellReplaced;
     }
     let sh = shell.clone();
     if !sh.free() {
@@ -412,7 +451,7 @@ pub fn fix_solid_from_one_shell(
     sc.load(trial.0);
     sc.perform_infinite_point(occt_core::precision::CONFUSION);
     if sc.state() != FaceState::In {
-        return;
+        return SolidFromOneShellResult::Unchanged;
     }
     let mut rev = shell.clone();
     if !rev.free() {
@@ -421,6 +460,7 @@ pub fn fix_solid_from_one_shell(
     rev.reverse();
     let soli2 = builder.make_solid(&[Shell(rev)]);
     ctx.replace(solid, &soli2.0);
+    SolidFromOneShellResult::OrientationFixed
 }
 
 fn find_edge_on_faces(shell: &TopoShape, key: ShapeMapKey) -> Option<TopoShape> {
