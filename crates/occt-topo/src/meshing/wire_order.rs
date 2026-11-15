@@ -87,6 +87,11 @@ impl WireOrder {
         &mut self.keep_loops
     }
 
+    /// Current `ModeType` (`hxx` private `myMode`).
+    pub fn mode(&self) -> WireOrderMode {
+        self.mode
+    }
+
     /// `SetMode(theMode3D, theTolerance, theModeBoth)` (`cxx:74-103`) thin arm.
     pub fn set_mode(&mut self, mode3d: bool, _tolerance: f64, mode_both: bool) {
         let new_mode = if mode_both {
