@@ -14,13 +14,14 @@ use crate::brep_tool_curve_on_surface::curve_on_surface_range;
 use crate::builder::TopoBuilder;
 use crate::shape::{Compound, Edge, Face, TopoShape, Vertex, Wire};
 use crate::shape_extend::{
-    decode_status, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE3, SHAPEEXTEND_OK,
+    decode_status, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_DONE3, SHAPEEXTEND_OK,
 };
 use crate::shape_fix_compose_shell::{MapReShape, ReShape, SharedReShape};
 use crate::shhealing::geom_lib_same_range;
 use crate::shhealing::shape_analysis_check_small_face::ShapeAnalysisCheckSmallFace;
 use crate::shhealing::shape_analysis_curve;
 use crate::shhealing::shape_fix_edge::ShapeFixEdge;
+use crate::shhealing::shape_fix_face::ShapeFixFace;
 use crate::shhealing::wire_fix::fix_reorder_wire;
 use crate::tgeometry::{GeometryRegistry, VertexGeom};
 use crate::topo_tools::{
@@ -136,33 +137,69 @@ impl ShapeFixFixSmallFace {
         true
     }
 
-    /// `FixStripFace` (`cxx`).
-    pub fn fix_strip_face(&mut self, _wasdone: bool) -> TopoShape {
+    /// `FixStripFace` (`ShapeFix_FixSmallFace.cxx:246-309`).
+    pub fn fix_strip_face(&mut self, wasdone: bool) -> TopoShape {
         let Some(shape) = self.shape.clone() else {
             return TopoShape::null();
         };
-        let faces = faces_of(&shape);
-        let mut done = false;
-        for mut f in faces {
-            if let Some((e1, e2)) = self.analyzer.check_strip_face(&f, -1.0) {
-                if self.replace_in_case_of_strip(&mut f, &e1, &e2, -1.0) {
-                    self.remove_faces_in_case_of_strip(&f);
+        let st = shape.shape_type();
+        let mut done = wasdone;
+        if matches!(
+            st,
+            ShapeType::Compound
+                | ShapeType::CompSolid
+                | ShapeType::Solid
+                | ShapeType::Shell
+                | ShapeType::Face
+        ) {
+            let preci = self.precision;
+            for mut f in faces_of(&shape) {
+                // cxx:262-267: Apply then skip null / non-face.
+                let Some(applied) = self.context.apply_option(&f.0) else {
+                    continue;
+                };
+                let Some(ff) = Face::wrap(applied) else {
+                    continue;
+                };
+                f = ff;
+                if let Some((e1, e2)) = self.analyzer.check_strip_face(&f, preci) {
+                    if self.replace_in_case_of_strip(&mut f, &e1, &e2, preci) {
+                        self.remove_faces_in_case_of_strip(&f);
+                    }
+                    // cxx:276-277: DONE2 + done even when Replace returns false.
+                    self.status = SHAPEEXTEND_DONE2;
                     done = true;
                 }
             }
+            let mut my_shape = self.context.apply(&shape);
+            self.shape = Some(my_shape.clone());
+            // cxx:281-294: drop empty shells after Apply.
+            if !my_shape.is_null() {
+                for sh in explorer_shapes(&my_shape, ShapeType::Shell) {
+                    if faces_of(&sh).is_empty() {
+                        self.context.remove(&sh);
+                    }
+                }
+                my_shape = self.context.apply(&my_shape);
+                self.shape = Some(my_shape.clone());
+                // cxx:296-306: FixShape for missing pcurves on new edges.
+                if done {
+                    if my_shape.is_null() {
+                        self.result = Some(my_shape.clone());
+                        return my_shape;
+                    }
+                    my_shape = self.fix_shape();
+                    self.result = Some(my_shape.clone());
+                    return my_shape;
+                }
+            }
+            self.result = Some(my_shape.clone());
+            return my_shape;
         }
-        if done {
-            self.status |= SHAPEEXTEND_DONE1;
-            let applied = self.context.apply(&shape);
-            self.shape = Some(applied.clone());
-            self.result = Some(applied.clone());
-            applied
-        } else {
-            shape
-        }
+        shape
     }
 
-    /// `ReplaceInCaseOfStrip` (`cxx`).
+    /// `ReplaceInCaseOfStrip` (`ShapeFix_FixSmallFace.cxx:312-407`).
     pub fn replace_in_case_of_strip(
         &mut self,
         face: &mut Face,
@@ -170,15 +207,104 @@ impl ShapeFixFixSmallFace {
         e2: &Edge,
         tol: f64,
     ) -> bool {
-        // Simplified caller until `ReplaceInCaseOfStrip` (`cxx:312-407`) is
-        // fully ported: pass the strip face as F1 for the pcurve arm.
-        let Some(shared) =
-            self.compute_shared_edge_for_strip_face(face, e1, e2, face, tol)
+        // cxx:317-320: null E1/E2. Port edges are always live TShapes; the
+        // `CheckStripFace` Option arm is the null-edge gate at the call site.
+        let Some(my_shape) = self.shape.clone() else {
+            return false;
+        };
+
+        // cxx:324-325: Apply the strip face before adjacent-face search.
+        if let Some(applied) = self.context.apply_option(&face.0) {
+            if let Some(ff) = Face::wrap(applied) {
+                *face = ff;
+            }
+        } else {
+            return false;
+        }
+
+        // cxx:326-351: find adjacent faces carrying E1 / E2.
+        let mut f1: Option<Face> = None;
+        let mut f2: Option<Face> = None;
+        for expf in faces_of(&my_shape) {
+            let Some(tmp) = self.context.apply_option(&expf.0) else {
+                continue;
+            };
+            let Some(temp_f) = Face::wrap(tmp) else {
+                continue;
+            };
+            if is_same(&temp_f.0, &face.0) {
+                continue;
+            }
+            for temp_e in edges_of(&temp_f.0) {
+                if is_same(&temp_e.0, &e1.0) {
+                    f1 = Some(temp_f.clone());
+                }
+                if is_same(&temp_e.0, &e2.0) {
+                    f2 = Some(temp_f.clone());
+                }
+                // cxx:346-349: break once F1 is set (F2 optional in the comment).
+                if f1.is_some() {
+                    break;
+                }
+            }
+        }
+
+        // cxx:354-357: no adjacent faces — still success (caller removes strip).
+        if f1.is_none() && f2.is_none() {
+            return true;
+        }
+
+        // cxx:358-365: prefer F1; if only F2 exists, swap edge roles.
+        let mut e1tmp = e1.clone();
+        let mut e2tmp = e2.clone();
+        let f1 = if let Some(f1) = f1 {
+            f1
+        } else {
+            e1tmp = e2.clone();
+            e2tmp = e1.clone();
+            f2.expect("F2 set when F1 is None")
+        };
+
+        // cxx:366-371: shared edge on the adjacent face's pcurve.
+        let Some(the_shared_edge) =
+            self.compute_shared_edge_for_strip_face(face, &e1tmp, &e2tmp, &f1, tol)
         else {
             return false;
         };
-        self.context.replace(&e1.0, &shared.0);
-        self.context.replace(&e2.0, &shared.0);
+
+        // cxx:372-395: orientation-aware Replace of the two long edges.
+        if e1.0.orientation() == Orientation::Reversed {
+            self.context.replace(
+                &e1tmp.0,
+                &the_shared_edge.0.oriented(Orientation::Reversed),
+            );
+            if face.0.orientation() == f1.0.orientation() {
+                self.context.replace(&e2tmp.0, &the_shared_edge.0);
+            } else {
+                self.context.replace(
+                    &e2tmp.0,
+                    &the_shared_edge.0.oriented(Orientation::Reversed),
+                );
+            }
+        } else {
+            self.context.replace(&e1tmp.0, &the_shared_edge.0);
+            if face.0.orientation() == f1.0.orientation() {
+                self.context.replace(
+                    &e2tmp.0,
+                    &the_shared_edge.0.oriented(Orientation::Reversed),
+                );
+            } else {
+                self.context.replace(&e2tmp.0, &the_shared_edge.0);
+            }
+        }
+
+        // cxx:397-405: Remove short edges that are not the two long ones.
+        for shortedge in edges_of(&face.0) {
+            if !is_same(&shortedge.0, &e1tmp.0) && !is_same(&shortedge.0, &e2tmp.0) {
+                self.context.remove(&shortedge.0);
+            }
+        }
+
         true
     }
 
@@ -609,24 +735,41 @@ impl ShapeFixFixSmallFace {
         true
     }
 
-    /// `FixFace` / `FixShape` / `Shape` accessors.
+    /// `FixFace` (`ShapeFix_FixSmallFace.cxx:920-946`).
     pub fn fix_face(&mut self, f: &Face) -> Face {
-        let mut ff = f.clone();
-        let _ = self.analyzer.check_spot_face(&ff, -1.0);
-        let _ = self.analyzer.check_strip_face(&ff, -1.0);
-        let _ = self.fix_pin_face(&mut ff);
-        ff
+        let mut sff = ShapeFixFace::default();
+        sff.set_context(self.context.clone());
+        sff.init(f);
+        let _ = sff.perform();
+        // cxx:945: `theFixedFace = sff->Face()` (`myFace`).
+        sff.face.unwrap_or_else(|| f.clone())
     }
 
+    /// `FixShape` (`ShapeFix_FixSmallFace.cxx:949-974`).
     pub fn fix_shape(&mut self) -> TopoShape {
-        self.perform();
-        self.shape()
+        let Some(shape) = self.shape.clone() else {
+            return TopoShape::null();
+        };
+        for f in faces_of(&shape) {
+            let Some(tmp) = self.context.apply_option(&f.0) else {
+                continue;
+            };
+            let Some(ff) = Face::wrap(tmp) else {
+                continue;
+            };
+            let new_f = self.fix_face(&ff);
+            self.context.replace(&ff.0, &new_f.0);
+        }
+        let fix_sh = self.context.apply(&shape);
+        self.shape = Some(fix_sh.clone());
+        fix_sh
     }
 
+    /// `Shape()` (`ShapeFix_FixSmallFace.cxx:976-979`): returns `myShape`.
     pub fn shape(&self) -> TopoShape {
-        self.result
+        self.shape
             .clone()
-            .or_else(|| self.shape.clone())
+            .or_else(|| self.result.clone())
             .unwrap_or_else(TopoShape::null)
     }
 
