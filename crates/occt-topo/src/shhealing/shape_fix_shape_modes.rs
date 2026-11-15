@@ -37,8 +37,9 @@
 //!   `step/read_topology/translate_shell_solid.rs::resolve_shell`.
 //! * [`ShapeFixSolidModes::need_fix_shell`] / `need_fix_shell_orientation` /
 //!   `create_open_solid_mode`: `iges_process_shape.rs::perform_iges_solid` /
-//!   `solid_from_one_shell` and
-//!   `step/read_topology/translate_shell_solid.rs::resolve_solid_shells`.
+//!   `solid_from_one_shell` and STEP
+//!   `translate_shell_solid.rs::perform_step_solid_fix` (`ShapeFixSolid::perform`,
+//!   including the multi-shell `CreateSolids` arm `cxx:577-640`).
 //!
 //! Inert on both default reader paths:
 //! * `ShapeFix::FixVertexPosition` (`ShapeFix.cxx:565-787`) is ported, but both
