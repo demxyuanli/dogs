@@ -211,8 +211,13 @@ impl Builder {
             let mut res: Option<TopoShape> = None;
 
             // Curve arm (`cxx:740-796`), including CompositeCurve (`cxx:744-771`).
-            if ty == "COMPOSITE_CURVE" {
-                res = translate_composite_curve_lite(&b, eid, &typed, factors, &mut self.warnings);
+            if ty == "COMPOSITE_CURVE" || ty == "BOUNDARY_CURVE" {
+                res = super::translate_composite_curve::translate_composite_curve_for_geometric_set(
+                    eid,
+                    &typed,
+                    factors,
+                    &mut self.warnings,
+                );
             } else if is_curve_type(&ty) {
                 if let Ok(c) = resolver.resolve_curve(eid) {
                     res = Some(edge_from_curve(&b, c));
@@ -232,17 +237,14 @@ impl Builder {
                 // `cxx:834-854`: compound of TranslateBoundedSurf on patches.
                 res = translate_rectangular_composite(&b, eid, &typed, factors, self.precision);
             } else if ty == "CURVE_BOUNDED_SURFACE" {
-                // Full TranslateCurveBoundedSurface is UNPORTED; try basis as
-                // bounded surface when typed MakeSurface succeeds (`cxx:819-831`).
-                if let Some(h) = typed.get(&eid) {
-                    if let Some(cbs) = h.as_curve_bounded_surface() {
-                        if let Some(input) = SurfaceInput::from_handle(&cbs.basis_surface) {
-                            if let Some(surf) = make_surface(&input, factors) {
-                                res = translate_bounded_surf(&b, surf, self.precision);
-                            }
-                        }
-                    }
-                }
+                // `TranslateCurveBoundedSurface` (`cxx:819-831`).
+                res = super::translate_curve_bounded_surface::translate_curve_bounded_surface_for_geometric_set(
+                    eid,
+                    &typed,
+                    records,
+                    factors,
+                    &mut self.warnings,
+                );
             } else if is_surface_type(&ty) {
                 // Surface arm (`cxx:814-860`): TranslateBoundedSurf for bounded.
                 if let Ok(surf) = resolver.resolve_surface(eid) {
@@ -566,36 +568,6 @@ fn translate_bounded_surf(
     }
     let face = b.make_face_with_tolerance(surf, &[], tol);
     Some(face.0)
-}
-
-/// Lite CompositeCurve arm for GeometricSet (`cxx:744-771`): edges from each
-/// segment parent via typed `MakeCurve`. Full `TranslateCompositeCurve` wire
-/// topology / infinite-segment compound is UNPORTED.
-fn translate_composite_curve_lite(
-    b: &TopoBuilder,
-    eid: usize,
-    typed: &HashMap<usize, Arc<crate::step::step_geom::StepGeomHandle>>,
-    factors: &StepDataFactors,
-    warnings: &mut Vec<String>,
-) -> Option<TopoShape> {
-    let h = typed.get(&eid)?;
-    let cc = h.as_composite_curve()?;
-    let mut edges: Vec<TopoShape> = Vec::new();
-    for seg in &cc.segments {
-        if let Some(input) = CurveInput::from_handle(&seg.parent_curve) {
-            if let Some(c) = make_curve(&input, factors) {
-                edges.push(edge_from_curve(b, c));
-            }
-        }
-    }
-    if edges.is_empty() {
-        warnings.push(format!("CompositeCurve not mapped to TopoDS (#{eid})"));
-        return None;
-    }
-    if edges.len() == 1 {
-        return Some(edges.remove(0));
-    }
-    Some(b.make_compound_of(&edges).0)
 }
 
 /// RectangularCompositeSurface GeometricSet arm (`cxx:834-854`).

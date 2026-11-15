@@ -42,13 +42,20 @@ impl CoordinatesList {
     }
 }
 
-/// Simple triangulated face / surface-set mesh fields.
+/// Triangulated / complex-triangulated face or surface-set mesh fields.
+///
+/// Simple entities fill [`Self::triangles`]; complex entities fill
+/// [`Self::triangle_strips`] / [`Self::triangle_fans`]
+/// (`StepToTopoDS_TranslateFace.cxx` `GetSimpleFaceElements` /
+/// `GetComplexFaceElements`).
 #[derive(Debug, Clone)]
 pub struct TriangulatedMesh {
     pub coordinates: CoordinatesList,
     pub normals: Vec<[f64; 3]>,
     pub pnindex: Vec<usize>,
     pub triangles: Vec<[usize; 3]>,
+    pub triangle_strips: Vec<Vec<usize>>,
+    pub triangle_fans: Vec<Vec<usize>>,
     pub geometric_link: Option<usize>,
 }
 
@@ -60,6 +67,12 @@ impl TriangulatedMesh {
         records: &HashMap<usize, Record>,
     ) -> Option<Self> {
         let ty = rec.type_name.to_ascii_uppercase();
+        if ty.contains("COMPLEX_TRIANGULATED_FACE") {
+            return Self::from_complex_face_record(rec, records);
+        }
+        if ty.contains("COMPLEX_TRIANGULATED_SURFACE_SET") {
+            return Self::from_complex_surface_set_record(rec, records);
+        }
         if !ty.contains("TRIANGULATED_FACE") && !ty.contains("TRIANGULATED_SURFACE_SET") {
             return None;
         }
@@ -96,8 +109,88 @@ impl TriangulatedMesh {
             normals,
             pnindex,
             triangles,
+            triangle_strips: Vec::new(),
+            triangle_fans: Vec::new(),
             geometric_link,
         })
+    }
+
+    /// COMPLEX_TRIANGULATED_FACE
+    /// (name, coords, pnmax, normals, geometric_link, pnindex, strips, fans)
+    /// (`RWStepVisual_RWComplexTriangulatedFace.cxx:108-186`).
+    pub fn from_complex_face_record(
+        rec: &Record,
+        records: &HashMap<usize, Record>,
+    ) -> Option<Self> {
+        let ty = rec.type_name.to_ascii_uppercase();
+        if !ty.contains("COMPLEX_TRIANGULATED_FACE") {
+            return None;
+        }
+        let coords_ref = parse_ref(rec.args.get(1)?)?;
+        let coordinates = CoordinatesList::from_record(records.get(&coords_ref)?)?;
+        let normals = parse_normal_rows(rec.args.get(3).map(|s| s.as_str()).unwrap_or("()"));
+        let geometric_link = rec.args.get(4).and_then(|s| {
+            let t = s.trim();
+            if t == "$" || t.is_empty() {
+                None
+            } else {
+                parse_ref(t)
+            }
+        });
+        let pnindex = parse_usize_list(rec.args.get(5).map(|s| s.as_str()).unwrap_or("()"));
+        let triangle_strips =
+            parse_index_rows(rec.args.get(6).map(|s| s.as_str()).unwrap_or("()"));
+        let triangle_fans =
+            parse_index_rows(rec.args.get(7).map(|s| s.as_str()).unwrap_or("()"));
+        if triangle_strips.is_empty() && triangle_fans.is_empty() {
+            return None;
+        }
+        Some(Self {
+            coordinates,
+            normals,
+            pnindex,
+            triangles: Vec::new(),
+            triangle_strips,
+            triangle_fans,
+            geometric_link,
+        })
+    }
+
+    /// COMPLEX_TRIANGULATED_SURFACE_SET
+    /// (name, coords, pnmax, normals, pnindex, strips, fans) — no geometric_link
+    /// (`RWStepVisual_RWComplexTriangulatedSurfaceSet.cxx:101-175`).
+    pub fn from_complex_surface_set_record(
+        rec: &Record,
+        records: &HashMap<usize, Record>,
+    ) -> Option<Self> {
+        let ty = rec.type_name.to_ascii_uppercase();
+        if !ty.contains("COMPLEX_TRIANGULATED_SURFACE_SET") {
+            return None;
+        }
+        let coords_ref = parse_ref(rec.args.get(1)?)?;
+        let coordinates = CoordinatesList::from_record(records.get(&coords_ref)?)?;
+        let normals = parse_normal_rows(rec.args.get(3).map(|s| s.as_str()).unwrap_or("()"));
+        let pnindex = parse_usize_list(rec.args.get(4).map(|s| s.as_str()).unwrap_or("()"));
+        let triangle_strips =
+            parse_index_rows(rec.args.get(5).map(|s| s.as_str()).unwrap_or("()"));
+        let triangle_fans =
+            parse_index_rows(rec.args.get(6).map(|s| s.as_str()).unwrap_or("()"));
+        if triangle_strips.is_empty() && triangle_fans.is_empty() {
+            return None;
+        }
+        Some(Self {
+            coordinates,
+            normals,
+            pnindex,
+            triangles: Vec::new(),
+            triangle_strips,
+            triangle_fans,
+            geometric_link: None,
+        })
+    }
+
+    fn is_complex(&self) -> bool {
+        !self.triangle_strips.is_empty() || !self.triangle_fans.is_empty()
     }
 }
 
@@ -113,13 +206,103 @@ fn parse_normal_rows(s: &str) -> Vec<[f64; 3]> {
         .collect()
 }
 
-/// `CreatePolyTriangulation` simple-face arm (`TranslateFace.cxx:300-421`).
+/// Nested integer lists for triangle_strips / triangle_fans.
+fn parse_index_rows(s: &str) -> Vec<Vec<usize>> {
+    parse_nested_lists(s)
+        .into_iter()
+        .filter_map(|row| {
+            let idxs: Vec<usize> = row
+                .iter()
+                .filter_map(|v| v.trim().parse::<usize>().ok())
+                .collect();
+            if idxs.is_empty() {
+                None
+            } else {
+                Some(idxs)
+            }
+        })
+        .collect()
+}
+
+/// `SetTriangles` strip/fan expansion (`TranslateFace.cxx:188-234`).
+fn expand_strips_and_fans(
+    strips: &[Vec<usize>],
+    fans: &[Vec<usize>],
+    nb_nodes: usize,
+) -> Vec<Triangle> {
+    let mut triangles = Vec::new();
+    for strip in strips {
+        // Odd-position triangles: indices 3,5,7,... (1-based) as (i-2, i, i-1).
+        let mut an_index = 3usize;
+        while an_index <= strip.len() {
+            let a = strip[an_index - 1];
+            let b = strip[an_index - 3];
+            let c = strip[an_index - 2];
+            if a != b && a != c {
+                let n0 = b.saturating_sub(1);
+                let n1 = a.saturating_sub(1);
+                let n2 = c.saturating_sub(1);
+                if n0 < nb_nodes && n1 < nb_nodes && n2 < nb_nodes {
+                    triangles.push(Triangle::new(n0, n1, n2));
+                }
+            }
+            an_index += 2;
+        }
+        // Even-position triangles: indices 4,6,8,... as (i-2, i-1, i).
+        an_index = 4;
+        while an_index <= strip.len() {
+            let a = strip[an_index - 1];
+            let b = strip[an_index - 3];
+            let c = strip[an_index - 2];
+            if a != b && a != c {
+                let n0 = b.saturating_sub(1);
+                let n1 = c.saturating_sub(1);
+                let n2 = a.saturating_sub(1);
+                if n0 < nb_nodes && n1 < nb_nodes && n2 < nb_nodes {
+                    triangles.push(Triangle::new(n0, n1, n2));
+                }
+            }
+            an_index += 2;
+        }
+    }
+    for fan in fans {
+        if fan.is_empty() {
+            continue;
+        }
+        let apex = fan[0];
+        // `cxx:222-231`: for anIndex = 3..Length, triangle (1, anIndex, anIndex-1).
+        for an_index in 3..=fan.len() {
+            let cur = fan[an_index - 1];
+            let prev = fan[an_index - 2];
+            let back2 = fan[an_index - 3];
+            if cur != back2 && prev != back2 {
+                let n0 = apex.saturating_sub(1);
+                let n1 = cur.saturating_sub(1);
+                let n2 = prev.saturating_sub(1);
+                if n0 < nb_nodes && n1 < nb_nodes && n2 < nb_nodes {
+                    triangles.push(Triangle::new(n0, n1, n2));
+                }
+            }
+        }
+    }
+    triangles
+}
+
+/// `CreatePolyTriangulation` (`TranslateFace.cxx:300-421`) — simple triangles
+/// or complex strips/fans.
 pub fn create_poly_triangulation(
     mesh: &TriangulatedMesh,
     length_factor: f64,
 ) -> Option<Arc<Triangulation>> {
     let nodes_src = &mesh.coordinates.points;
-    if nodes_src.is_empty() || mesh.triangles.is_empty() {
+    if nodes_src.is_empty() {
+        return None;
+    }
+    let complex = mesh.is_complex();
+    if !complex && mesh.triangles.is_empty() {
+        return None;
+    }
+    if complex && mesh.triangle_strips.is_empty() && mesh.triangle_fans.is_empty() {
         return None;
     }
     let nb_nodes = if mesh.pnindex.is_empty() {
@@ -146,17 +329,22 @@ pub fn create_poly_triangulation(
             ));
         }
     }
-    let mut triangles = Vec::with_capacity(mesh.triangles.len());
-    for t in &mesh.triangles {
-        // STEP indices are 1-based into the (possibly pnindex-filtered) node list.
-        let n0 = t[0].saturating_sub(1);
-        let n1 = t[1].saturating_sub(1);
-        let n2 = t[2].saturating_sub(1);
-        if n0 >= nb_nodes || n1 >= nb_nodes || n2 >= nb_nodes {
-            continue;
+    let triangles = if complex {
+        expand_strips_and_fans(&mesh.triangle_strips, &mesh.triangle_fans, nb_nodes)
+    } else {
+        let mut out = Vec::with_capacity(mesh.triangles.len());
+        for t in &mesh.triangles {
+            // STEP indices are 1-based into the (possibly pnindex-filtered) node list.
+            let n0 = t[0].saturating_sub(1);
+            let n1 = t[1].saturating_sub(1);
+            let n2 = t[2].saturating_sub(1);
+            if n0 >= nb_nodes || n1 >= nb_nodes || n2 >= nb_nodes {
+                continue;
+            }
+            out.push(Triangle::new(n0, n1, n2));
         }
-        triangles.push(Triangle::new(n0, n1, n2));
-    }
+        out
+    };
     if triangles.is_empty() {
         return None;
     }
@@ -192,12 +380,6 @@ pub fn translate_tessellated_face(
     resolve_face: Option<&dyn Fn(usize) -> Option<Face>>,
 ) -> Option<(Face, bool)> {
     let rec = records.get(&file_id)?;
-    let ty = rec.type_name.to_ascii_uppercase();
-    if ty.contains("COMPLEX") {
-        // ComplexTriangulatedFace strips/fans: CreatePolyTriangulation complex
-        // arm is present in cxx but not yet decoded from Record lists here.
-        return None;
-    }
     let mesh = TriangulatedMesh::from_record(rec, records)?;
     let mut has_geom = false;
     let mut face: Option<Face> = None;
@@ -232,10 +414,6 @@ pub fn translate_tessellated_surface_set(
     factors: &StepDataFactors,
 ) -> Option<Face> {
     let rec = records.get(&file_id)?;
-    let ty = rec.type_name.to_ascii_uppercase();
-    if ty.contains("COMPLEX") {
-        return None;
-    }
     let mesh = TriangulatedMesh::from_record(rec, records)?;
     let poly = create_poly_triangulation(&mesh, factors.length_factor)?;
     Some(TopoBuilder::new().make_face_from_triangulation(poly))

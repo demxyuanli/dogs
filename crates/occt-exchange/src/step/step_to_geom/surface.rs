@@ -91,18 +91,34 @@ pub fn make_bounded_surface(
 
 /// OffsetSurface arm (`cxx:1939-1965`).
 ///
-/// `C0ShapeToC1Shape` repair (`cxx:1948-1959`) is UNPORTED — when basis
-/// continuity is C0 the arm returns null matching OCCT's post-repair failure.
+/// C0 basis is repaired via `C0ShapeToC1Shape` (`cxx:1948-1959`); if the
+/// repaired surface is still C0 the arm returns null.
 fn make_offset_surface(os: &OffsetSurface, factors: &StepDataFactors) -> Option<Arc<dyn Surface>> {
+    use occt_core::precision::CONFUSION;
+    use occt_topo::brep_lib_make_face::make_face_from_surface;
+    use occt_topo::shape_upgrade::{correct_c0_basis, C0Basis};
+
     let basis_input = SurfaceInput::from_handle(&os.basis_surface)?;
-    let a_basis = make_surface(&basis_input, factors)?;
+    let mut a_basis = make_surface(&basis_input, factors)?;
     let an_offset = os.distance * factors.length_factor;
     // `continuity() == 0` → GeomAbs_C0 (`Surface::continuity` u8).
     if a_basis.continuity() == 0 {
-        // UNPORTED: ShapeAlgo::C0ShapeToC1Shape (`StepToGeom.cxx:1948-1959`).
-        return None;
+        // `BRepBuilderAPI_MakeFace(aBasisSurface, Precision::Confusion())`
+        // then `ShapeAlgo::AlgoContainer()->C0ShapeToC1Shape` (`cxx:1948-1959`).
+        // A non-face repair result leaves the original C0 basis.
+        let face = make_face_from_surface(a_basis.clone(), CONFUSION);
+        if let Ok(C0Basis::Surface(surf)) =
+            correct_c0_basis(&face, a_basis.clone(), an_offset.abs())
+        {
+            a_basis = surf;
+        }
     }
-    Some(Arc::new(GeomOffsetSurface::new(a_basis, an_offset)) as Arc<dyn Surface>)
+    // `cxx:1961-1964`: only emit offset when basis is no longer C0.
+    if a_basis.continuity() != 0 {
+        Some(Arc::new(GeomOffsetSurface::new(a_basis, an_offset)) as Arc<dyn Surface>)
+    } else {
+        None
+    }
 }
 
 /// SurfaceReplica arm (`cxx:1967-1986`).

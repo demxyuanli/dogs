@@ -15,6 +15,8 @@ use super::StepGeomHandle;
 pub struct CompositeCurveSegment {
     pub parent_curve: Arc<StepGeomHandle>,
     pub same_sense: bool,
+    /// `StepGeom_TransitionCode`; `false` means `tcDiscontinuous`.
+    pub continuous_transition: bool,
 }
 
 /// `StepGeom_CompositeCurve`.
@@ -33,7 +35,9 @@ impl CompositeCurve {
         typed: &HashMap<usize, Arc<StepGeomHandle>>,
         records: &HashMap<usize, Record>,
     ) -> Option<Self> {
-        if !rec.type_name.eq_ignore_ascii_case("COMPOSITE_CURVE") {
+        let ty = rec.type_name.to_ascii_uppercase();
+        // BOUNDARY_CURVE subtypes CompositeCurve in STEP schema.
+        if ty != "COMPOSITE_CURVE" && ty != "BOUNDARY_CURVE" {
             return None;
         }
         let name = rec.args.first().map(|s| parse_str(s)).unwrap_or_default();
@@ -51,9 +55,18 @@ impl CompositeCurve {
             let parent_ref = parse_ref(seg_rec.args.get(2)?)?;
             let parent_curve = typed.get(&parent_ref)?.clone();
             let same_sense = parse_logical(seg_rec.args.get(1).map(String::as_str), true);
+            let continuous_transition = seg_rec
+                .args
+                .first()
+                .map(|s| {
+                    let u = s.trim().trim_matches('.').to_ascii_uppercase();
+                    !u.is_empty() && u != "DISCONTINUOUS"
+                })
+                .unwrap_or(false);
             segments.push(CompositeCurveSegment {
                 parent_curve,
                 same_sense,
+                continuous_transition,
             });
         }
         let self_intersect = parse_logical(rec.args.get(2).map(String::as_str), false);
