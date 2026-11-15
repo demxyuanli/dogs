@@ -341,7 +341,7 @@ impl Builder {
                 let Some(erec) = records.get(&eid) else {
                     continue;
                 };
-                if let Ok(shape) = resolver.resolve_edge(erec) {
+                if let Ok(shape) = resolver.resolve_edge(eid, erec) {
                     if let Some(e) = Edge::wrap(shape) {
                         wire_edges.push(e);
                     }

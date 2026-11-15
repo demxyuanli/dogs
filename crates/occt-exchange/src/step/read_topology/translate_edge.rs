@@ -2,7 +2,38 @@
 use super::*;
 
 impl<'a> Resolver<'a> {
-    pub(in crate::step) fn resolve_edge(&self, rec: &'a Record) -> Result<TopoShape, String> {
+    /// `StepToTopoDS_TranslateEdge::Init` core for an `EDGE_CURVE` entity id
+    /// (`cxx:237-367` NMTool arms + MakeFromCurve3D / Bind).
+    ///
+    /// OrientedEdge `OE->Orientation()` reverse on NMTool reuse
+    /// (`cxx:241-244`, `:259-262`) is applied by [`Self::resolve_oriented_edge`].
+    pub(in crate::step) fn resolve_edge(
+        &self,
+        id: usize,
+        rec: &'a Record,
+    ) -> Result<TopoShape, String> {
+        // `cxx:237-249`: reuse already-bound EC from NMTool.
+        {
+            let nm = self.nm_tool.borrow();
+            if nm.is_active() {
+                if let Some(existing) = nm.find(id) {
+                    return Ok(existing);
+                }
+            }
+        }
+        // `cxx:252-269`: I-DEAS name reuse + RegisterNMEdge.
+        // OCCT gates on `IsIDEASCase` only (no `IsActive` here).
+        let ec_name = parse_str(&rec.args[0]);
+        {
+            let mut nm = self.nm_tool.borrow_mut();
+            if nm.is_ideas_case() && !ec_name.is_empty() {
+                if let Some(existing) = nm.find_name(&ec_name) {
+                    nm.register_nm_edge(&existing);
+                    return Ok(existing);
+                }
+            }
+        }
+
         let start_ref = parse_ref(&rec.args[1]).ok_or("EDGE_CURVE: bad start ref")?;
         let end_ref = parse_ref(&rec.args[2]).ok_or("EDGE_CURVE: bad end ref")?;
         let curve_ref = parse_ref(&rec.args[3]).ok_or("EDGE_CURVE: bad curve ref")?;
@@ -61,6 +92,17 @@ impl<'a> Resolver<'a> {
         self.edge_curve_ref
             .borrow_mut()
             .insert(Arc::as_ptr(&e.0.tshape) as usize, curve_ref);
+        // `cxx:359-368`: `aTool.Bind(EC, E)` is `shape_cache` in `resolve_shape`;
+        // NMTool RI / I-DEAS name binds when active.
+        {
+            let mut nm = self.nm_tool.borrow_mut();
+            if nm.is_active() {
+                nm.bind(id, &e.0);
+                if nm.is_ideas_case() && !ec_name.is_empty() {
+                    nm.bind_name(ec_name, &e.0);
+                }
+            }
+        }
         Ok(e.0)
     }
 
