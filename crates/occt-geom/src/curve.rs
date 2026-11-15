@@ -3,18 +3,25 @@ use std::sync::Arc;
 
 use occt_core::gp::{GpPnt, GpVec, GpTrsf};
 
-/// Minimal `ShapeExtend_ComplexCurve` API (`ShapeExtend_ComplexCurve.hxx:34-37`)
-/// used by `ShapeAnalysis_Curve::IsPlanar` (`cxx:1235-1251`).
+/// `ShapeExtend_ComplexCurve` API (`ShapeExtend_ComplexCurve.hxx:34-84`).
 ///
-/// OCCT's class is abstract (`NbCurves` / `Curve` / `LocateParameter` /
-/// `LocalToGlobal` / `GetScaleFactor` are pure virtual). Only the two
-/// accessors `IsPlanar` reads are required here; concrete ports override
-/// [`Curve::as_shape_extend_complex_curve`].
+/// OCCT's class is abstract: `NbCurves` / `Curve` / `LocateParameter` /
+/// `LocalToGlobal` / `GetScaleFactor` are pure virtual. Concrete ports
+/// override [`Curve::as_shape_extend_complex_curve`]. `IsPlanar` only
+/// reads `NbCurves` / `Curve`; `EvalD*` / `CheckConnectivity` also need
+/// the parameter-map hooks.
 pub trait ShapeExtendComplexCurve: Send + Sync {
     /// `NbCurves()` (`hxx:34`).
     fn nb_curves(&self) -> i32;
     /// `Curve(index)` (`hxx:37`), 1-based.
     fn curve(&self, index: i32) -> Arc<dyn Curve>;
+    /// `LocateParameter(U, UOut)` (`hxx:41`): segment index (1-based) and
+    /// local parameter on that segment.
+    fn locate_parameter(&self, u: f64) -> (i32, f64);
+    /// `LocalToGlobal(index, Ulocal)` (`hxx:45`).
+    fn local_to_global(&self, index: i32, u_local: f64) -> f64;
+    /// `GetScaleFactor(ind)` (`hxx:84`): derivative scale for `TransformDN`.
+    fn get_scale_factor(&self, ind: i32) -> f64;
 }
 
 pub trait Curve: Send + Sync {
