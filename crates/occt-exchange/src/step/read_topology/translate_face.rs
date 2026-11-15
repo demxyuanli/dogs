@@ -70,7 +70,36 @@ impl<'a> Resolver<'a> {
         // `TranslateEdgeLoop.cxx:272`: `ForwardWire = FaceBound->Orientation()`
         // for SelectForwardSeam Compose — captured before sameSense reverse.
         let mut wire_bound_oris = Vec::with_capacity(bounds.len());
+        // Provisional face for `TranslatePolyLoop` (`cxx:580` MakeFace then
+        // `:669` orientation before Init).
+        let mut poly_face = self
+            .b
+            .make_face_with_tolerance(surface.clone(), &[], occt_core::precision::CONFUSION);
+        poly_face.0.set_orientation(if same_sense {
+            Orientation::Forward
+        } else {
+            Orientation::Reversed
+        });
         for &b in &bounds {
+            if let Some(loop_id) = self.bound_loop_poly_loop_id(b) {
+                // `cxx:666-682`: PolyLoop arm — face orientation from SameSense
+                // already on `poly_face`; wire orientation is FaceBound only.
+                let loop_rec = self.record(loop_id)?;
+                let mut s = self.resolve_poly_loop(loop_id, loop_rec, &surface, &poly_face)?;
+                if !s.is_wire() {
+                    return Err(format!("#{loop_id}: PolyLoop did not map to wire"));
+                }
+                let bound_ori = self.face_bound_orientation(b);
+                if !bound_ori {
+                    s.set_orientation(Orientation::Reversed);
+                } else {
+                    s.set_orientation(Orientation::Forward);
+                }
+                wire_bound_oris.push(s.orientation());
+                // PolyLoop wire is NOT flipped again by sameSense (`cxx:681`).
+                wires.push(Wire(s));
+                continue;
+            }
             let mut s = self.resolve_shape(b)?;
             if !s.is_wire() {
                 return Err(format!("#{b}: expected wire in face bounds"));
@@ -411,6 +440,38 @@ impl<'a> Resolver<'a> {
                 .unwrap_or(false),
             "VERTEX_LOOP" => true,
             _ => false,
+        }
+    }
+
+    /// `FACE_BOUND` / `FACE_OUTER_BOUND` whose loop is a `POLY_LOOP`, returning
+    /// the loop entity id (`StepToTopoDS_TranslateFace.cxx:666`).
+    pub(super) fn bound_loop_poly_loop_id(&self, bound_id: usize) -> Option<usize> {
+        let rec = self.record(bound_id).ok()?;
+        match rec.type_name.as_str() {
+            "FACE_BOUND" | "FACE_OUTER_BOUND" => {
+                let loop_id = parse_ref(&rec.args[1])?;
+                let loop_rec = self.record(loop_id).ok()?;
+                if loop_rec.type_name == "POLY_LOOP" {
+                    Some(loop_id)
+                } else {
+                    None
+                }
+            }
+            "POLY_LOOP" => Some(bound_id),
+            _ => None,
+        }
+    }
+
+    /// `StepShape_FaceBound::Orientation` (`cxx:681`).
+    pub(super) fn face_bound_orientation(&self, bound_id: usize) -> bool {
+        let Ok(rec) = self.record(bound_id) else {
+            return true;
+        };
+        match rec.type_name.as_str() {
+            "FACE_BOUND" | "FACE_OUTER_BOUND" => {
+                parse_logical(rec.args.get(2).map(String::as_str), true)
+            }
+            _ => true,
         }
     }
 }

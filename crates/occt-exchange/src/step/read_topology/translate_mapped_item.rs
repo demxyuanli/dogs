@@ -38,34 +38,39 @@ impl<'a> Resolver<'a> {
         } else {
             TopoBuilder::new().make_compound_of(&shapes).0
         };
-        // `cxx:2013-2032`: two placement formulas.
+        // `StepToTopoDS_MakeTransformed::TranslateMappedItem` Compute
+        // (`MakeTransformed.cxx:118-134` / ActorRead `:2013-2032`).
         let target = self.record(target_ref)?;
-        let trsf = if target.type_name == "CARTESIAN_TRANSFORMATION_OPERATOR_3D" {
-            self.make_transformation3d(target_ref).ok()
+        let mut mk = crate::step::step_to_topo_ds::MakeTransformed::new();
+        let ok = if target.type_name == "CARTESIAN_TRANSFORMATION_OPERATOR_3D" {
+            // `Compute(Operator)` (`cxx:77-82` / `:131-134`).
+            match self.make_transformation3d(target_ref) {
+                Ok(t) => {
+                    mk.set_transformation(t);
+                    true
+                }
+                Err(_) => false,
+            }
         } else {
+            // `Compute(Origin, Target)` (`cxx:43-73` / `:126-129`).
             match (self.resolve_axis2(origin_ref), self.resolve_axis2(target_ref)) {
-                (Ok(ax_orig), Ok(ax_targ)) => Some(self.compute_axis_transform(&ax_orig, &ax_targ)),
-                _ => None,
+                (Ok(ax_orig), Ok(ax_targ)) => mk.compute_ax2_pair(&ax_orig, &ax_targ),
+                _ => false,
             }
         };
-        match trsf {
-            // `cxx:2038 ApplyTransformation`: `shape.Move(TopLoc_Location(Trsf))`.
-            // This port's geometry registry is location-blind (the mesh path
-            // reads the registered geometry, not `TopoShape::location`), so the
-            // placement is baked into a copy, the same mechanism `Assembly`
-            // export uses (`shape_ops::transformed_copy`).
-            Some(t) if t.form() != occt_core::gp::TrsfForm::Identity => {
-                match occt_topo::shape_ops::transformed_copy(&mapped, &t) {
-                    Ok(copy) => mapped = copy,
-                    Err(e) => self.warn(format!("MAPPED_ITEM: transform failed: {e}")),
-                }
-            }
-            Some(_) => {}
-            // `cxx:2042-2044`: "Mapped Item, case not recognized, location
-            // ignored" - keep the untransformed shape.
-            None => self.warn(format!(
+        if !ok {
+            // `MakeTransformed.cxx:136-138`.
+            self.warn(format!(
                 "MAPPED_ITEM #{target_ref}: case not recognized, location ignored"
-            )),
+            ));
+        } else if mk.transformation().form() != occt_core::gp::TrsfForm::Identity {
+            // `cxx:156` Transform: OCCT uses `shape.Move(TopLoc_Location(Trsf))`.
+            // This port's geometry registry is location-blind, so bake via
+            // `transformed_copy` (same as prior MappedItem path).
+            match occt_topo::shape_ops::transformed_copy(&mapped, mk.transformation()) {
+                Ok(copy) => mapped = copy,
+                Err(e) => self.warn(format!("MAPPED_ITEM: transform failed: {e}")),
+            }
         }
         Ok(mapped)
     }

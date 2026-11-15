@@ -11,6 +11,7 @@ impl<'a> Resolver<'a> {
             b: TopoBuilder::new(),
             shape_cache: RefCell::new(HashMap::new()),
             vertex_bind: RefCell::new(HashMap::new()),
+            poly_tool: RefCell::new(crate::step::step_to_topo_ds::Tool::new()),
             point_cache: RefCell::new(HashMap::new()),
             dir_cache: RefCell::new(HashMap::new()),
             axis_cache: RefCell::new(HashMap::new()),

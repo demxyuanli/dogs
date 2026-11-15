@@ -24,6 +24,12 @@ impl<'a> Resolver<'a> {
             "ORIENTED_EDGE" => self.resolve_oriented_edge(rec),
             "EDGE_LOOP" => self.resolve_loop(rec),
             "VERTEX_LOOP" => self.resolve_vertex_loop(rec),
+            // `POLY_LOOP` needs face/surface context from `TranslateFace`
+            // (`StepToTopoDS_TranslateFace.cxx:666-687`); standalone resolve is
+            // rejected so callers go through `resolve_face`.
+            "POLY_LOOP" => Err(format!(
+                "POLY_LOOP #{id}: requires face context (TranslateFace)"
+            )),
             "FACE_OUTER_BOUND" => self.resolve_outer_bound(rec),
             "FACE_BOUND" => self.resolve_outer_bound(rec),
             "ADVANCED_FACE" => self.resolve_face(rec),

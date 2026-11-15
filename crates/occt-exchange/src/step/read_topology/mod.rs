@@ -9,6 +9,7 @@
 //! - `translate_tool` - the entity-type dispatch and `TranslateVertex`.
 //! - `translate_edge` - `TranslateEdge`.
 //! - `translate_edge_loop` - `TranslateEdgeLoop`.
+//! - `translate_poly_loop` - `TranslatePolyLoop`.
 //! - `translate_face` - `TranslateFace`.
 //! - `geometric_tool` - `StepToTopoDS_GeometricTool` and `MakePCurve`.
 //! - `translate_shell_solid` - `TranslateShell` / `TranslateSolid` /
@@ -39,6 +40,7 @@ mod translate_edge;
 mod translate_edge_loop;
 mod translate_face;
 mod translate_mapped_item;
+mod translate_poly_loop;
 mod translate_shell_solid;
 mod translate_tool;
 
