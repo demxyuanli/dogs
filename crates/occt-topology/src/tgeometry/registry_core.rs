@@ -65,6 +65,8 @@ impl GeometryRegistry {
         if !(geom.pcurves.is_empty() && geom.pcurve_ranges.is_empty()) {
             let mut locations = OrderedSlots::default();
             let mut continuities = OrderedSlots::default();
+            let mut surfaces = OrderedSlots::default();
+            let by_ptr = self.surface_by_ptr.read().unwrap();
             for (face_key, cs) in geom.pcurves.iter() {
                 locations.insert(*face_key, TopLocLocation::identity());
                 // Closed-surface slots start at GeomAbs_C0
@@ -72,9 +74,14 @@ impl GeometryRegistry {
                 if cs.len() >= 2 {
                     continuities.insert(*face_key, 0);
                 }
+                if let Some(surf) = by_ptr.get(face_key) {
+                    surfaces.insert(*face_key, surf.clone());
+                }
             }
+            drop(by_ptr);
             ts.edge_pcurves = Some(EdgePcurves {
                 curves: geom.pcurves.clone(),
+                surfaces,
                 ranges: geom.pcurve_ranges.clone(),
                 locations,
                 continuities,

@@ -656,6 +656,10 @@ impl Default for EdgeGeomCore {
 pub struct EdgePcurves {
     /// Forward-then-reversed for a seam edge, one entry for a normal edge.
     pub curves: OrderedSlots<Vec<Arc<dyn Curve2d>>>,
+    /// `BRep_CurveOnSurface::mySurface` — Cos owns the surface handle so
+    /// `BRep_Tool::CurveOnSurface` iteration (`BRep_Tool.cxx:488-533`) does not
+    /// depend on a live `GeometryRegistry::surface_by_ptr` entry.
+    pub surfaces: OrderedSlots<Arc<dyn Surface>>,
     /// `BRep_GCurve` First/Last of the CurveOnSurface representation.
     pub ranges: OrderedSlots<(f64, f64)>,
     /// `BRep_CurveRepresentation::Location` relative to the owning edge.
@@ -686,6 +690,11 @@ impl EdgePcurves {
         // Single-pcurve COS is not a regularity representation.
         self.continuities.remove(&face_key);
         self.init_range(face_key, Some(c.as_ref()), first, last);
+    }
+
+    /// Record `BRep_CurveOnSurface::mySurface` for `face_key`.
+    pub fn set_surface(&mut self, face_key: usize, surface: Arc<dyn Surface>) {
+        self.surfaces.set(face_key, surface);
     }
 
     /// Replace the pcurves on `face_key` (one for a normal edge, two in
@@ -777,6 +786,7 @@ impl fmt::Debug for EdgePcurves {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EdgePcurves")
             .field("curves", &self.curves.len())
+            .field("surfaces", &self.surfaces.len())
             .field("ranges", &self.ranges.len())
             .field("locations", &self.locations.len())
             .field("continuities", &self.continuities.len())

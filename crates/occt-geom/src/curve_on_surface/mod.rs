@@ -7,7 +7,8 @@
 //! (`cxx:977-987`), `Continuity` (`cxx:991-1006`), `EvalD0` (`cxx:1176-1197`),
 //! `EvalD1` (`cxx:1202-1239`), `EvalD2` (`cxx:1244-1289`), `EvalD3`
 //! (`cxx:1293-1343`), `EvalDN` (`cxx:1347-1360`), `Resolution`
-//! (`cxx:1364-1371`), `IsRational` (`cxx:1429-1432`), `IsPeriodic` / `Period`
+//! (`cxx:1364-1371`), `Degree` / `NbPoles` / `NbKnots` (`cxx:1418-1454`),
+//! `IsRational` (`cxx:1429-1432`), `IsPeriodic` / `Period`
 //! (`cxx:1152-1172`) including the `GeomAbs_Circle` / `GeomAbs_Ellipse` arms,
 //! and `EvalKPart` (`cxx:1552-1733`) which fills the type table that those
 //! period arms and the `Line` / `Circle` / `Ellipse` / `Hyperbola` /
@@ -270,6 +271,26 @@ impl CurveOnSurface {
         self.curve.is_rational() || u_rat || v_rat
     }
 
+    /// `Degree()` (`cxx:1418-1425`): `myCurve->Degree()`.
+    pub fn degree(&self) -> i32 {
+        self.curve.degree()
+    }
+
+    /// `NbPoles()` (`cxx:1436-1440`): `myCurve->NbPoles()`.
+    pub fn nb_poles(&self) -> i32 {
+        self.curve.nb_poles()
+    }
+
+    /// `NbKnots()` (`cxx:1444-1454`): plane surface forwards
+    /// `myCurve->NbKnots()`; otherwise `Standard_NoSuchObject`.
+    pub fn nb_knots(&self) -> i32 {
+        if surface_get_type_is_plane(self.surface.as_ref()) {
+            self.curve.nb_knots()
+        } else {
+            panic!("Standard_NoSuchObject: Adaptor3d_CurveOnSurface::NbKnots");
+        }
+    }
+
     /// `Trim(First, Last, Tol)` (`cxx:1133-1141`):
     /// `Load(mySurface)` then `Load(myCurve->Trim(First, Last, Tol))`.
     pub fn trim(&self, first: f64, last: f64, _tol: f64) -> Self {
@@ -277,6 +298,16 @@ impl CurveOnSurface {
             Arc::new(TrimmedAdaptor2d::new(self.curve.clone(), first, last));
         Self::new(trimmed, self.surface.clone())
     }
+}
+
+/// `mySurface->GetType() == GeomAbs_Plane` as used by `NbKnots`
+/// (`cxx:1446`) / `EvalKPart` (`cxx:1556-1558`): rectangular trim reports the
+/// basis type.
+pub fn surface_get_type_is_plane(surf: &dyn Surface) -> bool {
+    if let Some(basis) = surf.rectangular_trimmed_basis() {
+        return surface_get_type_is_plane(basis.as_ref());
+    }
+    surf.gp_pln().is_some()
 }
 
 impl Curve for CurveOnSurface {

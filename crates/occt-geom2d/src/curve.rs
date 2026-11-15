@@ -242,6 +242,38 @@ pub trait Curve2d: Send + Sync {
         None
     }
 
+    /// `Geom2dAdaptor_Curve::Degree` (`Geom2dAdaptor_Curve.cxx:1273-1287`):
+    /// Bezier `NbPoles - 1`, BSpline `Degree()`, else `Standard_NoSuchObject`.
+    fn degree(&self) -> i32 {
+        if let Some(n) = self.bezier_nb_poles() {
+            return n as i32 - 1;
+        }
+        if let Some(d) = self.bspline_degree() {
+            return d as i32;
+        }
+        panic!("Standard_NoSuchObject: Geom2dAdaptor_Curve::Degree");
+    }
+
+    /// `Geom2dAdaptor_Curve::NbPoles` (`Geom2dAdaptor_Curve.cxx:1306-1320`).
+    fn nb_poles(&self) -> i32 {
+        if let Some(n) = self.bezier_nb_poles() {
+            return n as i32;
+        }
+        if let Some((xs, _)) = self.bspline_poles2d() {
+            return xs.len() as i32;
+        }
+        panic!("Standard_NoSuchObject: Geom2dAdaptor_Curve::NbPoles");
+    }
+
+    /// `Geom2dAdaptor_Curve::NbKnots` (`Geom2dAdaptor_Curve.cxx:1324-1331`):
+    /// BSpline only; else `Standard_NoSuchObject`.
+    fn nb_knots(&self) -> i32 {
+        if let Some(n) = self.bspline_nb_knots() {
+            return n as i32;
+        }
+        panic!("Standard_NoSuchObject: Geom2dAdaptor_Curve::NbKnots");
+    }
+
     /// (x, y) poles of a non-rational `Geom2d_BSplineCurve`; `None` otherwise.
     /// Feeds the control-net branch of `GeomBndLib_BSplineCurve2d::Box`
     /// (`GeomBndLib_BSplineCurve2d.cxx:52-57`).

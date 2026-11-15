@@ -161,9 +161,8 @@ pub fn interval(tab: &[f64], i: usize) -> (f64, f64) {
     (tab[i - 1], tab[i])
 }
 
-/// `Degree` (`lxx:182-185`) = `Adaptor2d_Curve2d::Degree`. UNPORTED: the
-/// underlying `Geom2dAdaptor_Curve::Degree` is not carried by `Curve2d`; a
-/// whole-tree grep shows no kernel calls this (`lxx:182` is its only mention).
-pub fn degree(_c: &dyn Curve2d) -> i32 {
-    1
+/// `Degree` (`lxx:182-185`) = `Adaptor2d_Curve2d::Degree` /
+/// `Geom2dAdaptor_Curve::Degree` (`Geom2dAdaptor_Curve.cxx:1273-1287`).
+pub fn degree(c: &dyn Curve2d) -> i32 {
+    c.degree()
 }

@@ -57,12 +57,20 @@ impl GeometryRegistry {
             );
         }
         let (first, last) = self.edge_parameters(s);
+        let surf = self.face_surfaces.read().unwrap().get(&face_key).cloned();
         let key = self.repr_key(face_key);
-        s.tshape
-            .write()
-            .unwrap()
-            .edge_pcurves_mut()
-            .set_pcurve(key, curve, first, last);
+        if let Some(ref surf) = surf {
+            self.surface_by_ptr
+                .write()
+                .unwrap()
+                .insert(Arc::as_ptr(surf) as *const () as usize, surf.clone());
+        }
+        let mut ts = s.tshape.write().unwrap();
+        let g = ts.edge_pcurves_mut();
+        g.set_pcurve(key, curve, first, last);
+        if let Some(surf) = surf {
+            g.set_surface(key, surf);
+        }
     }
 
     /// Replace the pcurves of edge `s` on the face identified by `face_key`.
@@ -119,12 +127,20 @@ impl GeometryRegistry {
             eprintln!("{line} {}", names.join(" <- "));
         }
         let (first, last) = self.edge_parameters(s);
+        let surf = self.face_surfaces.read().unwrap().get(&face_key).cloned();
         let key = self.repr_key(face_key);
-        s.tshape
-            .write()
-            .unwrap()
-            .edge_pcurves_mut()
-            .set_pcurves(key, curves, first, last);
+        if let Some(ref surf) = surf {
+            self.surface_by_ptr
+                .write()
+                .unwrap()
+                .insert(Arc::as_ptr(surf) as *const () as usize, surf.clone());
+        }
+        let mut ts = s.tshape.write().unwrap();
+        let g = ts.edge_pcurves_mut();
+        g.set_pcurves(key, curves, first, last);
+        if let Some(surf) = surf {
+            g.set_surface(key, surf);
+        }
     }
 
     /// `BRep_Builder::UpdateEdge(E, C1, C2, F, Tol)`: store the
@@ -136,13 +152,22 @@ impl GeometryRegistry {
         curves: Vec<Arc<dyn Curve2d>>,
     ) {
         let (first, last) = self.edge_parameters(edge);
-        let key = self.repr_key(Self::shape_key(face));
+        let face_key = Self::shape_key(face);
+        let surf = self.face_surfaces.read().unwrap().get(&face_key).cloned();
+        let key = self.repr_key(face_key);
         let location = face.location().predivided(edge.location());
-        edge.tshape
-            .write()
-            .unwrap()
-            .edge_pcurves_mut()
-            .set_pcurves_at(key, location, curves, first, last);
+        if let Some(ref surf) = surf {
+            self.surface_by_ptr
+                .write()
+                .unwrap()
+                .insert(Arc::as_ptr(surf) as *const () as usize, surf.clone());
+        }
+        let mut ts = edge.tshape.write().unwrap();
+        let g = ts.edge_pcurves_mut();
+        g.set_pcurves_at(key, location, curves, first, last);
+        if let Some(surf) = surf {
+            g.set_surface(key, surf);
+        }
     }
 
     /// `ShapeBuild_Edge::CopyPCurves` (`ShapeBuild_Edge.cxx:360-413`) at the
@@ -160,11 +185,12 @@ impl GeometryRegistry {
         if Arc::ptr_eq(&from.tshape, &to.tshape) {
             return;
         }
-        let (curves, ranges, locations, continuities) = {
+        let (curves, surfaces, ranges, locations, continuities) = {
             let fts = from.tshape.read().expect("poisoned TShape lock");
             match fts.edge_pcurves() {
                 Some(g) => (
                     g.curves.clone(),
+                    g.surfaces.clone(),
                     g.ranges.clone(),
                     g.locations.clone(),
                     g.continuities.clone(),
@@ -179,6 +205,9 @@ impl GeometryRegistry {
         // yet, so the target's list order follows the source's.
         for (k, v) in curves.iter() {
             slot.curves.insert(*k, v.clone());
+        }
+        for (k, v) in surfaces.iter() {
+            slot.surfaces.insert(*k, v.clone());
         }
         for (k, v) in ranges.iter() {
             slot.ranges.insert(*k, *v);
@@ -257,6 +286,10 @@ impl GeometryRegistry {
     }
 
     /// CurveOnSurface representations: surface, pcurve, COS `[first, last]`.
+    ///
+    /// Prefers `EdgePcurves::surfaces` (`BRep_CurveOnSurface::mySurface`), then
+    /// falls back to `surface_by_ptr` for slots written before Cos surface
+    /// ownership was stored.
     pub fn edge_pcurve_reps(
         &self,
         s: &TopoShape,
@@ -276,7 +309,12 @@ impl GeometryRegistry {
         };
         let mut out = Vec::new();
         for (&fk, pcs) in g.curves.iter() {
-            let Some(surf) = by_ptr.get(&fk) else {
+            let Some(surf) = g
+                .surfaces
+                .get(&fk)
+                .cloned()
+                .or_else(|| by_ptr.get(&fk).cloned())
+            else {
                 continue;
             };
             let (a, b) = g.ranges.get(&fk).copied().unwrap_or(three_d);
@@ -306,7 +344,12 @@ impl GeometryRegistry {
         };
         let mut out = Vec::new();
         for (&key, curves) in g.curves.iter() {
-            let Some(surface) = by_ptr.get(&key) else {
+            let Some(surface) = g
+                .surfaces
+                .get(&key)
+                .cloned()
+                .or_else(|| by_ptr.get(&key).cloned())
+            else {
                 continue;
             };
             let (first, last) = g.ranges.get(&key).copied().unwrap_or(three_d);
@@ -373,12 +416,15 @@ impl GeometryRegistry {
             .insert(key, surface.clone());
         let mut ts = edge.tshape.write().unwrap();
         match curve {
-            Some(c) => ts
-                .edge_pcurves_mut()
-                .set_pcurve_at(key, relative, c, first, last),
+            Some(c) => {
+                let g = ts.edge_pcurves_mut();
+                g.set_pcurve_at(key, relative, c, first, last);
+                g.set_surface(key, surface.clone());
+            }
             None => {
                 let g = ts.edge_pcurves_mut();
                 g.curves.remove(&key);
+                g.surfaces.remove(&key);
                 g.ranges.remove(&key);
                 g.locations.remove(&key);
                 g.continuities.remove(&key);
@@ -426,8 +472,11 @@ impl GeometryRegistry {
             .unwrap()
             .insert(key, surface.clone());
         let mut ts = edge.tshape.write().unwrap();
-        ts.edge_pcurves_mut()
-            .set_pcurves_at(key, relative, curves, first, last);
+        {
+            let g = ts.edge_pcurves_mut();
+            g.set_pcurves_at(key, relative, curves, first, last);
+            g.set_surface(key, surface.clone());
+        }
         let c = ts.edge_core_mut();
         if c.tolerance < tol {
             c.tolerance = tol;
@@ -444,6 +493,7 @@ impl GeometryRegistry {
         let mut ts = edge.tshape.write().unwrap();
         if let Some(g) = ts.edge_pcurves.as_mut() {
             g.curves.remove(&want_key);
+            g.surfaces.remove(&want_key);
             g.ranges.remove(&want_key);
             g.locations.remove(&want_key);
             g.continuities.remove(&want_key);

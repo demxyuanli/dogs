@@ -101,12 +101,9 @@ impl ShapeBuildEdge {
     /// 3D curve, widen the edge tolerance to at least `max(1.e-5, Tol)` and, for
     /// a single curve-on-surface representation, force `SameParameter`.
     ///
-    /// UNPORTED: `BRep_Tool::CurveOnSurface` is indexed over the pcurves of the
-    /// edge's CurveOnSurface representations (`BRep_Tool.cxx:488-533`); the
-    /// port's `GeometryRegistry::edge_pcurve_reps` resolves the surface of each
-    /// representation through `surface_by_ptr`, so a representation whose
-    /// surface is not registered is invisible here (OCCT cannot build that
-    /// representation at all).
+    /// Cos surfaces are owned on `EdgePcurves::surfaces` (same as
+    /// `BRep_CurveOnSurface::mySurface`, `BRep_Tool.cxx:488-533`);
+    /// `edge_pcurve_reps` falls back to `surface_by_ptr` only for legacy slots.
     pub fn build_curve3d(&self, edge: &Edge) -> bool {
         let reg = GeometryRegistry::global();
         // `BRepLib.cxx:320-325`: an edge that already has a 3D curve returns

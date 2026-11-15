@@ -102,6 +102,25 @@ impl CurveOnSurface {
             None
         }
     }
+
+    /// `Adaptor3d_CurveOnSurface::Degree` (`cxx:1418-1425`): `myCurve->Degree()`.
+    pub fn degree(&self) -> i32 {
+        self.pcurve.degree()
+    }
+
+    /// `Adaptor3d_CurveOnSurface::NbPoles` (`cxx:1436-1440`).
+    pub fn nb_poles(&self) -> i32 {
+        self.pcurve.nb_poles()
+    }
+
+    /// `Adaptor3d_CurveOnSurface::NbKnots` (`cxx:1444-1454`).
+    pub fn nb_knots(&self) -> i32 {
+        if occt_geom::curve_on_surface::surface_get_type_is_plane(self.surface.as_ref()) {
+            self.pcurve.nb_knots()
+        } else {
+            panic!("Standard_NoSuchObject: Adaptor3d_CurveOnSurface::NbKnots");
+        }
+    }
 }
 
 impl Curve for CurveOnSurface {
@@ -274,8 +293,9 @@ impl Curve for CurveOnSurface {
     fn bspline_knots(&self) -> Option<&[f64]> {
         self.kpart_poles.as_ref()?.bspline_knots()
     }
-    /// `myCurve->Degree()` (`cxx:1512`/`:1516`; `Adaptor3d_CurveOnSurface::Degree`
-    /// `cxx:1418-1434` is `myCurve->Degree()`).
+    /// Plane-lifted Bezier/BSpline degree from `EvalKPart` (`cxx:1512`/`:1516`).
+    /// The free `Adaptor3d_CurveOnSurface::Degree` (`cxx:1418-1425`) is
+    /// [`CurveOnSurface::degree`] on the inherent impl.
     fn nurbs_degree(&self) -> Option<usize> {
         self.kpart_poles.as_ref()?.nurbs_degree()
     }
