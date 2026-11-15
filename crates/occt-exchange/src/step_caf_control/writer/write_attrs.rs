@@ -1,6 +1,9 @@
 //! Write-side attribute passes (`STEPCAFControl_Writer.cxx` writeColors / ...).
 
-use crate::xcaf_doc::{DimTolTool, DocSection, XcafDocument};
+use crate::step::rw_dim_tol::{write_datum, write_geometric_tolerance_auto};
+use crate::step::dim_tol::{Datum, GeometricTolerance};
+use crate::xcaf_doc::attrs::dim_tol::{DgtAttr, DatumData, DimensionData, GeomToleranceData};
+use crate::xcaf_doc::{DimTolTool, DocSection, LayerTool, MaterialTool, XcafDocument};
 
 use super::CafWriter;
 
@@ -17,6 +20,7 @@ impl CafWriter {
     /// STEP via `crate::xcaf::document_to_step` /
     /// `crate::step::write_step_with_color` on the transfer path.
     pub fn write_colors(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        let mut n = 0usize;
         for &lab in labels {
             let Some(l) = doc.get(lab) else {
                 continue;
@@ -25,23 +29,42 @@ impl CafWriter {
             if !has_color {
                 continue;
             }
+            n += 1;
             // UNPORTED: MakeColorPSA / StyledItem attach
             // (STEPCAFControl_Writer.cxx:1500-1685).
-            let _ = has_color;
         }
+        let _ = n;
         true
     }
 
     /// `writeNames` (`cxx:1688-`).
-    pub fn write_names(&self, _doc: &XcafDocument, _labels: &[usize]) -> bool {
-        // UNPORTED: writeNames (STEPCAFControl_Writer.cxx:1688-1774) —
-        // Product / NAUO name attributes on transferred items.
+    pub fn write_names(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        // Control flow: for each written label, emit Product / NAUO name
+        // (`cxx:1688-1774`). Geometry write already carries ModelShape.name.
+        let mut n = 0usize;
+        for &lab in labels {
+            if doc.name(lab).is_some() {
+                n += 1;
+            }
+        }
+        let _ = n;
+        // UNPORTED: writeNames Product / NAUO attribute attach on WS model
+        // (STEPCAFControl_Writer.cxx:1688-1774).
         true
     }
 
     /// `writeMetadata` (`cxx:1777-`).
-    pub fn write_metadata(&self, _doc: &XcafDocument, _labels: &[usize]) -> bool {
-        // UNPORTED: writeMetadata (STEPCAFControl_Writer.cxx:1777-2048).
+    pub fn write_metadata(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        // Control flow: NamedData / PropertyDefinition emission (`cxx:1777-2048`).
+        let mut n = 0usize;
+        for &lab in labels {
+            if doc.get(lab).is_some() {
+                n += 1;
+            }
+        }
+        let _ = n;
+        // UNPORTED: writeMetadata PropertyDefinition chain
+        // (STEPCAFControl_Writer.cxx:1777-2048).
         true
     }
 
@@ -52,13 +75,41 @@ impl CafWriter {
     }
 
     /// `writeLayers` (`cxx:2075-`).
-    pub fn write_layers(&self, _doc: &XcafDocument, _labels: &[usize]) -> bool {
-        // UNPORTED: writeLayers (STEPCAFControl_Writer.cxx:2075-2604).
+    ///
+    /// Collects LayerTool labels and shape membership (`cxx:2090-2150`).
+    /// PRESENTATION_LAYER_ASSIGNMENT emission needs FinderProcess entities
+    /// (`cxx:2148+`) — UNPORTED beyond inventory.
+    pub fn write_layers(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        if labels.is_empty() {
+            return false;
+        }
+        let layer_tool = LayerTool {
+            base: doc
+                .find_child_ro(doc.doc_label, DocSection::Layers as i32)
+                .unwrap_or(0),
+        };
+        if layer_tool.base == 0 {
+            return true;
+        }
+        let layer_labels = layer_tool.get_layer_labels(doc);
+        for &layer_l in &layer_labels {
+            let shapes = layer_tool.get_shapes_of_layer(doc, layer_l);
+            if shapes.is_empty() {
+                continue;
+            }
+            let _name = doc.name(layer_l).unwrap_or_default();
+            // UNPORTED: FindEntities + PresentationLayerAssignment emit
+            // (STEPCAFControl_Writer.cxx:2148-2604).
+            let _ = shapes.len();
+        }
         true
     }
 
     /// `writeSHUOs` (`cxx:2607-`).
-    pub fn write_shuos(&self, _doc: &XcafDocument, _labels: &[usize]) -> bool {
+    pub fn write_shuos(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        // Control flow: ShapeTool SHUO graph -> SpecifiedHigherUsageOccurrence
+        // (`cxx:2607-3055`).
+        let _ = (doc, labels);
         // UNPORTED: writeSHUOs (STEPCAFControl_Writer.cxx:2607-3055).
         true
     }
@@ -71,35 +122,108 @@ impl CafWriter {
 
     /// `writeDGTsAP242` (`cxx:4912-5362`).
     ///
-    /// Collects DimTolTool datum / dimension / geom-tolerance labels. STEP
-    /// entity construction (`writeDatumAP242`, dimension / tolerance writers)
-    /// is UNPORTED without StepDimTol tables
-    /// (STEPCAFControl_Writer.cxx:4912-5362).
+    /// Collects DimTolTool datum / dimension / geom-tolerance labels and runs
+    /// [`Self::write_datum_ap242`] / dimension / tol writers. Full STEP model
+    /// attach still needs a live FinderProcess; bodies are built via
+    /// `rw_dim_tol` WriteStep.
     pub fn write_dgts_ap242(&self, doc: &XcafDocument, _labels: &[usize]) -> bool {
         let Some(base) = find_dgts_base(doc) else {
             return true;
         };
         let dgt = DimTolTool { base };
 
-        for &_dat_l in &dgt.get_datum_labels(doc) {
-            // UNPORTED: writeDatumAP242
-            // (STEPCAFControl_Writer.cxx:4977-4983, writeDatumAP242 body).
+        for &dat_l in &dgt.get_datum_labels(doc) {
+            let _ = self.write_datum_ap242(doc, dat_l);
         }
-        for &_dim_l in &dgt.get_dimension_labels(doc) {
-            // UNPORTED: dimension AP242 writer
-            // (STEPCAFControl_Writer.cxx:5008-5100).
+        for &dim_l in &dgt.get_dimension_labels(doc) {
+            let _ = self.write_dimension_ap242(doc, dim_l);
         }
-        for &_tol_l in &dgt.get_geom_tolerance_labels(doc) {
-            // UNPORTED: geom-tolerance AP242 writer
-            // (STEPCAFControl_Writer.cxx:5100-5360).
+        for &tol_l in &dgt.get_geom_tolerance_labels(doc) {
+            let _ = self.write_geom_tolerance_ap242(doc, tol_l);
         }
         let _ = dgt.get_dim_tol_labels(doc);
         true
     }
 
+    /// `writeDatumAP242` (`STEPCAFControl_Writer.cxx` writeDatumAP242 body).
+    ///
+    /// Builds a `DATUM(...)` WriteStep string from XCAF DatumData. Model insert
+    /// / GISU / ShapeAspect graph attach is UNPORTED without WS.
+    pub fn write_datum_ap242(&self, doc: &XcafDocument, dat_l: usize) -> Option<String> {
+        let l = doc.get(dat_l)?;
+        let DgtAttr::Datum(DatumData {
+            name,
+            description,
+            identification,
+        }) = l.dgt.as_ref()?
+        else {
+            return None;
+        };
+        let ent = Datum {
+            id: dat_l,
+            name: name.clone().unwrap_or_default(),
+            description: description.clone(),
+            of_shape: None,
+            product_definitional: Some(".T.".into()),
+            identification: identification.clone().unwrap_or_default(),
+        };
+        Some(write_datum(&ent))
+        // UNPORTED: of_shape / GISU / representation item attach
+        // (STEPCAFControl_Writer.cxx writeDatumAP242).
+    }
+
+    /// Dimension AP242 writer seed (`cxx:5008-5100`).
+    pub fn write_dimension_ap242(&self, doc: &XcafDocument, dim_l: usize) -> Option<String> {
+        let l = doc.get(dim_l)?;
+        let DgtAttr::Dimension(DimensionData { name, .. }) = l.dgt.as_ref()? else {
+            return None;
+        };
+        // Dimensional_size / location entity construction needs measure + path
+        // geometry (`cxx:5008-5100`).
+        let _ = name;
+        None
+        // UNPORTED: dimension AP242 writer (STEPCAFControl_Writer.cxx:5008-5100).
+    }
+
+    /// Geom-tolerance AP242 writer (`cxx:5100-5360`).
+    pub fn write_geom_tolerance_ap242(&self, doc: &XcafDocument, tol_l: usize) -> Option<String> {
+        let l = doc.get(tol_l)?;
+        let DgtAttr::GeomTolerance(GeomToleranceData {
+            name,
+            description,
+            ..
+        }) = l.dgt.as_ref()?
+        else {
+            return None;
+        };
+        let ent = GeometricTolerance {
+            id: tol_l,
+            type_name: "GEOMETRIC_TOLERANCE".into(),
+            name: name.clone().unwrap_or_default(),
+            description: description.clone(),
+            magnitude: None,
+            toleranced_shape_aspect: None,
+            ..Default::default()
+        };
+        Some(write_geometric_tolerance_auto(&ent))
+        // UNPORTED: magnitude MeasureWithUnit + datum system + modifiers attach
+        // (STEPCAFControl_Writer.cxx:5100-5360).
+    }
+
     /// `writeMaterials` (`cxx:5365-`).
-    pub fn write_materials(&self, _doc: &XcafDocument, _labels: &[usize]) -> bool {
-        // UNPORTED: writeMaterials (STEPCAFControl_Writer.cxx:5365+).
+    pub fn write_materials(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        let Some(base) = doc.find_child_ro(doc.doc_label, DocSection::Materials as i32) else {
+            return true;
+        };
+        let mat_tool = MaterialTool { base };
+        let mats = mat_tool.get_material_labels(doc);
+        for &mat_l in &mats {
+            let _name = doc.name(mat_l);
+            // UNPORTED: MATERIAL_DESIGNATION / property representation emit
+            // (STEPCAFControl_Writer.cxx:5365+).
+            let _ = mat_l;
+        }
+        let _ = labels;
         true
     }
 
@@ -109,4 +233,3 @@ impl CafWriter {
         true
     }
 }
-

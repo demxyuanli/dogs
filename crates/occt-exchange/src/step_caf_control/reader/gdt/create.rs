@@ -8,8 +8,9 @@ use super::super::CafReader;
 
 /// Inputs resolved before the XCAF create arm (`cxx:4412-4471`).
 ///
-/// Shape-aspect / GISU / TransientProcess binder resolution
-/// (`cxx:3914-4410`) is UNPORTED without typed STEP entity tables.
+/// Shape-aspect / GISU Shareds walk fills `ri_entities_*` and, when
+/// TransferBRep binders / `entity_labels` are available, `shape_labels_*`
+/// (`cxx:3914-4410` via `shareds::build_create_gdt_input`).
 #[derive(Debug, Clone, Default)]
 pub struct CreateGdtInput {
     pub ent_id: usize,
@@ -20,16 +21,18 @@ pub struct CreateGdtInput {
     pub shape_labels_2: Vec<usize>,
     pub is_all_around: bool,
     pub is_all_over: bool,
+    /// Representation-item entity ids from GISU / All-Over ABSR (`cxx:3914-4327`).
+    pub ri_entities_1: Vec<usize>,
+    pub ri_entities_2: Vec<usize>,
 }
 
 impl CafReader {
-    /// XCAF-side of `createGDTObjectInXCAF` once shape labels are known
+    /// `createGDTObjectInXCAF` XCAF arm once shape labels are known
     /// (`cxx:4412-4471`).
     ///
-    /// Full Shareds/Sharings walk that fills `shape_labels_*`
-    /// (`cxx:3914-4410`) is UNPORTED: StepRepr_ShapeAspect /
-    /// StepAP242_GeometricItemSpecificUsage / TransferBRep binders
-    /// (STEPCAFControl_Reader.cxx:3914-4410).
+    /// Shareds/GISU collection lives in [`super::shareds`]; callers that only
+    /// have RI entity ids without TransferBRep binders hit the empty-label
+    /// early-out (`cxx:4329-4331`).
     pub fn create_gdt_object_in_xcaf(
         &mut self,
         doc: &mut XcafDocument,
@@ -37,7 +40,10 @@ impl CafReader {
     ) -> Option<usize> {
         let kind = input.kind?;
         if input.shape_labels_1.is_empty() {
-            // `cxx:4329-4331` — no representation items resolved.
+            // `cxx:4329-4331` — no representation items resolved to labels.
+            // RI entity ids may still be present in `ri_entities_1` when
+            // TransferBRep::ShapeResult binders are missing.
+            let _ = &input.ri_entities_1;
             return None;
         }
 

@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use occt_topo::topo_tools::ShapeMapKey;
 
 use crate::if_select::enums::ReturnStatus;
+use crate::step::dim_tol::GdtEntityIndex;
+use crate::transfer::process::TransientProcess;
 use crate::xs_control::XsWorkSession;
 
 use super::controller::Controller;
@@ -46,6 +48,10 @@ pub struct CafReader {
     pub(crate) shape_map: HashMap<ShapeMapKey, usize>,
     /// `myGDTMap` STEP entity id -> DGT label (`cxx` myGDTMap).
     pub(crate) gdt_map: HashMap<usize, usize>,
+    /// STEP entity id -> XCAF shape label (binder stand-in when TP absent).
+    pub(crate) entity_labels: HashMap<usize, usize>,
+    /// Cached GDT entity index for Shareds walks.
+    pub(crate) gdt_index: Option<GdtEntityIndex>,
     /// `myFiles` extern file dictionary.
     pub(crate) files: HashMap<String, ExternFile>,
 
@@ -71,6 +77,8 @@ impl CafReader {
             view_mode: true,
             shape_map: HashMap::new(),
             gdt_map: HashMap::new(),
+            entity_labels: HashMap::new(),
+            gdt_index: None,
             files: HashMap::new(),
             file_path: None,
             content: None,
@@ -91,6 +99,14 @@ impl CafReader {
         self.files.clear();
         self.shape_map.clear();
         self.gdt_map.clear();
+        self.entity_labels.clear();
+        self.gdt_index = None;
+    }
+
+    /// TransientProcess from the attached work session, when present.
+    pub(crate) fn transient_process(&self) -> Option<Arc<TransientProcess>> {
+        let ws = self.session.as_ref()?.lock().ok()?;
+        ws.transfer_reader().transient_process()
     }
 
     /// `convertName` (`cxx:332-341`) — UTF-8 path; NoConversion page copies as-is.

@@ -91,12 +91,23 @@ mod read_assembly;
 mod read_colors;
 mod construct_styles;
 mod rendering_properties;
+pub mod dim_tol;
+pub mod ap242;
+pub mod repr_aspect;
+pub mod rw_dim_tol;
+pub mod caf_attr_scan;
 pub use format::*;
 pub use write_context::*;
 pub use transfer::*;
 pub use read_geometry::*;
 use construct_styles::*;
 pub use rendering_properties::*;
+pub use dim_tol::GdtEntityIndex;
+pub use rw_dim_tol::{
+    is_write_supported, write_all_from_index, write_datum, write_entity_from_index,
+    write_geometric_tolerance_auto, write_gisu, write_shape_aspect,
+};
+pub use caf_attr_scan::AttrScan;
 
 #[cfg(test)]
 #[path = "tests.rs"]

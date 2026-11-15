@@ -22,6 +22,7 @@ pub mod brep_exchange;
 pub mod gltf;
 pub mod if_select;
 pub mod iges;
+pub mod iges_caf_control;
 pub mod iges_control;
 pub mod iges_read;
 pub mod iges_select;

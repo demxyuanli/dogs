@@ -6,15 +6,15 @@ use super::super::prelude::*;
 
 /// A parsed `#N=TYPE(...)` data record.
 #[derive(Debug, Clone)]
-pub(in crate::step) struct Record {
-    pub(in crate::step) type_name: String,
-    pub(in crate::step) args: Vec<String>,
+pub struct Record {
+    pub type_name: String,
+    pub args: Vec<String>,
     /// Members `(TYPE, args)` of a complex entity `#N=( M1() M2() ... )` in file
     /// order; empty for a simple record. `parse_entity_body` merges the B-spline
     /// families into `type_name` / `args` and leaves every other complex body
     /// with an empty type name, so the unit / context metadata members are only
     /// reachable here (`step_precision`).
-    pub(in crate::step) members: Vec<(String, Vec<String>)>,
+    pub members: Vec<(String, Vec<String>)>,
 }
 
 /// Split a comma-separated argument list at the top nesting level, respecting
