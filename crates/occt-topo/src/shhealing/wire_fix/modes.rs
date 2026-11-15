@@ -119,8 +119,11 @@ impl WireFixModes {
         modes.preference_2d = parameters.preference_pcurve_mode > 0;
         modes.remove_loop_mode = parameters.remove_loop_mode;
         modes.fix_reversed2d_mode = parameters.fix_reversed_2d_mode;
+        modes.fix_remove_pcurve_mode = parameters.fix_remove_pcurve_mode;
+        modes.fix_remove_curve3d_mode = parameters.fix_remove_curve_3d_mode;
         modes.fix_add_pcurve_mode = parameters.fix_add_pcurve_mode;
         modes.fix_add_curve3d_mode = parameters.fix_add_curve_3d_mode;
+        modes.fix_seam_mode = parameters.fix_seam_mode;
         modes.fix_shifted_mode = parameters.fix_shifted_mode;
         modes.fix_same_parameter_mode = parameters.fix_edge_same_parameter_mode;
         modes.fix_notched_edges_mode = parameters.fix_notched_edges_mode;
@@ -128,6 +131,7 @@ impl WireFixModes {
         modes.fix_intersecting_edges_mode = parameters.fix_intersecting_edges_mode;
         modes.fix_non_adjacent_intersecting_edges_mode =
             parameters.fix_non_adjacent_intersecting_edges_mode;
+        modes.fix_tail_mode = parameters.fix_tail_mode;
         modes.fix_reorder_mode = parameters.fix_reorder_mode;
         modes.fix_small_mode = parameters.fix_small_mode;
         modes.fix_connected_mode = parameters.fix_connected_mode;
@@ -135,10 +139,14 @@ impl WireFixModes {
         modes.fix_degenerated_mode = parameters.fix_degenerated_mode;
         modes.fix_self_intersection_mode = parameters.fix_self_intersection_mode;
         modes.fix_lacking_mode = parameters.fix_lacking_mode;
-        // Not injected because the underlying fixers are absent:
-        // FixRemovePCurve (ShapeFix_Wire.cxx:637), FixRemoveCurve3d
-        // (cxx:866), FixSeam (cxx:1615-1670), and FixTails
-        // (cxx:4316-4425). Their DE defaults keep all four paths inert.
+        // MaxTailAngle / MaxTailWidth are FixMode ints in DE_ShapeFixParameters
+        // (`hxx:78-79`); ShapeProcess RealVal reads the stringified ints
+        // (`ShapeProcess_OperLibrary.cxx:860-861`).
+        modes.set_max_tail_angle_deg(parameters.max_tail_angle as f64);
+        modes.max_tail_width = parameters.max_tail_width as f64;
+        // FixRemovePCurve / FixRemoveCurve3d / FixSeam / FixTails algorithms
+        // remain UNPORTED; mode ints are carried so FillParameterMap and
+        // from_parameters stay aligned with the DE bag.
         modes
     }
 
@@ -154,53 +162,20 @@ impl WireFixModes {
         self.max_tail_angle_sine = deg.to_radians().sin();
     }
 
-    /// The `ShapeFix_Wire` that `ShapeProcess_OperLibrary::fixshape`
-    /// (`cxx:796-866`) hands to `ShapeFix_Wire::Perform` for a **face** on the
-    /// `FromSTEP.FixShape` path.
-    ///
-    /// Values come from `STEPControl_Controller.cxx:229-262` (legacy map) and
-    /// `DESTEP_Parameters::GetDefaultShapeFixParameters`
-    /// (`DESTEP_Parameters.cxx:90-93`) -> `DE_ShapeFixParameters.hxx:31-85`
-    /// (DE map); both agree on every field this struct carries. The two
-    /// non-`ShapeProcess` overrides are
-    /// `ShapeFix_Shape.cxx:199-200` (`ModifyTopologyMode() = true` before the
-    /// face round) and `ShapeFix_Face.cxx:171-177` (the face tool forwards its
-    /// precision / tolerances to the wire tool).
+    /// Face-path wire modes for `FromSTEP.FixShape`: DESTEP bag via
+    /// [`Self::from_parameters`], plus `ShapeFix_Shape.cxx:199-200`
+    /// (`ModifyTopologyMode() = true` before the face round).
     pub fn step_face() -> Self {
-        let mut m = Self::default();
-        // `ShapeProcess_OperLibrary.cxx:849-853`: booleans.
-        m.topo_mode = true; // `ShapeFix_Shape.cxx:200`
-        m.geom_mode = true; // `ModifyGeometryMode` = `Fix`
-        m.closed_mode = true; // `ClosedWireMode` = `Fix`
-        m.preference_2d = true; // `PreferencePCurveMode` = `Fix`
-                                // `ShapeProcess_OperLibrary.cxx:854-866`: integer modes.
-                                // `DE_ShapeFixParameters.hxx:69-73` `FixMode::NotFix` for the three
-                                // same-parameter / seam / tail keys below.
-        m.fix_seam_mode = FIX_OR_NOT;
-        m.fix_same_parameter_mode = NOT_FIX; // `FixEdgeSameParameterMode`, hxx:75
-        m.fix_tail_mode = NOT_FIX; // hxx:77
-                                   // `DE_ShapeFixParameters.hxx:29-33` / `STEPControl_Controller.cxx:262-263`.
-        m.max_tail_angle_sine = 0.0_f64.to_radians().sin();
-        m.max_tail_width = -1.0;
+        let mut m = Self::from_parameters(&crate::shhealing::ShapeFixParameters::step_reader());
+        m.topo_mode = true;
         m
     }
 
-    /// The `ShapeFix_Wire` for a **face** on the `FromIGES.FixShape` path.
-    ///
-    /// `IGESData.cxx:136-166` (legacy map) and
-    /// `DEIGES_Parameters::GetDefaultShapeFixParameters`
-    /// (`DEIGES_Parameters.cxx:64-72`) agree on every wire key except
-    /// `FixTailMode`, which the DE map sets to `FixOrNot` (`:69`) while the
-    /// legacy default is `0`. `ShapeFix_Wire::FixTails` returns false either
-    /// way because `MaxTailWidth` is `-1` (`ShapeFix_Wire.cxx:4317-4320`), so
-    /// the distinction is not observable.
+    /// Face-path wire modes for `FromIGES.FixShape`: DEIGES bag via
+    /// [`Self::from_parameters`], plus `ShapeFix_Shape.cxx:199-200`.
     pub fn iges_face() -> Self {
-        let mut m = Self::default();
-        m.topo_mode = true; // `ShapeFix_Shape.cxx:200`
-        m.fix_same_parameter_mode = NOT_FIX; // `FixEdgeSameParameterMode`, IGESData.cxx:155
-        m.fix_tail_mode = FIX_OR_NOT; // DEIGES_Parameters.cxx:69
-        m.max_tail_angle_sine = 0.0_f64.to_radians().sin();
-        m.max_tail_width = -1.0;
+        let mut m = Self::from_parameters(&crate::shhealing::ShapeFixParameters::iges_reader());
+        m.topo_mode = true;
         m
     }
 

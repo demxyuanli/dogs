@@ -1,12 +1,20 @@
-//! `XSAlgo_ShapeProcessor` parameter-map bridge.
+//! `XSAlgo_ShapeProcessor::FillParameterMap` / `SetShapeFixParameters`
+//! (`XSAlgo_ShapeProcessor.cxx:573-728`).
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 pub use occt_topo::shhealing::ShapeFixParameters;
 
-pub type ShapeFixParameterMap = BTreeMap<String, String>;
+/// `XSAlgo_ShapeProcessor::ParameterMap`.
+pub type ShapeFixParameterMap = HashMap<String, String>;
 
-fn set<T: ToString>(map: &mut ShapeFixParameterMap, key: &str, value: T, replace: bool) {
+/// `XSAlgo_ShapeProcessor::SetParameter` (`cxx:732-771`).
+pub fn set_parameter<T: ToString>(
+    map: &mut ShapeFixParameterMap,
+    key: &str,
+    value: T,
+    replace: bool,
+) {
     let value = value.to_string();
     if let Some(existing) = map.get(key) {
         if !replace || existing == &value {
@@ -16,6 +24,7 @@ fn set<T: ToString>(map: &mut ShapeFixParameterMap, key: &str, value: T, replace
     map.insert(key.to_string(), value);
 }
 
+/// `XSAlgo_ShapeProcessor::FillParameterMap` (`cxx:573-712`).
 pub fn fill_parameter_map(
     parameters: &ShapeFixParameters,
     replace: bool,
@@ -23,19 +32,24 @@ pub fn fill_parameter_map(
 ) {
     macro_rules! p {
         ($key:literal, $field:ident) => {
-            set(map, concat!("FixShape.", $key), parameters.$field, replace)
+            set_parameter(
+                map,
+                concat!("FixShape.", $key),
+                parameters.$field,
+                replace,
+            )
         };
     }
     p!("Tolerance3d", tolerance_3d);
     p!("MaxTolerance3d", max_tolerance_3d);
     p!("MinTolerance3d", min_tolerance_3d);
-    set(
+    set_parameter(
         map,
         "DetalizationLevel",
         parameters.detalization_level as i32,
         replace,
     );
-    set(
+    set_parameter(
         map,
         "NonManifold",
         i32::from(parameters.non_manifold),
@@ -98,6 +112,7 @@ pub fn fill_parameter_map(
     p!("FixVertexToleranceMode", fix_vertex_tolerance_mode);
 }
 
+/// `XSAlgo_ShapeProcessor::SetShapeFixParameters` (`cxx:716-728`).
 pub fn set_shape_fix_parameters(
     parameters: &ShapeFixParameters,
     additional: &ShapeFixParameterMap,
@@ -105,6 +120,6 @@ pub fn set_shape_fix_parameters(
 ) {
     fill_parameter_map(parameters, true, target);
     for (key, value) in additional {
-        set(target, key, value, false);
+        set_parameter(target, key, value, false);
     }
 }

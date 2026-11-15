@@ -103,17 +103,17 @@ impl ShapeFixShapeModes {
         }
     }
 
-    /// `FromSTEP.FixShape`'s values (`STEPControl_Controller.cxx:208-218`,
-    /// `:258-259`) as `ShapeProcess_OperLibrary.cxx:810-816` copies them.
+    /// `FromSTEP.FixShape` via `DESTEP_Parameters::GetDefaultShapeFixParameters`
+    /// (`DESTEP_Parameters.cxx:90-93`) then `from_parameters`.
     pub fn step_reader() -> Self {
-        Self::default()
+        Self::from_parameters(&ShapeFixParameters::step_reader())
     }
 
-    /// `FromIGES.FixShape`'s values (`IGESData.cxx:113-123`, `:163-164`). Same
-    /// integers as [`Self::step_reader`]; the readers differ only in
-    /// `ShapeFix_Solid`'s `CreateOpenSolidMode`.
+    /// `FromIGES.FixShape` via `DEIGES_Parameters::GetDefaultShapeFixParameters`
+    /// (`DEIGES_Parameters.cxx:64-72`) then `from_parameters`. Shape modes match
+    /// STEP; readers differ in `ShapeFix_Solid`'s `CreateOpenSolidMode`.
     pub fn iges_reader() -> Self {
-        Self::default()
+        Self::from_parameters(&ShapeFixParameters::iges_reader())
     }
 
     /// `NeedFix(myFixSolidMode)` (`cxx:162`).
@@ -192,23 +192,14 @@ impl ShapeFixSolidModes {
         }
     }
 
-    /// `FromSTEP.FixShape` (`STEPControl_Controller.cxx:213-215`): the two modes
-    /// are `-1` and `CreateOpenSolidMode` is `0`
-    /// (`ShapeProcess_OperLibrary.cxx:820-822`).
+    /// `FromSTEP.FixShape` via DESTEP bag (`CreateOpenSolidMode = NotFix`).
     pub fn step_reader() -> Self {
-        ShapeFixSolidModes {
-            create_open_solid_mode: false,
-            ..Self::default()
-        }
+        Self::from_parameters(&ShapeFixParameters::step_reader())
     }
 
-    /// `FromIGES.FixShape` (`IGESData.cxx:118-120`): same modes,
-    /// `CreateOpenSolidMode` is `1`.
+    /// `FromIGES.FixShape` via DEIGES bag (`CreateOpenSolidMode = Fix`).
     pub fn iges_reader() -> Self {
-        ShapeFixSolidModes {
-            create_open_solid_mode: true,
-            ..Self::default()
-        }
+        Self::from_parameters(&ShapeFixParameters::iges_reader())
     }
 
     /// `NeedFix(myFixShellMode)` (`ShapeFix_Solid.cxx:483`).
@@ -255,12 +246,11 @@ impl ShapeFixShellModes {
         }
     }
 
-    /// The reader value set (`ShapeProcess_OperLibrary.cxx:818-820`): no key
-    /// changes either mode away from `-1`, and `SetNonManifold` is only called
-    /// for an explicit `NonManifold` parameter
-    /// (`XSAlgo_ShapeProcessor.cxx:99-103`).
+    /// Reader modes from the DE bag (`ShapeProcess_OperLibrary.cxx:818-820`).
+    /// `non_manifold` stays false here: the multi-connex branch is UNPORTED;
+    /// `XSAlgo_ShapeProcessor.cxx:99-103` sets the context flag separately.
     pub fn reader() -> Self {
-        Self::default()
+        Self::from_parameters(&ShapeFixParameters::default())
     }
 
     /// `NeedFix(myFixFaceMode)` (`ShapeFix_Shell.cxx:110`).

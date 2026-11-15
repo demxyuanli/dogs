@@ -95,9 +95,9 @@ impl ShapeFixFaceModes {
 
     /// The mode set `ShapeProcess_OperLibrary::fixshape` produces on the
     /// `FromSTEP.FixShape` / `FromIGES.FixShape` operators
-    /// (`ShapeProcess_OperLibrary.cxx:818-836`).
+    /// (`ShapeProcess_OperLibrary.cxx:818-836`), taken from the DE bag.
     pub fn reader() -> Self {
-        Self::default()
+        Self::from_parameters(&ShapeFixParameters::default())
     }
 
     /// `NeedFix(myFixWireMode)` (`cxx:365`, `cxx:509`).

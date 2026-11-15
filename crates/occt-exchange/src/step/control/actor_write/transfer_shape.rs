@@ -237,8 +237,9 @@ pub(crate) fn transfer_shape(
         }
 
         let mut a_shape = x_shape.clone();
-        // XSAlgo_ShapeProcessor (`cxx:1150-1170`).
-        let mut pmap = std::collections::HashMap::new();
+        // XSAlgo_ShapeProcessor (`ActorWrite.cxx:1150-1170`):
+        // GetShapeFixParameters() then override Tolerance3d / MaxTolerance3d.
+        let mut pmap = actor.get_shape_fix_parameters();
         crate::xs_algo::ShapeProcessor::set_parameter(
             "FixShape.Tolerance3d",
             tol.to_string(),
@@ -251,17 +252,15 @@ pub(crate) fn transfer_shape(
             true,
             &mut pmap,
         );
-        if !is_manifold {
-            crate::xs_algo::ShapeProcessor::set_parameter(
-                "FixShape.NonManifold",
-                "1",
-                true,
-                &mut pmap,
-            );
-        }
         let mut shape_processor = crate::xs_algo::ShapeProcessor::new(pmap);
         if has_geometry(&a_shape) {
-            a_shape = shape_processor.process_shape(&a_shape, &["FixShape".to_string()]);
+            let (flags, flags_set) = actor.get_shape_process_flags();
+            let ops = if flags_set && !flags.is_empty() {
+                flags
+            } else {
+                vec!["FixShape".to_string()]
+            };
+            a_shape = shape_processor.process_shape(&a_shape, &ops);
         }
         if !is_manifold {
             if let Some(ctx) = shape_processor.get_context() {

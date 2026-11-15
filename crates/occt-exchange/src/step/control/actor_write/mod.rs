@@ -20,11 +20,13 @@ use occt_topo::brep_tool::BRepTool;
 use occt_topo::shape::{Edge, Face, TopoShape};
 use occt_topo::topo_tools::explorer_shapes;
 
+use crate::shape_fix_parameters::{ShapeFixParameterMap, ShapeFixParameters};
 use crate::step::construct::{ContextTool, Part};
 use crate::transfer::actor::ActorOfFinderProcess;
 use crate::transfer::binder::BinderHandle;
 use crate::transfer::finder::{FinderHandle, ShapeMapper};
 use crate::transfer::process::FinderProcess;
+use crate::xs_algo::ShapeProcessor;
 
 use super::step_model_type::StepModelType;
 use super::write_params::{StepDataFactors, StepModelHandle, StepWriteParams};
@@ -45,6 +47,10 @@ pub struct ActorWrite {
     default_axis: RwLock<Option<Arc<GeomItem>>>,
     /// SDR entity drafts produced during Transfer (GetRootsForPart stand-in).
     part_roots: RwLock<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
+    /// `myShapeProcParams` (`Transfer_ActorOfFinderProcess.hxx:105`).
+    shape_proc_params: RwLock<ShapeFixParameterMap>,
+    /// `myShapeProcFlags` — operation names + set flag.
+    shape_proc_flags: RwLock<(Vec<String>, bool)>,
 }
 
 impl Default for ActorWrite {
@@ -55,6 +61,9 @@ impl Default for ActorWrite {
 
 impl ActorWrite {
     /// `STEPControl_ActorWrite()` (`cxx:279-284`) — Mode = ShellBasedSurfaceModel.
+    ///
+    /// Controller init also calls `SetShapeFixParameters(DESTEP defaults)`
+    /// (`STEPControl_Controller.cxx:348-349`); that injection is applied here.
     pub fn new() -> Self {
         let a = Self {
             mode_trans: Mutex::new(StepModelType::ShellBasedSurfaceModel.to_mode_trans()),
@@ -64,8 +73,60 @@ impl ActorWrite {
             model: RwLock::new(StepModelHandle::new()),
             default_axis: RwLock::new(None),
             part_roots: RwLock::new(Vec::new()),
+            shape_proc_params: RwLock::new(ShapeFixParameterMap::new()),
+            shape_proc_flags: RwLock::new((Vec::new(), false)),
         };
+        a.set_shape_fix_parameters_de(
+            &ShapeFixParameters::step_reader(),
+            &ShapeFixParameterMap::new(),
+        );
+        a.set_shape_process_flags(vec![
+            "SplitCommonVertex".to_string(),
+            "DirectFaces".to_string(),
+        ]);
         a
+    }
+
+    /// `GetShapeFixParameters` (`Transfer_ActorOfFinderProcess.hxx:80-84`).
+    pub fn get_shape_fix_parameters(&self) -> ShapeFixParameterMap {
+        self.shape_proc_params
+            .read()
+            .map(|m| m.clone())
+            .unwrap_or_default()
+    }
+
+    /// `SetShapeFixParameters(ParameterMap)` (`Transfer_ActorOfFinderProcess.cxx:83-87`).
+    pub fn set_shape_fix_parameters_map(&self, parameters: ShapeFixParameterMap) {
+        if let Ok(mut m) = self.shape_proc_params.write() {
+            *m = parameters;
+        }
+    }
+
+    /// `SetShapeFixParameters(DE, additional)` (`cxx:99-106` via
+    /// `XSAlgo_ShapeProcessor::SetShapeFixParameters`).
+    pub fn set_shape_fix_parameters_de(
+        &self,
+        parameters: &ShapeFixParameters,
+        additional: &ShapeFixParameterMap,
+    ) {
+        if let Ok(mut m) = self.shape_proc_params.write() {
+            ShapeProcessor::set_shape_fix_parameters(parameters, additional, &mut m);
+        }
+    }
+
+    /// `GetShapeProcessFlags`.
+    pub fn get_shape_process_flags(&self) -> (Vec<String>, bool) {
+        self.shape_proc_flags
+            .read()
+            .map(|f| f.clone())
+            .unwrap_or_else(|_| (Vec::new(), false))
+    }
+
+    /// `SetShapeProcessFlags`.
+    pub fn set_shape_process_flags(&self, flags: Vec<String>) {
+        if let Ok(mut f) = self.shape_proc_flags.write() {
+            *f = (flags, true);
+        }
     }
 
     pub fn as_arc(self) -> Arc<dyn ActorOfFinderProcess> {
@@ -338,6 +399,22 @@ impl ActorOfFinderProcess for ActorWrite {
 
     fn transfer(&self, start: FinderHandle, fp: &FinderProcess) -> Option<BinderHandle> {
         self.transfer_shape_root(start, fp)
+    }
+
+    fn shape_fix_parameters(&self) -> std::collections::HashMap<String, String> {
+        self.get_shape_fix_parameters()
+    }
+
+    fn set_shape_fix_parameters(&self, params: std::collections::HashMap<String, String>) {
+        self.set_shape_fix_parameters_map(params);
+    }
+
+    fn set_shape_fix_parameters_de(
+        &self,
+        parameters: &ShapeFixParameters,
+        additional: &std::collections::HashMap<String, String>,
+    ) {
+        ActorWrite::set_shape_fix_parameters_de(self, parameters, additional);
     }
 }
 

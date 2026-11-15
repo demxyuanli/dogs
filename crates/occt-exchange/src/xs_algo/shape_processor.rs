@@ -1,12 +1,14 @@
 //! `XSAlgo_ShapeProcessor` (`XSAlgo_ShapeProcessor.cxx` / `.hxx`).
 
-use std::collections::HashMap;
-
 use occt_topo::abs::ShapeType;
 use occt_topo::shape::TopoShape;
 use occt_topo::shape_process::{run_operator, ShapeProcessMap, ShapeProcessShapeContext};
 use occt_topo::topo_tools::children_keep_orientation;
 
+use crate::shape_fix_parameters::{
+    fill_parameter_map, set_parameter, set_shape_fix_parameters, ShapeFixParameterMap,
+    ShapeFixParameters,
+};
 use crate::transfer::binder::BinderHandle;
 use crate::transfer::process::{FinderProcess, TransientProcess};
 use crate::transfer_brep::{
@@ -16,7 +18,7 @@ use crate::transfer_brep::{
 use super::units_methods::{cascade_unit_code_from_static, set_cascade_length_unit};
 
 /// Parameter map used by ShapeFix / ShapeProcess (`ParameterMap`).
-pub type ParameterMap = HashMap<String, String>;
+pub type ParameterMap = ShapeFixParameterMap;
 
 /// `ProcessingFlags` — operation names + whether flags were set.
 pub type ProcessingFlags = (Vec<String>, bool);
@@ -28,19 +30,55 @@ pub struct ShapeProcessor {
 }
 
 impl ShapeProcessor {
-    /// `XSAlgo_ShapeProcessor(theParameters)` (`cxx:44-50`).
+    /// `XSAlgo_ShapeProcessor(theParameters, theShapeFixParameters = {})`
+    /// (`cxx:44-50`): seed map then `FillParameterMap(..., false, ...)`.
     pub fn new(parameters: ParameterMap) -> Self {
+        Self::with_shape_fix(parameters, &ShapeFixParameters::default())
+    }
+
+    /// `XSAlgo_ShapeProcessor(theParameters, theShapeFixParameters)` (`cxx:44-50`).
+    pub fn with_shape_fix(
+        mut parameters: ParameterMap,
+        shape_fix: &ShapeFixParameters,
+    ) -> Self {
+        fill_parameter_map(shape_fix, false, &mut parameters);
         Self {
             parameters,
             context: None,
         }
     }
 
+    /// `XSAlgo_ShapeProcessor(theParameters)` DE-only ctor (`cxx:54-59`).
+    pub fn from_shape_fix(shape_fix: &ShapeFixParameters) -> Self {
+        let mut map = ParameterMap::new();
+        fill_parameter_map(shape_fix, false, &mut map);
+        Self {
+            parameters: map,
+            context: None,
+        }
+    }
+
+    /// `FillParameterMap` (`cxx:573-712`).
+    pub fn fill_parameter_map(
+        parameters: &ShapeFixParameters,
+        replace: bool,
+        map: &mut ParameterMap,
+    ) {
+        fill_parameter_map(parameters, replace, map);
+    }
+
+    /// `SetShapeFixParameters` (`cxx:716-728`).
+    pub fn set_shape_fix_parameters(
+        parameters: &ShapeFixParameters,
+        additional: &ParameterMap,
+        target: &mut ParameterMap,
+    ) {
+        set_shape_fix_parameters(parameters, additional, target);
+    }
+
     /// `SetParameter(key, value, replace, map)`.
     pub fn set_parameter(key: &str, value: impl Into<String>, replace: bool, map: &mut ParameterMap) {
-        if replace || !map.contains_key(key) {
-            map.insert(key.to_string(), value.into());
-        }
+        set_parameter(map, key, value.into(), replace);
     }
 
     /// `PrepareForTransfer` (`cxx:775-778`).
@@ -53,7 +91,16 @@ impl ShapeProcessor {
         self.context.as_ref()
     }
 
+    /// Parameters currently held by this processor.
+    pub fn parameters(&self) -> &ParameterMap {
+        &self.parameters
+    }
+
     /// `ProcessShape` (`cxx:63-75`) — runs registered operators; defaults to FixShape.
+    ///
+    /// Each operator runs under `ShapeProcess::ScopeLock(name)` so
+    /// `FixShape.*` keys from [`Self::fill_parameter_map`] resolve
+    /// (`ShapeProcess.cxx:214`).
     pub fn process_shape(
         &mut self,
         the_shape: &TopoShape,
@@ -74,9 +121,11 @@ impl ShapeProcessor {
         };
         let mut ok = true;
         for name in &ops {
+            ctx.set_scope(name);
             if !run_operator(name, ctx) {
                 ok = false;
             }
+            ctx.unset_scope();
         }
         if ok {
             ctx.result().cloned().unwrap_or_else(|| the_shape.clone())
@@ -95,7 +144,7 @@ impl ShapeProcessor {
             .get("DetalizationLevel")
             .and_then(|s| s.parse::<i32>().ok())
         {
-            // TopAbs_ShapeEnum ordinal stand-in; FACE=4 is the ctor default.
+            // TopAbs_ShapeEnum ordinal; FACE=4 is the ctor default.
             let until = match level {
                 0 => ShapeType::Compound,
                 1 => ShapeType::CompSolid,

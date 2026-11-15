@@ -354,4 +354,14 @@ impl ShapeProcessShapeContext {
     pub fn set_resource(&mut self, param: &str, value: &str) {
         self.context.set_resource(param, value);
     }
+
+    /// `ShapeProcess_Context::SetScope` (`ShapeProcess.cxx` ScopeLock).
+    pub fn set_scope(&mut self, scope: &str) {
+        self.context.set_scope(scope);
+    }
+
+    /// `ShapeProcess_Context::UnSetScope`.
+    pub fn unset_scope(&mut self) {
+        self.context.unset_scope();
+    }
 }

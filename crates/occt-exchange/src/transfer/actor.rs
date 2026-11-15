@@ -58,11 +58,25 @@ pub trait ActorOfTransientProcess: Send + Sync {
         None
     }
 
-    /// Shape-fix parameter bag (XSAlgo stand-in).
+    /// `GetShapeFixParameters` (`Transfer_ActorOfTransientProcess`).
     fn shape_fix_parameters(&self) -> HashMap<String, String> {
         HashMap::new()
     }
+
+    /// `SetShapeFixParameters(ParameterMap)`.
     fn set_shape_fix_parameters(&self, _params: HashMap<String, String>) {}
+
+    /// `SetShapeFixParameters(DE, additional)` via
+    /// `XSAlgo_ShapeProcessor::SetShapeFixParameters`.
+    fn set_shape_fix_parameters_de(
+        &self,
+        parameters: &crate::shape_fix_parameters::ShapeFixParameters,
+        additional: &HashMap<String, String>,
+    ) {
+        let mut map = self.shape_fix_parameters();
+        crate::xs_algo::ShapeProcessor::set_shape_fix_parameters(parameters, additional, &mut map);
+        self.set_shape_fix_parameters(map);
+    }
 }
 
 /// `Transfer_ActorOfProcessForFinder` / `ActorOfFinderProcess`.
@@ -96,6 +110,25 @@ pub trait ActorOfFinderProcess: Send + Sync {
         None
     }
     fn set_next(&self, _next: Option<Arc<dyn ActorOfFinderProcess>>) {}
+
+    /// `GetShapeFixParameters`.
+    fn shape_fix_parameters(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    /// `SetShapeFixParameters(ParameterMap)`.
+    fn set_shape_fix_parameters(&self, _params: HashMap<String, String>) {}
+
+    /// `SetShapeFixParameters(DE, additional)`.
+    fn set_shape_fix_parameters_de(
+        &self,
+        parameters: &crate::shape_fix_parameters::ShapeFixParameters,
+        additional: &HashMap<String, String>,
+    ) {
+        let mut map = self.shape_fix_parameters();
+        crate::xs_algo::ShapeProcessor::set_shape_fix_parameters(parameters, additional, &mut map);
+        self.set_shape_fix_parameters(map);
+    }
 }
 
 /// Null actor — recognizes nothing.
