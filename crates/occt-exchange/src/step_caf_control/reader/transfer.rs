@@ -165,6 +165,10 @@ impl CafReader {
             let _ = self.read_product_metadata(doc);
         }
 
+        // Bind representation-item entity ids -> labels + TransferBRep binders
+        // so createGDT Shareds get non-empty shape_labels (`cxx:3305-3324`).
+        self.bind_entity_labels_from_transfer(doc, &mut s_tool, labels);
+
         self.expand_sub_shapes(&mut s_tool, doc, &shape_pd_map);
         s_tool.update_assemblies(doc);
         true

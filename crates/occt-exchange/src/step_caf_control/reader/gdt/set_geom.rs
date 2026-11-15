@@ -1,9 +1,11 @@
 //! `setGeomTolObjectToXCAF` (`STEPCAFControl_Reader.cxx:5112-5303`).
 
+use crate::step::construct::scale_measure_value;
 use crate::step::dim_tol::{parse_util::type_upper, GdtEntityIndex};
 use crate::xcaf_doc::attrs::dim_tol::{DgtAttr, GeomToleranceData};
 use crate::xcaf_doc::XcafDocument;
 
+use super::annotation::read_annotation;
 use super::kind::{get_tol_type, geom_tol_subtype, tol_type_code};
 use super::super::CafReader;
 
@@ -11,7 +13,6 @@ use super::super::CafReader;
 #[derive(Debug, Clone, Default)]
 pub struct GeomTolObjectInput {
     pub type_name: String,
-    /// `GetToleranceType()` from complex GeoTol entities; 0 if unknown.
     pub member_type: i32,
     pub value: Option<f64>,
     pub modifiers: Vec<i32>,
@@ -19,6 +20,7 @@ pub struct GeomTolObjectInput {
     pub zone_modif: Option<i32>,
     pub zone_modif_value: Option<f64>,
     pub type_of_value: Option<i32>,
+    pub ent_id: usize,
 }
 
 /// Collect magnitude / zone / modifiers (`cxx:5135-5298`).
@@ -29,22 +31,22 @@ pub fn collect_geom_tol_object_input(
 ) -> GeomTolObjectInput {
     let mut input = GeomTolObjectInput {
         type_name: type_name.to_string(),
+        ent_id,
         ..Default::default()
     };
 
     if let Some(gt) = idx.geometric_tolerances.get(&ent_id) {
         if let Some(mag) = gt.magnitude {
-            input.value = read_measure_value(idx, mag);
+            input.value = read_measure_value_scaled(idx, mag);
         }
         for (i, _) in gt.modifiers.iter().enumerate() {
             input.modifiers.push(i as i32);
         }
         if let Some(max) = gt.maximum_upper_tolerance {
-            input.max_value_modifier = read_measure_value(idx, max);
+            input.max_value_modifier = read_measure_value_scaled(idx, max);
         }
     }
 
-    // ToleranceZone / form / projected / runout via Sharings (`cxx:5200-5280`).
     for &sharer in idx.sharings_of(ent_id) {
         let Some(sty) = idx.type_name(sharer).map(type_upper) else {
             continue;
@@ -62,13 +64,17 @@ pub fn collect_geom_tol_object_input(
                     }
                 }
             }
-            // Projected / runout zone values — measure units UNPORTED
-            // (STEPCAFControl_Reader.cxx:5220-5285).
-            let _ = sty;
+            // Projected / runout zone values with UnitContext (`cxx:5220-5285`).
+            for &item in idx.shareds_of(sharer) {
+                if let Some(v) = read_measure_value_scaled(idx, item) {
+                    input.zone_modif_value = Some(v);
+                    break;
+                }
+            }
         }
         if sty.contains("MAXIMUM_TOLERANCE") || sty.contains("UNEQUALLY_DISPOSED") {
             for &r in idx.shareds_of(sharer) {
-                if let Some(v) = read_measure_value(idx, r) {
+                if let Some(v) = read_measure_value_scaled(idx, r) {
                     input.max_value_modifier = Some(v);
                     break;
                 }
@@ -89,6 +95,11 @@ pub fn collect_geom_tol_object_input(
     }
 
     input
+}
+
+fn read_measure_value_scaled(idx: &GdtEntityIndex, item: usize) -> Option<f64> {
+    let raw = read_measure_value(idx, item)?;
+    Some(scale_measure_value(&idx.records, item, raw, 1.0))
 }
 
 fn read_measure_value(idx: &GdtEntityIndex, item: usize) -> Option<f64> {
@@ -140,11 +151,21 @@ impl CafReader {
             data.modifiers.push(-1);
             data.values.push(m);
         }
+        if let Some(z) = input.zone_modif_value {
+            data.values.push(z);
+        }
         let _ = input.zone_modif;
-        let _ = input.zone_modif_value;
         let _ = input.type_of_value;
 
-        // readAnnotation presentation (STEPCAFControl_Reader.cxx:5301) UNPORTED.
+        // readAnnotation presentation (`cxx:5301`).
+        if let Some(idx) = self.gdt_index.as_ref() {
+            let ann = read_annotation(idx, input.ent_id, 1.0);
+            if ann.has_plane {
+                data.plane = ann.plane;
+                data.text_attach = ann.text_attach;
+                data.presentation_name = ann.present_name;
+            }
+        }
 
         if let Some(l) = doc.get_mut(tol_l) {
             l.dgt = Some(DgtAttr::GeomTolerance(data));

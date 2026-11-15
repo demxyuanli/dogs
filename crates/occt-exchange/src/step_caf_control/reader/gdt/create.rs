@@ -8,9 +8,10 @@ use super::super::CafReader;
 
 /// Inputs resolved before the XCAF create arm (`cxx:4412-4471`).
 ///
-/// Shape-aspect / GISU Shareds walk fills `ri_entities_*` and, when
-/// TransferBRep binders / `entity_labels` are available, `shape_labels_*`
-/// (`cxx:3914-4410` via `shareds::build_create_gdt_input`).
+/// Shape-aspect / GISU Shareds walk fills `ri_entities_*` and
+/// `shape_labels_*` once TransferBRep binders / `entity_labels` are bound
+/// (`cxx:3914-4410` via `shareds::build_create_gdt_input` +
+/// `bind_entity_labels_from_transfer`).
 #[derive(Debug, Clone, Default)]
 pub struct CreateGdtInput {
     pub ent_id: usize,

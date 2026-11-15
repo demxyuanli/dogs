@@ -90,6 +90,7 @@ mod read_geometry;
 mod read_assembly;
 mod read_colors;
 mod construct_styles;
+pub mod construct;
 mod rendering_properties;
 pub mod dim_tol;
 pub mod ap242;
@@ -108,6 +109,9 @@ pub use rw_dim_tol::{
     write_geometric_tolerance_auto, write_gisu, write_shape_aspect,
 };
 pub use caf_attr_scan::AttrScan;
+pub use construct::{
+    scale_measure_value, UnitContext, ValidationProp, ValidationPropKind, ValidationProps,
+};
 
 #[cfg(test)]
 #[path = "tests.rs"]

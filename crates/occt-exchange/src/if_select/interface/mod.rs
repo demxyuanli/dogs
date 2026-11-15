@@ -14,6 +14,7 @@ mod entity_list;
 mod file_parameter;
 mod file_reader_tool;
 mod float_writer;
+mod g_tool;
 mod int_list;
 mod line_buffer;
 mod msg;
@@ -37,6 +38,9 @@ pub use entity_list::EntityList;
 pub use file_parameter::{FileParameter, ParamType};
 pub use file_reader_tool::FileReaderTool;
 pub use float_writer::FloatWriter;
+pub use g_tool::{
+    ClassNumber, CopyCaseSink, GTool, GeneralLib, GeneralModule,
+};
 pub use int_list::IntList;
 pub use line_buffer::LineBuffer;
 pub use msg::Msg;

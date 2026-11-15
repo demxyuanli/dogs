@@ -2,9 +2,11 @@
 //! (`STEPCAFControl_Reader.cxx:3305-5532`).
 //!
 //! Typed STEP DimTol / ShapeAspect / GISU tables live in `crate::step::dim_tol`
-//! (+ RW in `rw_dim_tol`). Shareds/GISU walks are in [`shareds`]. Remaining
-//! presentation / unit-factor arms stay UNPORTED with OCCT cites.
+//! (+ RW in `rw_dim_tol`). Shareds/GISU walks are in [`shareds`]. Annotation
+//! plane / UnitContext measure factors / datum SRWP+CaseNumber are in sibling
+//! modules.
 
+mod annotation;
 mod create;
 mod datums;
 mod kind;
@@ -14,6 +16,7 @@ mod set_dim;
 mod set_geom;
 mod shareds;
 
+pub use annotation::*;
 pub use create::*;
 pub use datums::*;
 pub use kind::*;

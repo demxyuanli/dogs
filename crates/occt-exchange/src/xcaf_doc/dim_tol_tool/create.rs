@@ -139,6 +139,7 @@ impl DimTolTool {
             name,
             description,
             identification,
+            ..Default::default()
         };
         if let Some(l) = doc.get_mut(lab) {
             l.dgt = Some(DgtAttr::Datum(data));

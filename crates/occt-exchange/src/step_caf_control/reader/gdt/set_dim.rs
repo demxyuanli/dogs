@@ -1,5 +1,6 @@
 //! `setDimObjectToXCAF` (`STEPCAFControl_Reader.cxx:4490-4998`).
 
+use crate::step::construct::scale_measure_value;
 use crate::step::dim_tol::{parse_util::type_upper, GdtEntityIndex};
 use crate::step_caf_control::gdt_property::{
     get_dim_modifiers, get_dim_qualifier_type, get_dim_type, DimensionType,
@@ -7,6 +8,7 @@ use crate::step_caf_control::gdt_property::{
 use crate::xcaf_doc::attrs::dim_tol::{DgtAttr, DimensionData};
 use crate::xcaf_doc::XcafDocument;
 
+use super::annotation::read_annotation;
 use super::super::CafReader;
 
 /// Values collected for a dimension object before `SetObject` (`cxx:4775-`).
@@ -18,11 +20,15 @@ pub struct DimObjectInput {
     pub modifier_descriptions: Vec<String>,
     pub descriptions: Vec<(String, String)>,
     pub is_plus_minus: bool,
+    pub ent_id: usize,
 }
 
 /// Collect dimension measure / qualifier graph (`cxx:4523-4773`).
 pub fn collect_dim_object_input(idx: &GdtEntityIndex, ent_id: usize) -> DimObjectInput {
-    let mut input = DimObjectInput::default();
+    let mut input = DimObjectInput {
+        ent_id,
+        ..Default::default()
+    };
     if let Some(ty) = idx.type_name(ent_id) {
         input.type_name = Some(ty.to_string());
     }
@@ -33,15 +39,15 @@ pub fn collect_dim_object_input(idx: &GdtEntityIndex, ent_id: usize) -> DimObjec
         };
         if sty.contains("PLUS_MINUS_TOLERANCE") {
             input.is_plus_minus = true;
-            // ToleranceValue range — measure entities UNPORTED without
-            // ReprItemAndMeasureWithUnit typed table
-            // (STEPCAFControl_Reader.cxx:4700-4750).
+            // ToleranceValue range (`cxx:4700-4763`) — measure + UnitContext.
+            for &shared in idx.shareds_of(sharer) {
+                collect_plus_minus_bounds(idx, shared, &mut input);
+            }
             continue;
         }
         if !sty.contains("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION") {
             continue;
         }
-        // DCR -> ShapeDimensionRepresentation items (`cxx:4538-4695`).
         for &repr in idx.shareds_of(sharer) {
             if !idx.is_kind_of(repr, |t| {
                 let u = type_upper(t);
@@ -51,12 +57,25 @@ pub fn collect_dim_object_input(idx: &GdtEntityIndex, ent_id: usize) -> DimObjec
             }
             collect_repr_items(idx, repr, &mut input);
         }
-        // Also walk sharings of DCR if representation is linked that way.
         for &repr in idx.sharings_of(sharer) {
             collect_repr_items(idx, repr, &mut input);
         }
     }
     input
+}
+
+fn collect_plus_minus_bounds(idx: &GdtEntityIndex, ent: usize, input: &mut DimObjectInput) {
+    let ty = idx.type_name(ent).map(type_upper).unwrap_or_default();
+    if ty.contains("TOLERANCE_VALUE") || ty.contains("MEASURE") || ty.contains("REPR_ITEM") {
+        if let Some(v) = read_measure_value_scaled(idx, ent) {
+            input.values.push(v);
+        }
+    }
+    for &s in idx.shareds_of(ent) {
+        if let Some(v) = read_measure_value_scaled(idx, s) {
+            input.values.push(v);
+        }
+    }
 }
 
 fn collect_repr_items(idx: &GdtEntityIndex, repr: usize, input: &mut DimObjectInput) {
@@ -77,7 +96,7 @@ fn collect_repr_items(idx: &GdtEntityIndex, repr: usize, input: &mut DimObjectIn
             continue;
         };
         if ity.contains("MEASURE_WITH_UNIT") || ity.contains("REPR_ITEM_AND") {
-            if let Some(v) = read_measure_value(idx, item) {
+            if let Some(v) = read_measure_value_scaled(idx, item) {
                 let name = idx
                     .records
                     .get(&item)
@@ -96,10 +115,7 @@ fn collect_repr_items(idx: &GdtEntityIndex, repr: usize, input: &mut DimObjectIn
                     input.values.push(v);
                 }
             }
-            // LengthFactor / angle convert UNPORTED without UnitContext
-            // (STEPCAFControl_Reader.cxx:4571-4585).
         } else if ity.contains("QUALIFIED_REPRESENTATION_ITEM") {
-            // Qualifier name from TypeQualifier (`cxx:4645-4654`).
             for &q in idx.shareds_of(item) {
                 if let Some(rec) = idx.records.get(&q) {
                     if let Some(n) = rec.args.first() {
@@ -124,9 +140,13 @@ fn collect_repr_items(idx: &GdtEntityIndex, repr: usize, input: &mut DimObjectIn
     }
 }
 
+fn read_measure_value_scaled(idx: &GdtEntityIndex, item: usize) -> Option<f64> {
+    let raw = read_measure_value(idx, item)?;
+    Some(scale_measure_value(&idx.records, item, raw, 1.0))
+}
+
 fn read_measure_value(idx: &GdtEntityIndex, item: usize) -> Option<f64> {
     let rec = idx.records.get(&item)?;
-    // ReprItemAndMeasureWithUnit complex / simple: hunt a real literal.
     for a in &rec.args {
         let t = a.trim();
         if let Ok(v) = t.parse::<f64>() {
@@ -140,7 +160,6 @@ fn read_measure_value(idx: &GdtEntityIndex, item: usize) -> Option<f64> {
             }
         }
     }
-    // Follow magnitude / measure refs.
     for &r in idx.shareds_of(item) {
         if let Some(v) = read_measure_value(idx, r) {
             return Some(v);
@@ -159,7 +178,6 @@ impl CafReader {
         input: &DimObjectInput,
     ) -> bool {
         if input.values.is_empty() || input.values[0] < 0.0 {
-            // `cxx:4775-4777`.
             return false;
         }
 
@@ -187,8 +205,15 @@ impl CafReader {
             }
         }
 
-        // Annotation plane / presentation / path points
-        // (STEPCAFControl_Reader.cxx:4840-4990) — UNPORTED without StepVisual + Geom.
+        // Annotation plane / presentation (`cxx:4840-4992` via readAnnotation).
+        if let Some(idx) = self.gdt_index.as_ref() {
+            let ann = read_annotation(idx, input.ent_id, 1.0);
+            if ann.has_plane {
+                data.plane = ann.plane;
+                data.text_attach = ann.text_attach;
+                data.presentation_name = ann.present_name;
+            }
+        }
 
         if let Some(l) = doc.get_mut(dim_l) {
             l.dgt = Some(DgtAttr::Dimension(data));
@@ -198,7 +223,6 @@ impl CafReader {
 }
 
 fn normalize_dim_values(values: &[f64], is_plus_minus: bool) -> Vec<f64> {
-    // `cxx:4780-4802`.
     match values.len() {
         0 => Vec::new(),
         1 => vec![values[0]],

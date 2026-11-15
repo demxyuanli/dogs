@@ -105,15 +105,39 @@ impl CafReader {
 
     /// `SettleShapeData` (`cxx:6074-6158`).
     ///
-    /// UNPORTED: RepresentationItem name + TransferBRep shape binder ->
-    /// ShapeTool sub-label (STEPCAFControl_Reader.cxx:6074-6158).
+    /// RepresentationItem name + TransferBRep shape binder -> ShapeTool
+    /// sub-label. Falls back to `entity_labels` when binders are absent.
     pub fn settle_shape_data(
         &mut self,
-        _doc: &mut XcafDocument,
-        _s_tool: &mut ShapeTool,
+        doc: &mut XcafDocument,
+        s_tool: &mut ShapeTool,
+        root_lab: usize,
         item_id: usize,
     ) -> Option<usize> {
-        self.entity_labels.get(&item_id).copied()
+        if let Some(&lab) = self.entity_labels.get(&item_id) {
+            return Some(lab);
+        }
+        let name = self
+            .gdt_index
+            .as_ref()
+            .and_then(|idx| idx.records.get(&item_id))
+            .and_then(|r| r.args.first())
+            .map(|s| crate::step::dim_tol::parse_util::req_str(Some(s.as_str())))
+            .filter(|n| !n.is_empty());
+        let Some(name) = name else {
+            return if root_lab > 0 { Some(root_lab) } else { None };
+        };
+        let shape = self.transient_process().and_then(|tp| {
+            crate::transfer_brep::shape_result(tp.as_ref(), item_id as crate::if_select::graph::EntityId)
+        });
+        let Some(sh) = shape else {
+            return if root_lab > 0 { Some(root_lab) } else { None };
+        };
+        let (sub_l, _) = s_tool.add_sub_shape(doc, root_lab, sh.clone()).ok()?;
+        doc.set_name(sub_l, name);
+        s_tool.set_shape(doc, sub_l, sh);
+        self.entity_labels.insert(item_id, sub_l);
+        Some(sub_l)
     }
 
     /// `ExpandManifoldSolidBrep` (`cxx:6284-6330`).
@@ -190,9 +214,8 @@ impl CafReader {
             idx.shareds_of(shell_id).to_vec()
         };
         for face in faces {
-            // SettleShapeData per cfs face (`cxx:6380-6395`) — binder UNPORTED.
-            let _ = self.settle_shape_data(doc, s_tool, face);
-            let _ = root_lab;
+            // SettleShapeData per cfs face (`cxx:6380-6395`).
+            let _ = self.settle_shape_data(doc, s_tool, root_lab, face);
             let _ = idx.type_name(face);
         }
     }

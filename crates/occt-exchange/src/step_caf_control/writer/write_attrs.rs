@@ -155,6 +155,7 @@ impl CafWriter {
             name,
             description,
             identification,
+            ..
         }) = l.dgt.as_ref()?
         else {
             return None;

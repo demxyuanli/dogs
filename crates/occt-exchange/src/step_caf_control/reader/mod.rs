@@ -5,6 +5,7 @@
 //! attribute entity walks that need a live STEP session are marked UNPORTED.
 
 mod add_shape;
+mod bind_labels;
 mod expand;
 mod gdt;
 mod modes;
