@@ -23,6 +23,7 @@ use crate::topo_tools::{children_keep_orientation, is_same, shape_map_key, Shape
 use super::{
     ShapeCustomBSplineRestriction, ShapeCustomConvertToBSpline, ShapeCustomConvertToRevolution,
     ShapeCustomDirectModification, ShapeCustomRestrictionParameters, ShapeCustomSweptToElementary,
+    ShapeCustomTrsfModification,
 };
 
 /// `ShapeCustom::ApplyModifier` (`cxx:103-199`).
@@ -141,15 +142,12 @@ pub fn direct_faces(shape: &TopoShape) -> TopoShape {
 }
 
 /// `ShapeCustom::ScaleShape` (`cxx:214-223`).
-///
-/// UNPORTED: `ShapeCustom_TrsfModification` class body — returns `S` unchanged
-/// until that modification is ported (`ShapeCustom_TrsfModification.cxx`).
 pub fn scale_shape(shape: &TopoShape, scale: f64) -> TopoShape {
     let mut t = GpTrsf::identity();
     let _ = t.set_scale(&GpPnt::new(0.0, 0.0, 0.0), scale);
-    // ShapeCustom_TrsfModification.cxx — UNPORTED.
-    let _ = t;
-    shape.clone()
+    let tm = ShapeCustomTrsfModification::new(t);
+    let mut context = HashMap::new();
+    apply_modifier(shape, &tm, &mut context, None)
 }
 
 /// `ShapeCustom::BSplineRestriction` (`cxx:227-255`).

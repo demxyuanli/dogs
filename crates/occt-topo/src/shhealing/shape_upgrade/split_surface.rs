@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use occt_core::precision::PCONFUSION;
+use occt_geom::bezier_surface::GeomBezierSurface;
 use occt_geom::{
     GeomOffsetSurface, GeomRectangularTrimmedSurface, GeomSurfaceOfLinearExtrusion,
     GeomSurfaceOfRevolution, Surface,
@@ -622,6 +623,8 @@ fn snap_surface_knots(knots: &[f64], split: &mut [f64]) {
     }
 }
 
+/// `ShapeUpgrade_SplitSurface::Build` BSpline/Bezier arm (`cxx:567-604`):
+/// `Copy` then `Segment`; on failure, rectangular-trim the copy.
 fn segment_or_trim(
     surface: &Arc<dyn Surface>,
     u1: f64,
@@ -630,16 +633,48 @@ fn segment_or_trim(
     v2: f64,
     status: &mut i32,
 ) -> Arc<dyn Surface> {
-    // Prefer BSpline Segment when poles are available via concrete downcast path.
-    // The dyn Surface API exposes segment through GeomBSplineSurface only when
-    // the caller already has the concrete type; fall back to rectangular trim.
-    // UNPORTED: direct `Geom_BSplineSurface::Segment` / `Geom_BezierSurface::Segment`
-    // via dyn Surface (`ShapeUpgrade_SplitSurface.cxx:568-604`) without a concrete
-    // handle — rectangular trim matches the catch fallback at `:601-602`.
-    let _ = surface;
-    *status |= SHAPEEXTEND_DONE3;
+    // BSpline: `down_cast<Geom_BSplineSurface>(theNew)->Segment(U1,U2,V1,V2)`
+    // (`cxx:573-576`); default tolerances are `Precision::PConfusion`.
+    if surface.bspline_surface_poles().is_some() {
+        if let Some(mut bs) = surface.osculating_bspline() {
+            match bs.segment_uv(u1, u2, v1, v2, PCONFUSION, PCONFUSION) {
+                Ok(()) => {
+                    *status |= SHAPEEXTEND_DONE3;
+                    return Arc::new(bs);
+                }
+                Err(_) => {
+                    // catch (`cxx:593-602`): trim `theNew` (post-Segment handle).
+                    let the_new: Arc<dyn Surface> = Arc::new(bs);
+                    return Arc::new(
+                        GeomRectangularTrimmedSurface::uv(the_new, u1, u2, v1, v2)
+                            .unwrap_or_else(|_| panic!("SplitSurface BSpline Segment catch")),
+                    ) as Arc<dyn Surface>;
+                }
+            }
+        }
+    }
+
+    // Bezier: `down_cast<Geom_BezierSurface>(theNew)->Segment(u1,u2,v1,v2)`
+    // (`cxx:577-590`); parameters used directly (rln C30).
+    if let Some(mut bezier) = clone_bezier_surface(surface) {
+        bezier.segment(u1, u2, v1, v2);
+        *status |= SHAPEEXTEND_DONE3;
+        return Arc::new(bezier);
+    }
+
+    // Should not reach for isBSpline||isBezier callers; keep rectangular trim.
     Arc::new(
         GeomRectangularTrimmedSurface::uv(surface.clone(), u1, u2, v1, v2)
             .unwrap_or_else(|_| panic!("SplitSurface segment fallback")),
     ) as Arc<dyn Surface>
+}
+
+fn clone_bezier_surface(surf: &Arc<dyn Surface>) -> Option<GeomBezierSurface> {
+    let (poles, n_u, n_v) = surf.bezier_control_grid()?;
+    match surf.bezier_weights() {
+        Some((w, _, _)) => GeomBezierSurface::with_weights(poles.clone(), n_u, n_v, w)
+            .or_else(|_| GeomBezierSurface::new(poles, n_u, n_v))
+            .ok(),
+        None => GeomBezierSurface::new(poles, n_u, n_v).ok(),
+    }
 }
