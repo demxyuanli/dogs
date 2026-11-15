@@ -2,6 +2,11 @@
 //!
 //! Error enums match the `StepToTopoDS_*Error.hxx` headers; decode strings match
 //! the `Decode*` switch bodies in `StepToTopoDS.cxx`.
+//!
+//! `DecodeMakeEdgeError` (`TranslateEdge.cxx:68-117`) is the local MakeEdge
+//! fail/warn table wired through the translate_edge path.
+
+use occt_topo::brep_lib_make_edge::MakeEdgeError;
 
 use super::BuilderError;
 
@@ -145,5 +150,47 @@ pub fn decode_geometric_tool_error(error: GeometricToolError) -> &'static str {
             " the projection of a VertexPoint on the curve3d failed"
         }
         GeometricToolError::GeometricToolOther => " GeometricTool failed",
+    }
+}
+
+/// Outcome of `DecodeMakeEdgeError` (`TranslateEdge.cxx:87-117`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeMakeEdgeAction {
+    /// `BRepLib_EdgeDone`: no message.
+    None,
+    /// `TP->AddFail(orig, ...)`.
+    Fail(&'static str),
+    /// `TP->AddWarning(orig, ...)` after a successful `AdjustCurve`.
+    Warn(&'static str),
+}
+
+/// `DecodeMakeEdgeError` (`TranslateEdge.cxx:87-117`) without the
+/// `OCCT_DEBUG` dump. `adjusted` is the `AdjustCurve` result for
+/// `DifferentsPointAndParameter` (`cxx:104-112`); ignored for other codes.
+pub fn decode_make_edge_error(error: MakeEdgeError, adjusted: bool) -> DecodeMakeEdgeAction {
+    match error {
+        MakeEdgeError::EdgeDone => DecodeMakeEdgeAction::None,
+        MakeEdgeError::PointProjectionFailed => {
+            DecodeMakeEdgeAction::Fail(" Point Projection failed")
+        }
+        MakeEdgeError::ParameterOutOfRange => {
+            DecodeMakeEdgeAction::Fail(" Parameter Out Of Range")
+        }
+        MakeEdgeError::DifferentPointsOnClosedCurve => {
+            DecodeMakeEdgeAction::Fail(" Different Points on Closed Curve")
+        }
+        MakeEdgeError::PointWithInfiniteParameter => {
+            DecodeMakeEdgeAction::Fail(" Point with infinite Parameter")
+        }
+        MakeEdgeError::DifferentsPointAndParameter => {
+            if adjusted {
+                DecodeMakeEdgeAction::Warn("Different Points and Parameters, adjusted")
+            } else {
+                DecodeMakeEdgeAction::Fail(" Different Points and Parameters")
+            }
+        }
+        MakeEdgeError::LineThroughIdenticPoints => {
+            DecodeMakeEdgeAction::Fail(" Line through identic Points")
+        }
     }
 }

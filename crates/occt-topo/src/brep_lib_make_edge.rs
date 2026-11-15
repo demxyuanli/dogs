@@ -61,6 +61,25 @@ use crate::builder::TopoBuilder;
 use crate::shape::Vertex;
 use crate::topo_tools::is_same;
 
+/// `BRepLib_EdgeError` (`BRepLib_EdgeError.hxx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MakeEdgeError {
+    /// `BRepLib_EdgeDone`
+    EdgeDone,
+    /// `BRepLib_PointProjectionFailed`
+    PointProjectionFailed,
+    /// `BRepLib_ParameterOutOfRange`
+    ParameterOutOfRange,
+    /// `BRepLib_DifferentPointsOnClosedCurve`
+    DifferentPointsOnClosedCurve,
+    /// `BRepLib_PointWithInfiniteParameter`
+    PointWithInfiniteParameter,
+    /// `BRepLib_DifferentsPointAndParameter`
+    DifferentsPointAndParameter,
+    /// `BRepLib_LineThroughIdenticPoints`
+    LineThroughIdenticPoints,
+}
+
 /// The decisions `BRepLib_MakeEdge::Init` makes before it fills the edge:
 /// the checked parameter range, the two endpoint vertices (unified when the
 /// curve is closed) and the two flags the caller writes back.
@@ -211,6 +230,18 @@ pub fn init_3d_vertices(
     first: f64,
     last: f64,
 ) -> Option<EdgeBuild> {
+    try_init_3d_vertices(curve, vv1, vv2, first, last).ok()
+}
+
+/// Same as [`init_3d_vertices`], but keeps the `BRepLib_EdgeError` code so
+/// `StepToTopoDS_TranslateEdge::DecodeMakeEdgeError` can switch on it.
+pub fn try_init_3d_vertices(
+    curve: &Arc<dyn Curve>,
+    vv1: Option<&Vertex>,
+    vv2: Option<&Vertex>,
+    first: f64,
+    last: f64,
+) -> Result<EdgeBuild, MakeEdgeError> {
     // `cxx:610-616`
     let c = basis_3d(curve.clone());
     let cf = c.first_parameter();
@@ -230,11 +261,11 @@ pub fn init_3d_vertices(
         }
         // `cxx:653-657`: check range.
         if cf - p1 > epsilon || p2 - cl > epsilon {
-            return None;
+            return Err(MakeEdgeError::ParameterOutOfRange);
         }
         // `cxx:660-663`: check ponctuallity, `gp::Resolution()`.
         if p2 - p1 <= REAL_SMALL {
-            return None;
+            return Err(MakeEdgeError::LineThroughIdenticPoints);
         }
     }
 
@@ -264,13 +295,13 @@ pub fn init_3d_vertices(
         } else {
             let (va, vb) = (v1.clone().unwrap(), v2.clone().unwrap());
             if !crate::topo_tools::is_same(&va.0, &vb.0) {
-                return None;
+                return Err(MakeEdgeError::DifferentPointsOnClosedCurve);
             }
             let pv = crate::brep_tool::BRepTool::vertex_point_world(&va);
             if qa.distance(&pv)
                 > preci.max(crate::brep_tool::BRepTool::vertex_tolerance(&va))
             {
-                return None;
+                return Err(MakeEdgeError::DifferentPointsOnClosedCurve);
             }
             // `cxx:722-725`: a mid-parameter point on `P1` means the edge is
             // degenerated, not a full turn.
@@ -284,7 +315,7 @@ pub fn init_3d_vertices(
         // `cxx:732-775`: not closed.
         if p1_inf {
             if v1.is_some() {
-                return None;
+                return Err(MakeEdgeError::PointWithInfiniteParameter);
             }
         } else if v1.is_none() {
             v1 = q1.map(|p| TopoBuilder::new().make_vertex(p, preci));
@@ -294,12 +325,12 @@ pub fn init_3d_vertices(
             if q1.map_or(false, |p| {
                 p.distance(&pv) > preci.max(crate::brep_tool::BRepTool::vertex_tolerance(&va))
             }) {
-                return None;
+                return Err(MakeEdgeError::DifferentsPointAndParameter);
             }
         }
         if p2_inf {
             if v2.is_some() {
-                return None;
+                return Err(MakeEdgeError::PointWithInfiniteParameter);
             }
         } else if v2.is_none() {
             v2 = q2.map(|p| TopoBuilder::new().make_vertex(p, preci));
@@ -309,14 +340,22 @@ pub fn init_3d_vertices(
             if q2.map_or(false, |p| {
                 p.distance(&pv) > preci.max(crate::brep_tool::BRepTool::vertex_tolerance(&vb))
             }) {
-                return None;
+                return Err(MakeEdgeError::DifferentsPointAndParameter);
             }
         }
     }
 
     // `cxx:777-778`: `V1` FORWARD, `V2` REVERSED. The orientation is applied
     // by `add_endpoint_vertices`, which is where OCCT's `B.Add` reads it.
-    Some(EdgeBuild { first: p1, last: p2, v1, v2, closed, reverse: false, degenerated })
+    Ok(EdgeBuild {
+        first: p1,
+        last: p2,
+        v1,
+        v2,
+        closed,
+        reverse: false,
+        degenerated,
+    })
 }
 
 /// `BRepLib_MakeEdge::Init(C, V1=null, V2=null, p1, p2)` (`cxx:606-796`).

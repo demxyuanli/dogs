@@ -62,11 +62,12 @@ impl<'a> Resolver<'a> {
                 let f = parse_f64(&rec.args[2])? * self.length_factor;
                 Arc::new(GeomParabola::new(GpParab::new(self.resolve_axis2(ax)?, f)))
             }
-            "SURFACE_CURVE" | "SEAM_CURVE" => {
-                // SURFACE_CURVE/SEAM_CURVE(name, curve_3d, pcurves, master_rep):
-                // the 3D curve is the second argument; the pcurve list
-                // (associated_geometry) is carried for the face-level pcurve
-                // association. SEAM_CURVE is the seam of a closed surface.
+            "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
+                // SURFACE_CURVE / SEAM_CURVE / INTERSECTION_CURVE
+                // (name, curve_3d, pcurves, master_rep): the 3D curve is the
+                // second argument; the pcurve list (associated_geometry) is
+                // carried for the face-level pcurve association. Matches
+                // `TranslateEdge.cxx:340-347` SurfaceCurve unwrap.
                 let c3d = parse_ref(&rec.args[1]).ok_or("SURFACE_CURVE: bad 3D curve ref")?;
                 self.surface_curve_pcurves
                     .borrow_mut()

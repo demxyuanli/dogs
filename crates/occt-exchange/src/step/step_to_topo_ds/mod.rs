@@ -19,10 +19,10 @@ mod translate_tessellated;
 pub use builder::{Builder, BuilderError};
 pub use decode::{
     decode_builder_error, decode_edge_error, decode_face_error, decode_geometric_tool_error,
-    decode_poly_loop_error, decode_shell_error, decode_vertex_error, decode_vertex_loop_error,
-    GeometricToolError, TranslateEdgeError, TranslateEdgeLoopError, TranslateFaceError,
-    TranslatePolyLoopError, TranslateShellError, TranslateSolidError, TranslateVertexError,
-    TranslateVertexLoopError,
+    decode_make_edge_error, decode_poly_loop_error, decode_shell_error, decode_vertex_error,
+    decode_vertex_loop_error, DecodeMakeEdgeAction, GeometricToolError, TranslateEdgeError,
+    TranslateEdgeLoopError, TranslateFaceError, TranslatePolyLoopError, TranslateShellError,
+    TranslateSolidError, TranslateVertexError, TranslateVertexLoopError,
 };
 pub use make_pcurve::{make_pcurve, make_pcurve_by_id};
 pub use make_transformed::MakeTransformed;

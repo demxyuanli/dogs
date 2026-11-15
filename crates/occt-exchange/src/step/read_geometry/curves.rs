@@ -1,5 +1,12 @@
 //! Edge construction from a resolved 3D curve.
 
+use occt_topo::brep_lib_make_edge::{
+    add_endpoint_vertices, try_init_3d_vertices, EdgeBuild, MakeEdgeError,
+};
+use occt_topo::shhealing::adjust_curve;
+
+use crate::step::step_to_topo_ds::{decode_make_edge_error, DecodeMakeEdgeAction};
+
 use super::super::prelude::*;
 use super::*;
 
@@ -18,6 +25,142 @@ pub(in crate::step) fn edge_from_curve3d(
     let curve = update_param3d(curve, &mut w1, &mut w2, PRECI);
     let curve = shift_displaced_line(curve, p1, p2, w1, w2, PRECI);
     (curve, w1, w2)
+}
+
+/// Result of the `BRepLib_MakeEdge` arms of `MakeFromCurve3D`
+/// (`TranslateEdge.cxx:481-550`).
+pub(in crate::step) enum MakeFromCurve3dEdge {
+    /// Built edge (success, closed-edge correction, decode fallback, or null-arc).
+    Edge(Edge),
+    /// `NULL EDGE, SKIPPED` (`cxx:537-539`).
+    NullSkipped,
+}
+
+/// `MakeEdge(C3D, V1, V2, U1, U2)` (`TranslateEdge.cxx:157-171`): build without
+/// the `BRepLib_MakeEdge` validation table.
+pub(in crate::step) fn make_edge_unchecked(
+    b: &TopoBuilder,
+    curve: Arc<dyn Curve>,
+    v1: &Vertex,
+    v2: &Vertex,
+    u1: f64,
+    u2: f64,
+) -> Edge {
+    let mut e = b.make_edge(curve, u1, u2);
+    b.add_edge_vertices(&mut e, v1, v2);
+    let _ = occt_topo::brep_builder_update_vertex::update_vertex_on_edge(
+        &v1.0, u1, &e.0, 0.0,
+    );
+    let _ = occt_topo::brep_builder_update_vertex::update_vertex_on_edge(
+        &v2.0, u2, &e.0, 0.0,
+    );
+    e
+}
+
+fn build_from_edge_build(b: &TopoBuilder, curve: Arc<dyn Curve>, build: &EdgeBuild) -> Edge {
+    let mut e = b.make_edge(curve, build.first, build.last);
+    add_endpoint_vertices(b, &mut e, build);
+    if build.degenerated {
+        GeometryRegistry::global().set_degenerated(&e.0, true);
+    }
+    e
+}
+
+/// Emit `DecodeMakeEdgeError` (`cxx:68-117`) through `warn`, and apply
+/// `AdjustCurve` for `DifferentsPointAndParameter`.
+fn decode_and_adjust(
+    error: MakeEdgeError,
+    curve: &mut Arc<dyn Curve>,
+    v1: &Vertex,
+    v2: &Vertex,
+    warn: &mut dyn FnMut(String),
+) {
+    let mut adjusted = false;
+    if error == MakeEdgeError::DifferentsPointAndParameter {
+        let p1 = BRepTool::vertex_point(v1);
+        let p2 = BRepTool::vertex_point(v2);
+        if let Some(adj) = adjust_curve(curve, &p1, &p2, true, true) {
+            *curve = adj;
+            adjusted = true;
+        }
+    }
+    match decode_make_edge_error(error, adjusted) {
+        DecodeMakeEdgeAction::None => {}
+        DecodeMakeEdgeAction::Fail(msg) | DecodeMakeEdgeAction::Warn(msg) => {
+            warn(msg.to_string());
+        }
+    }
+}
+
+/// `BRepLib_MakeEdge` success / failure arms of `MakeFromCurve3D`
+/// (`TranslateEdge.cxx:481-550`).
+///
+/// `vend_ref` is the STEP `Vend` entity id for the closed-edge `aTool.Bind`
+/// (`cxx:495`). `bind_vend` records that bind.
+pub(in crate::step) fn make_from_curve3d_make_edge(
+    b: &TopoBuilder,
+    mut curve: Arc<dyn Curve>,
+    v1: &Vertex,
+    v2: &mut Vertex,
+    u1: f64,
+    u2: f64,
+    vend_ref: usize,
+    bind_vend: &mut dyn FnMut(usize, &TopoShape),
+    warn: &mut dyn FnMut(String),
+) -> MakeFromCurve3dEdge {
+    match try_init_3d_vertices(&curve, Some(v1), Some(v2), u1, u2) {
+        Ok(build) => {
+            // `cxx:482-485`: `E = ME.Edge(); B.Range(E, U1, U2)`.
+            let e = build_from_edge_build(b, curve, &build);
+            GeometryRegistry::global().set_edge_range(&e.0, u1, u2);
+            MakeFromCurve3dEdge::Edge(e)
+        }
+        Err(MakeEdgeError::DifferentPointsOnClosedCurve) => {
+            // `cxx:489-541`
+            if curve.is_closed() {
+                // `cxx:495-511`: bind Vend -> V1, retry with V2 = V1.Reversed().
+                bind_vend(vend_ref, &v1.0);
+                *v2 = Vertex(v1.0.oriented(Orientation::Reversed));
+                match try_init_3d_vertices(&curve, Some(v1), Some(v2), u1, u2) {
+                    Ok(build) => {
+                        warn(
+                            "Wrong topology corrected : Closed Edge with TWO different Vertices"
+                                .into(),
+                        );
+                        MakeFromCurve3dEdge::Edge(build_from_edge_build(b, curve, &build))
+                    }
+                    Err(err) => {
+                        decode_and_adjust(err, &mut curve, v1, v2, warn);
+                        MakeFromCurve3dEdge::Edge(make_edge_unchecked(
+                            b, curve, v1, v2, u1, u2,
+                        ))
+                    }
+                }
+            } else if !occt_topo::topo_tools::is_same(&v1.0, &v2.0) {
+                // `cxx:522-533`: null-arc length -> substitute a line segment.
+                warn("This edge has null arc length".into());
+                let p1 = BRepTool::vertex_point(v1);
+                let p2 = BRepTool::vertex_point(v2);
+                let Ok(dir) = GpDir::from_vec(&GpVec::from_pnts(&p1, &p2)) else {
+                    warn("NULL EDGE, SKIPPED".into());
+                    return MakeFromCurve3dEdge::NullSkipped;
+                };
+                let c1: Arc<dyn Curve> =
+                    Arc::new(GeomLine::new(GpLin::from_pnt_dir(p1, dir)));
+                let u2n = p1.distance(&p2);
+                MakeFromCurve3dEdge::Edge(make_edge_unchecked(b, c1, v1, v2, 0.0, u2n))
+            } else {
+                // `cxx:536-539`
+                warn("NULL EDGE, SKIPPED".into());
+                MakeFromCurve3dEdge::NullSkipped
+            }
+        }
+        Err(err) => {
+            // `cxx:543-548`
+            decode_and_adjust(err, &mut curve, v1, v2, warn);
+            MakeFromCurve3dEdge::Edge(make_edge_unchecked(b, curve, v1, v2, u1, u2))
+        }
+    }
 }
 
 /// `MakeFromCurve3D` (`TranslateEdge.cxx:451-472`): a line that keeps a

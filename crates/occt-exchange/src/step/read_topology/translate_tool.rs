@@ -3,8 +3,26 @@ use super::*;
 
 impl<'a> Resolver<'a> {
     pub(in crate::step) fn resolve_shape(&self, id: usize) -> Result<TopoShape, String> {
-        if let Some(s) = self.shape_cache.borrow().get(&id) {
-            return Ok(s.clone());
+        // `TranslateEdge.cxx:219-233`: a bound non-degenerated EDGE_CURVE is
+        // reused; a degenerated one warns and falls through so each face gets
+        // its own transfer (`cxx:222-224`).
+        if let Some(s) = self.shape_cache.borrow().get(&id).cloned() {
+            let rec = self.record(id)?;
+            if rec.type_name == "EDGE_CURVE" {
+                let edge = Edge(s.clone());
+                if BRepTool::is_degenerated(&edge)
+                    || GeometryRegistry::global().is_degenerated_edge(&s)
+                {
+                    self.warn(
+                        "Degenerated Edge in several faces : transferred for each face".into(),
+                    );
+                    // Fall through to rebuild (do not return the cached edge).
+                } else {
+                    return Ok(s);
+                }
+            } else {
+                return Ok(s);
+            }
         }
         let rec = self.record(id)?;
         // `StepToTopoDS_TranslateTool::Bind` — a `VERTEX_POINT` another record was
