@@ -32,6 +32,7 @@ pub mod rwmesh;
 pub mod shape_fix_parameters;
 pub mod step;
 pub mod step_caf_control;
+pub mod step_selections;
 pub mod tdata_std_named_data;
 pub mod transfer;
 pub mod transfer_brep;

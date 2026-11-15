@@ -1,11 +1,14 @@
 //! `Interface_FileReaderTool` (`Interface_FileReaderTool.cxx`).
 //!
-//! LoadModel orchestration: BeginRead header, then per-record LoadedEntity
-//! with optional error isolation. Protocol / ReaderLib recognition is injected
-//! via callbacks so STEP/IGES readers can plug in without owning the loop.
+//! LoadModel orchestration: SetEntities recognize/bind, then per-record
+//! LoadedEntity (AnalyseRecord + AddEntity + report/error-load reload).
+
+use std::collections::HashMap;
 
 use super::check::Check;
 use super::entity_cluster::EntityHandle;
+use super::file_reader_data::FileReaderData;
+use super::model_table::{ModelEntity, ModelTable};
 use super::msg::Msg;
 use super::report_entity::ReportEntity;
 
@@ -44,8 +47,8 @@ pub struct FileReaderTool {
     pub error_handle: bool,
     /// Bound model entity count after LoadModel.
     pub nb_entities: usize,
-    /// Report entities collected during LoadModel failures.
-    pub reports: Vec<(RecordNum, ReportEntity)>,
+    /// Report entities collected during SetEntities / LoadedEntity (`thereports`).
+    pub reports: HashMap<RecordNum, ReportEntity>,
     /// `thenbreps` / `thenbrep0` residual counts.
     pub nb_reps: i32,
     pub nb_rep0: i32,
@@ -64,7 +67,7 @@ impl FileReaderTool {
             trace_level: 0,
             error_handle: true,
             nb_entities: 0,
-            reports: Vec::new(),
+            reports: HashMap::new(),
             nb_reps: 0,
             nb_rep0: 0,
         }
@@ -76,6 +79,13 @@ impl FileReaderTool {
 
     pub fn set_error_handle(&mut self, err: bool) {
         self.error_handle = err;
+    }
+
+    pub fn clear(&mut self) {
+        self.reports.clear();
+        self.nb_reps = 0;
+        self.nb_rep0 = 0;
+        self.nb_entities = 0;
     }
 
     /// `Recognize` residual (`cxx:198-251`) — ReaderLib CaseNum then GeneralLib NewVoid.
@@ -102,7 +112,126 @@ impl FileReaderTool {
         new_read(cn, num, ach)
     }
 
-    /// `LoadedEntity` residual (`cxx:518-548+`) — AnalyseRecord under optional report.
+    /// `SetEntities` (`cxx:158-193`) — recognize each record, bind into FileReaderData.
+    pub fn set_entities<FRecognize, FUnknown>(
+        &mut self,
+        reader: &mut FileReaderData,
+        mut recognize: FRecognize,
+        mut unknown_entity: FUnknown,
+    ) where
+        FRecognize: FnMut(RecordNum, &mut Check) -> Option<EntityHandle>,
+        FUnknown: FnMut() -> EntityHandle,
+    {
+        self.nb_reps = 0;
+        self.nb_rep0 = 0;
+        self.reports.clear();
+
+        let mut num = reader.find_next_record(0);
+        while num > 0 {
+            let mut ach = Check::new();
+            let newent = match recognize(num, &mut ach) {
+                Some(ent) => {
+                    if ach.nb_fails() + ach.nb_warnings() > 0 {
+                        self.nb_reps += 1;
+                        self.nb_rep0 += 1;
+                        self.reports
+                            .insert(num, ReportEntity::with_check(ach, ent.clone()));
+                    }
+                    ent
+                }
+                None => {
+                    let undef = unknown_entity();
+                    self.nb_reps += 1;
+                    self.nb_rep0 += 1;
+                    self.reports
+                        .insert(num, ReportEntity::with_check(ach, undef.clone()));
+                    undef
+                }
+            };
+            reader.bind_entity(num, newent);
+            num = reader.find_next_record(num);
+        }
+    }
+
+    /// `LoadedEntity` full bind loop (`cxx:518-601`).
+    ///
+    /// AnalyseRecord fills `anent`, model receives AddEntity, reports are
+    /// staged for the LoadModel flush. IsErrorLoad triggers Unknown reload.
+    pub fn loaded_entity<FAnalyse, FUnknown, FIsUnknown>(
+        &mut self,
+        reader: &mut FileReaderData,
+        model: &mut ModelTable,
+        num: RecordNum,
+        mut analyse_record: FAnalyse,
+        mut unknown_entity: FUnknown,
+        mut is_unknown: FIsUnknown,
+        messenger: &mut dyn FileReaderMessenger,
+    ) -> Option<EntityHandle>
+    where
+        FAnalyse: FnMut(RecordNum, &EntityHandle, &mut Check),
+        FUnknown: FnMut() -> EntityHandle,
+        FIsUnknown: FnMut(&EntityHandle) -> bool,
+    {
+        let anent = reader.bound_entity(num)?.clone();
+        let mut ach = Check::with_entity(anent.clone());
+        let mut irep = 0i32;
+        if self.nb_rep0 > 0 {
+            if let Some(rep) = self.reports.get(&num) {
+                irep = num;
+                ach = rep.check().clone();
+                ach.set_entity(anent.clone());
+            }
+        }
+
+        if self.trace_level >= 2 && is_unknown(&anent) {
+            messenger.send(&Msg::with_str("XSTEP_22", ""));
+        }
+
+        analyse_record(num, &anent, &mut ach);
+
+        // AddEntity (`cxx:552`).
+        let label = format!("#{num}");
+        model.add_entity(ModelEntity::new(label, anent.clone()));
+
+        let mut nbf = ach.nb_fails();
+        let nbw = ach.nb_warnings();
+        if nbf + nbw > 0 {
+            let mut rep = ReportEntity::with_check(ach.clone(), anent.clone());
+            if irep == 0 {
+                self.nb_reps += 1;
+                irep = num;
+            }
+            // IsErrorLoad reload (`cxx:587-596`).
+            if reader.is_error_load() {
+                nbf = if reader.reset_error_load() { 1 } else { 0 };
+            }
+            if nbf > 0 {
+                let undef = unknown_entity();
+                let mut ach2 = ach.clone();
+                analyse_record(num, &undef, &mut ach2);
+                rep.set_content(undef);
+            }
+            self.reports.insert(irep, rep);
+            if self.trace_level >= 2 {
+                messenger.send(&Msg::with_i1("XSTEP_23", num));
+            }
+        } else if reader.is_error_load() {
+            // Error-load without prior fails still reloads unknown (`cxx:587-596`).
+            if reader.reset_error_load() {
+                let mut rep = ReportEntity::with_check(ach, anent.clone());
+                let undef = unknown_entity();
+                let mut ach2 = Check::with_entity(undef.clone());
+                analyse_record(num, &undef, &mut ach2);
+                rep.set_content(undef);
+                self.nb_reps += 1;
+                self.reports.insert(num, rep);
+            }
+        }
+
+        Some(anent)
+    }
+
+    /// Legacy AnalyseRecord-only residual (no model bind).
     pub fn loaded_entity_analyse<FAnalyse, FUnknown>(
         &mut self,
         num: RecordNum,
@@ -119,7 +248,7 @@ impl FileReaderTool {
         let mut ach = Check::with_entity(anent.clone());
         let mut irep = 0i32;
         if self.nb_rep0 > 0 {
-            if let Some((_, rep)) = self.reports.iter().find(|(n, _)| *n == num) {
+            if let Some(rep) = self.reports.get(&num) {
                 irep = num;
                 ach = rep.check().clone();
                 ach.set_entity(anent.clone());
@@ -139,9 +268,9 @@ impl FileReaderTool {
             }
             self.nb_reps += 1;
             if irep == 0 {
-                self.reports.push((num, rep));
-            } else if let Some(slot) = self.reports.iter_mut().find(|(n, _)| *n == num) {
-                slot.1 = rep;
+                self.reports.insert(num, rep);
+            } else {
+                self.reports.insert(irep, rep);
             }
         }
         anent
@@ -199,7 +328,6 @@ impl FileReaderTool {
         FLoad: FnMut(RecordNum) -> Result<Option<EntityHandle>, String>,
         FEnd: FnOnce() -> Result<(), String>,
     {
-        // Header (`cxx:292-312`).
         if self.error_handle {
             if begin_read().is_err() {
                 messenger.send(&Msg::new("XSTEP_11"));
@@ -218,7 +346,6 @@ impl FileReaderTool {
                     num0 = next_record(num);
                 }
                 Ok(None) => {
-                    // Null entity ignored (`cxx:342-350`).
                     if self.trace_level > 0 {
                         messenger.send(&Msg::with_i1("XSTEP_21", loaded as i32));
                     }
@@ -228,32 +355,109 @@ impl FileReaderTool {
                     if !self.error_handle {
                         return Err(msg);
                     }
-                    // Exception recovery: report + advance (`cxx:360-395`).
                     num0 = next_record(num);
                     let mut ach = Check::new();
-                    // XSTEP_278 fail with label stand-in (`cxx:396-398`).
                     ach.send_fail(&Msg::with_str("XSTEP_278", &msg));
                     if self.trace_level > 0 {
                         messenger.send(&Msg::with_i1("XSTEP_23", num));
                     }
                     let placeholder: EntityHandle = std::sync::Arc::new(num);
                     let mut rep = ReportEntity::with_check(ach, placeholder);
-                    // Unknown content residual (`cxx:429-443`).
                     let undef: EntityHandle = std::sync::Arc::new(format!("Unknown@{num}"));
                     rep.set_content(undef);
                     self.nb_reps += 1;
-                    self.reports.push((num, rep));
+                    self.reports.insert(num, rep);
                 }
             }
         }
         self.nb_entities = loaded;
 
-        // Report flush residual (`cxx:464-490`) — caller applies SetReportEntity.
         if !self.reports.is_empty() && self.trace_level > 0 {
             messenger.send(&Msg::with_i1("XSTEP_24", self.nb_reps));
         }
 
-        // EndRead (`cxx:492-513`).
+        if self.error_handle {
+            if end_read().is_err() {
+                messenger.send(&Msg::new("XSTEP_11"));
+            }
+        } else {
+            end_read()?;
+        }
+        Ok(())
+    }
+
+    /// Full LoadModel over FileReaderData + ModelTable (`cxx:276-514` bind path).
+    pub fn load_model_bound<FBegin, FAnalyse, FUnknown, FIsUnknown, FEnd>(
+        &mut self,
+        reader: &mut FileReaderData,
+        model: &mut ModelTable,
+        begin_read: FBegin,
+        mut analyse_record: FAnalyse,
+        mut unknown_entity: FUnknown,
+        mut is_unknown: FIsUnknown,
+        end_read: FEnd,
+        messenger: &mut dyn FileReaderMessenger,
+    ) -> Result<(), String>
+    where
+        FBegin: FnOnce() -> Result<(), String>,
+        FAnalyse: FnMut(RecordNum, &EntityHandle, &mut Check),
+        FUnknown: FnMut() -> EntityHandle,
+        FIsUnknown: FnMut(&EntityHandle) -> bool,
+        FEnd: FnOnce() -> Result<(), String>,
+    {
+        if self.error_handle {
+            if begin_read().is_err() {
+                messenger.send(&Msg::new("XSTEP_11"));
+            }
+        } else {
+            begin_read()?;
+        }
+
+        model.reservate(reader.nb_entities());
+
+        let mut num0 = reader.find_next_record(0);
+        let mut loaded = 0usize;
+        while num0 > 0 {
+            let num = num0;
+            match self.loaded_entity(
+                reader,
+                model,
+                num,
+                &mut analyse_record,
+                &mut unknown_entity,
+                &mut is_unknown,
+                messenger,
+            ) {
+                Some(_) => {
+                    loaded += 1;
+                    num0 = reader.find_next_record(num);
+                }
+                None => {
+                    if self.trace_level > 0 {
+                        messenger.send(&Msg::with_i1("XSTEP_21", loaded as i32));
+                    }
+                    num0 = reader.find_next_record(num);
+                }
+            }
+        }
+        self.nb_entities = loaded;
+
+        // Report flush (`cxx:464-490`) — SetReportEntity(-Number(anent), rep).
+        if !self.reports.is_empty() {
+            if self.trace_level > 0 {
+                messenger.send(&Msg::with_i1("XSTEP_24", self.nb_reps));
+            }
+            for (&num, rep) in &self.reports {
+                let model_num = reader
+                    .bound_entity(num)
+                    .map(|h| model.number(h))
+                    .unwrap_or(0);
+                if model_num != 0 {
+                    let _ = model.set_report_entity(-model_num, rep.clone());
+                }
+            }
+        }
+
         if self.error_handle {
             if end_read().is_err() {
                 messenger.send(&Msg::new("XSTEP_11"));
