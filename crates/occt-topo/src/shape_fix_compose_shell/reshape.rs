@@ -82,6 +82,12 @@ impl MapReShape {
         Self::default()
     }
 
+    /// `BRepTools_ReShape::Clear` (`BRepTools_ReShape.cxx:148-152`).
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.removed.clear();
+    }
+
     /// `BRepTools_ReShape::Remove` (`BRepTools_ReShape.cxx:137-142`).
     pub fn remove(&mut self, s: &TopoShape) {
         let mut shape = s.clone();
@@ -445,6 +451,11 @@ impl SharedReShape {
     /// Mutable access to the underlying [`MapReShape`] (for `Remove`).
     pub fn map_mut(&self) -> std::cell::RefMut<'_, MapReShape> {
         self.0.borrow_mut()
+    }
+
+    /// `BRepTools_ReShape::Clear` (`BRepTools_ReShape.cxx:148-152`).
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
     }
 
     /// `BRepTools_ReShape::Remove` (`BRepTools_ReShape.cxx:137-142`).

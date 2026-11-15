@@ -8,6 +8,9 @@ use occt_geom::{
     GeomSurfaceOfRevolution, Surface,
 };
 
+use crate::brep_gprop_full::edge_linear_properties;
+use crate::brep_lib_make_edge;
+use crate::builder::TopoBuilder;
 use crate::shape_extend::{
     decode_status, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_DONE3, SHAPEEXTEND_OK,
 };
@@ -111,9 +114,31 @@ impl SplitSurface {
             (v1.max(v_first), v2.min(v_last))
         };
 
-        // UNPORTED: myArea linear-properties sizing via BRepGProp
-        // (`ShapeUpgrade_SplitSurface.cxx:136-152`) when theArea != 0.
-        let _ = the_area;
+        // `cxx:136-152`: when `myArea != 0`, size mid U/V isos with
+        // `BRepGProp::LinearProperties`.
+        if the_area != 0.0 {
+            let umid = (uf + ul) / 2.0;
+            let vmid = (vf + vl) / 2.0;
+            if let Ok(tr) = GeomRectangularTrimmedSurface::uv(s.clone(), uf, ul, vf, vl) {
+                let tr: Arc<dyn Surface> = Arc::new(tr);
+                if let (Some(an_uiso), Some(a_viso)) =
+                    (tr.u_iso_curve(umid), tr.v_iso_curve(vmid))
+                {
+                    // `BRepLib_MakeEdge(anUiso)` / `BRepLib_MakeEdge(aViso)` then
+                    // `BRepGProp::LinearProperties` (`cxx:145-151`).
+                    if let Some(edge_viso) = make_edge_over_curve(&a_viso) {
+                        if let Ok(g1) = edge_linear_properties(&edge_viso) {
+                            self.usize = g1.mass();
+                        }
+                    }
+                    if let Some(edge_uiso) = make_edge_over_curve(&an_uiso) {
+                        if let Ok(g2) = edge_linear_properties(&edge_uiso) {
+                            self.vsize = g2.mass();
+                        }
+                    }
+                }
+            }
+        }
 
         let (mut uf, mut ul, mut vf, mut vl) = (uf, ul, vf, vl);
         if ul - uf < precision {
@@ -529,6 +554,21 @@ impl SplitSurface {
     pub fn vsize(&self) -> f64 {
         self.vsize
     }
+}
+
+/// `BRepLib_MakeEdge(const Handle(Geom_Curve)& C)` for mid-iso length probes
+/// (`ShapeUpgrade_SplitSurface.cxx:145-146`).
+fn make_edge_over_curve(curve: &Arc<dyn occt_geom::Curve>) -> Option<crate::shape::Edge> {
+    let first = curve.first_parameter();
+    let last = curve.last_parameter();
+    let build = brep_lib_make_edge::init_3d(curve, first, last)?;
+    let b = TopoBuilder::new();
+    let mut e = b.make_edge(curve.clone(), first, last);
+    brep_lib_make_edge::add_endpoint_vertices(&b, &mut e, &build);
+    if build.closed {
+        e.0.set_closed(true);
+    }
+    Some(e)
 }
 
 fn insert_split_values(dest: &mut Vec<f64>, values: &[f64]) {

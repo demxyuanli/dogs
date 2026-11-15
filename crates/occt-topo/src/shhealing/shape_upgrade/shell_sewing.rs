@@ -3,6 +3,8 @@
 
 use crate::abs::ShapeType;
 use crate::brep_builder_api_sewing::Sewing;
+use crate::brep_class3d::SolidClassifier;
+use crate::fclass2d::FaceState;
 use crate::shape::TopoShape;
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
 use crate::shhealing::shape_analysis_shape_tolerance::ShapeAnalysisShapeTolerance;
@@ -66,10 +68,30 @@ impl ShellSewing {
         if shape.is_null() || self.shells.is_empty() {
             return shape.clone();
         }
-        let res = self.reshape.apply(shape);
-        // UNPORTED: solid infinite-point orientation flip via
-        // `BRepClass3d_SolidClassifier` (`cxx:91-110`).
-        let _ = tol;
+        // `myReShape->Apply(shape, TopAbs_FACE, 2)` (`cxx:89`).
+        let mut res = self.reshape.apply(shape);
+
+        // Orient solids correctly (`cxx:91-110`).
+        self.reshape.clear();
+        let mut ns = 0;
+        for sd in explorer_shapes(shape, ShapeType::Solid) {
+            // `BRepClass3d_SolidClassifier bsc3d(sd)` (`cxx:97`) then
+            // `PerformInfinitePoint(tol)` (`cxx:98`).
+            let mut bsc3d = SolidClassifier::new();
+            bsc3d.load(sd.clone());
+            bsc3d.perform_infinite_point(tol);
+            if bsc3d.state() == FaceState::In {
+                // `myReShape->Replace(sd, sd.Reversed())` (`cxx:101`).
+                let mut reversed = sd.clone();
+                reversed.reverse();
+                self.reshape.replace(&sd, &reversed);
+                ns += 1;
+            }
+        }
+        if ns != 0 {
+            // `myReShape->Apply(res, TopAbs_SHELL, 2)` (`cxx:109`).
+            res = self.reshape.apply(&res);
+        }
         res
     }
 
