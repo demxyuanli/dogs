@@ -8,6 +8,7 @@
 //! ```text
 //! step/ iges/ iges_read/   (STEP and IGES readers and writers)
 //! if_select/               (IFSelect selection / work-session foundation)
+//! transfer/                (TKXSBase Transfer Process/Binder kernel)
 //! xmlcaf/ bincaf/ xcaf*/   (XCAF document, OCAF-lite storage and styles)
 //! model/                   (BRepModel document model shared by all formats)
 //! brep_exchange, image_texture, tdata_std_named_data
@@ -29,9 +30,11 @@ pub mod rwmesh;
 pub mod shape_fix_parameters;
 pub mod step;
 pub mod tdata_std_named_data;
+pub mod transfer;
 pub mod vrml;
 pub mod xcaf;
 pub mod xcaf_doc_vis_material;
 pub mod xcaf_prs;
 pub mod xcaf_prs_document_explorer;
 pub mod xmlcaf;
+pub mod xs_control;

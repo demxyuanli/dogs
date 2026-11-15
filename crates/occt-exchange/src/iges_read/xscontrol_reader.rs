@@ -1,4 +1,7 @@
 //! `XSControl_Reader::ReadFile`, `TransferRoots`, and `OneShape`.
+//!
+//! Evolves toward `crate::xs_control::Reader` without breaking the IGES
+//! `actor_transfer` path used by `IgesControlReader`.
 
 use std::path::Path;
 
@@ -23,6 +26,9 @@ impl XsControlReader {
     }
 
     /// `XSControl_Reader::ReadFile` (`XSControl_Reader.cxx:106-110`).
+    ///
+    /// Still uses the IGES WorkLibrary read; session InitTransferReader(4)
+    /// clears prior transfer results (`shapes`).
     pub(in crate::iges_read) fn read_file(&mut self, path: &Path) -> Result<(), String> {
         let model = work_library_read_file(path)?;
         self.model = Some(model);
@@ -33,6 +39,9 @@ impl XsControlReader {
 
     /// `XSControl_Reader::TransferRoots` (`XSControl_Reader.cxx:273-297`).
     /// `roots` is the result of `NbRootsForTransfer`.
+    ///
+    /// IGES keeps `actor_transfer` until an IGES Controller ActorRead is
+    /// registered on `xs_control::XsWorkSession`.
     pub(in crate::iges_read) fn transfer_roots(&mut self, roots: &[usize]) -> Result<usize, String> {
         self.shapes.clear();
         let produced = {
