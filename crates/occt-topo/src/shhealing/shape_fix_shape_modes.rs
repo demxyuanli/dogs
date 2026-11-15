@@ -18,10 +18,13 @@
 //! `NeedFix` turns every stage on except `ShapeFix::FixVertexPosition`. The one
 //! value that differs between the readers is `CreateOpenSolidMode`: `0` on STEP
 //! (`STEPControl_Controller.cxx:214`) and `1` on IGES (`IGESData.cxx:119`).
-//! `ShapeFix_Shell`'s `myNonManifold` has no resource key of its own: it is
+//! `ShapeFix_Shell`'s `myNonManifold` has no `FixShape.*` resource key: it is
 //! `ShapeProcess_ShapeContext::IsNonManifold` (`XSAlgo_ShapeProcessor.cxx:99-103`),
-//! set only from an explicit `NonManifold` parameter, so it is false on both
-//! reader paths.
+//! filled from the bare `NonManifold` DE parameter (`FillParameterMap`
+//! `cxx:584-587`) and applied by `fixshape` via
+//! `FixShellTool()->SetNonManifoldFlag(ctx->IsNonManifold())`
+//! (`ShapeProcess_OperLibrary.cxx:823`). Both reader DE bags leave it false;
+//! STEP NM `ActorRead` writes `FixShape.NonManifold=1` (`ActorRead.cxx:1147`).
 //!
 //! Call sites of the gates:
 //! * [`ShapeFixShapeModes::need_fix_same_parameter`] / `need_fix_vertex_tol`:
@@ -45,10 +48,10 @@
 //! * `ShapeFix::FixVertexPosition` (`ShapeFix.cxx:565-787`) is ported, but both
 //!   readers register its key as `0` (`STEPControl_Controller.cxx:258`,
 //!   `IGESData.cxx:163`), i.e. `FixMode::NotFix`.
-//! * `ShapeFix_Shell`'s `NonManifold` arm: only `FixFaceOrientation`'s
-//!   multi-connex branch reads it (`ShapeFix_Shell.cxx:1487-1496`), and the
-//!   port's `orient_shell_faces` already declines that case
-//!   (`shhealing/shape_fix_shell.rs`).
+//! * `ShapeFix_Shell`'s `NonManifold` / multi-connex arms
+//!   (`ShapeFix_Shell.cxx:793+`, `:872+`, `:1606-1608` `CreateNonManifoldShells`)
+//!   are ported in `shape_fix_shell/multi_conn.rs` and stay off unless the
+//!   DE / ShapeProcess context flag is set.
 
 use super::ShapeFixParameters;
 use crate::shhealing::wire_fix::{need_fix, FIX_OR_NOT, NOT_FIX};
@@ -241,15 +244,16 @@ impl ShapeFixShellModes {
         Self {
             fix_face_mode: parameters.fix_face_mode,
             fix_orientation_mode: parameters.fix_face_orientation_mode,
-            // Not injected: the multi-connex non-manifold branch of
-            // ShapeFix_Shell.cxx:1487-1496 is not ported.
-            non_manifold: false,
+            // DE bag field (`DE_ShapeFixParameters.hxx:35`). ShapeProcess
+            // `fixshape` still overwrites via `SetNonManifoldFlag` from
+            // `ctx->IsNonManifold()` (`OperLibrary.cxx:823`).
+            non_manifold: parameters.non_manifold,
         }
     }
 
-    /// Reader modes from the DE bag (`ShapeProcess_OperLibrary.cxx:818-820`).
-    /// `non_manifold` stays false here: the multi-connex branch is UNPORTED;
-    /// `XSAlgo_ShapeProcessor.cxx:99-103` sets the context flag separately.
+    /// Reader modes from the DE bag (`ShapeProcess_OperLibrary.cxx:822-824`).
+    /// `non_manifold` follows `DE_ShapeFixParameters::NonManifold` (false on
+    /// both default readers); ShapeProcess injects the context flag separately.
     pub fn reader() -> Self {
         Self::from_parameters(&ShapeFixParameters::default())
     }

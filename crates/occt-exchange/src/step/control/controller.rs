@@ -165,6 +165,7 @@ fn init_step_statics() {
     let _ = Static::init("write.precision.mode", StaticKind::Integer, "2");
     let _ = Static::init("write.precision.val", StaticKind::Real, "0.0001");
     let _ = Static::init("write.step.nonmanifold", StaticKind::Integer, "0");
+    let _ = Static::init("read.step.nonmanifold", StaticKind::Integer, "0");
     let _ = Static::init("write.step.vertex.mode", StaticKind::Integer, "0");
     let _ = StepModelType::AsIs; // keep type linked
 }

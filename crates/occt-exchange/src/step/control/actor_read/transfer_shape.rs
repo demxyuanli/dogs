@@ -386,6 +386,26 @@ fn transfer_shape_representation(
     let mut local = *factors;
     actor.prepare_units(Some(sr), tp, &mut local);
 
+    // `STEPControl_ActorRead.cxx:1022-1053`: ReadNonmanifold + NMSSR / I-DEAS.
+    let is_nm_mode = Static::ival("read.step.nonmanifold") != 0
+        || Static::cval("read.step.nonmanifold").eq_ignore_ascii_case("ON");
+    let sr_ty = actor.type_name(tp, sr).to_ascii_uppercase();
+    let mut is_manifold = true;
+    if is_nm_mode && sr_ty.contains("NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION") {
+        is_manifold = false;
+    } else if is_nm_mode && actor.nm_tool_mut().is_ideas_case() {
+        // I-DEAS arm also needs `ReadIdeas` (`cxx:1037-1041`); treat active
+        // I-DEAS case under NM mode as non-manifold when the static is on.
+        is_manifold = false;
+    }
+    {
+        let mut nm = actor.nm_tool_mut();
+        nm.clean_up();
+        // `cxx:1053`: `SetActive(!isManifold && isNMMode)`.
+        nm.set_active(!is_manifold && is_nm_mode);
+    }
+
+    let nb_tp_items = tp.nb_mapped();
     let graph = tp.graph()?;
     let bld = TopoBuilder::new();
     let mut parts: Vec<TopoShape> = Vec::new();
@@ -399,7 +419,8 @@ fn transfer_shape_representation(
             continue;
         }
         let binder = if tp.find(item).is_none() {
-            actor.transfer_shape(item, tp, &local, true, use_trsf)
+            // `cxx:1115`: `TransferShape(anitem, ..., isManifold, ...)`.
+            actor.transfer_shape(item, tp, &local, is_manifold, use_trsf)
         } else {
             tp.find(item)
         };
@@ -409,13 +430,48 @@ fn transfer_shape_representation(
         shareds.next();
     }
 
-    let shape = if parts.is_empty() {
+    let mut shape = if parts.is_empty() {
         return None;
     } else if parts.len() == 1 {
         parts.pop().unwrap()
     } else {
         bld.make_compound_of(&parts).0
     };
+
+    // `cxx:1136-1162`: NM ProcessShape with FixShape.NonManifold=1.
+    if !is_manifold {
+        let mut pmap = std::collections::HashMap::new();
+        crate::xs_algo::ShapeProcessor::set_parameter(
+            "FixShape.Tolerance3d",
+            actor.precision().to_string(),
+            true,
+            &mut pmap,
+        );
+        crate::xs_algo::ShapeProcessor::set_parameter(
+            "FixShape.MaxTolerance3d",
+            actor.max_tol().to_string(),
+            true,
+            &mut pmap,
+        );
+        crate::xs_algo::ShapeProcessor::set_parameter(
+            "FixShape.NonManifold",
+            "1",
+            true,
+            &mut pmap,
+        );
+        let mut shape_processor = crate::xs_algo::ShapeProcessor::new(pmap);
+        let ops = vec!["FixShape".to_string()];
+        let fixed = shape_processor.process_shape(&shape, &ops);
+        shape_processor.merge_transfer_info_tp(tp, nb_tp_items);
+        if fixed.shape_type() == occt_topo::abs::ShapeType::Compound {
+            shape = fixed;
+        } else {
+            shape = bld.make_compound_of(&[fixed]).0;
+        }
+        // `cxx:1166-1205` I-DEAS open-shell close residual — needs
+        // `myNMTool.IsIDEASCase` shell walk; left for a later batch.
+    }
+
     let binder = shape_binder(shape);
     tp.bind(sr, binder.clone());
     Some(binder)

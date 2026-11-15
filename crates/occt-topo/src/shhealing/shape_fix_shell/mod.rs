@@ -88,6 +88,11 @@ impl ShapeFixShell {
         self.context = ctx;
     }
 
+    /// `SetNonManifoldFlag` (`ShapeFix_Shell.cxx:1724-1726`).
+    pub fn set_non_manifold_flag(&mut self, is_non_manifold: bool) {
+        self.modes.non_manifold = is_non_manifold;
+    }
+
     /// `NbShells()` (`cxx:1717-1720`).
     pub fn nb_shells(&self) -> i32 {
         self.nb_shells

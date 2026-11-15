@@ -229,6 +229,11 @@ pub(crate) fn fixshape(ctx: &mut ShapeProcessShapeContext) -> bool {
     // FixTailMode=1. The port's ShapeFixShape takes modes from parameters at
     // construction; run once with the configured modes.
     let mut sfs = ShapeFixShape::with_parameters(&result, &params);
+    // `cxx:822-824`: FixFaceMode / SetNonManifoldFlag / FixOrientationMode.
+    // NonManifold is not a FixShape.* IntegerVal key; it comes from the
+    // ShapeProcess context (`XSAlgo_ShapeProcessor.cxx:98-102`).
+    sfs.fix_shell_tool()
+        .set_non_manifold_flag(ctx.is_non_manifold());
     sfs.set_precision(params.tolerance_3d);
     sfs.set_min_tolerance(params.min_tolerance_3d);
     sfs.set_max_tolerance(params.max_tolerance_3d);

@@ -26,6 +26,7 @@ use crate::shape_extend::{
     SHAPEEXTEND_OK,
 };
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
+use crate::shhealing::shape_fix_shell::ShapeFixShell;
 use crate::shhealing::shape_fix_solid::ShapeFixSolid;
 use crate::shhealing::wire_fix::{check_order_3d, WireFixModes, FIX_OR_NOT, NOT_FIX};
 use occt_core::toploc::TopLocLocation;
@@ -90,6 +91,11 @@ impl ShapeFixShape {
     /// `ShapeFix_Shape::FixFreeWireMode()` (`ShapeFix_Shape.lxx:80-84`).
     pub fn fix_free_wire_mode(&mut self) -> &mut i32 {
         &mut self.modes.fix_wire_mode
+    }
+
+    /// `ShapeFix_Shape::FixShellTool()` (`ShapeFix_Shape.lxx:31-34`).
+    pub fn fix_shell_tool(&mut self) -> &mut ShapeFixShell {
+        self.fix_solid.fix_shell_tool()
     }
 
     /// `ShapeFix_Root::SetPrecision` (`ShapeFix_Root.cxx:58-68` /

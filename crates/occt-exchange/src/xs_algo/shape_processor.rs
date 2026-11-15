@@ -158,9 +158,23 @@ impl ShapeProcessor {
             };
             ctx.set_until(until);
         }
+        // `XSAlgo_ShapeProcessor.cxx:98-102`: bare `NonManifold` from
+        // `FillParameterMap` (`cxx:584-587`).
         if let Some(nm) = self
             .parameters
             .get("NonManifold")
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            ctx.set_non_manifold(nm != 0);
+        }
+        // `STEPControl_ActorRead.cxx:1147` writes `FixShape.NonManifold` on the
+        // NM ProcessShape path. initializeContext only Seek()s `NonManifold`,
+        // so that key would never reach `IsNonManifold` / OperLibrary
+        // `SetNonManifoldFlag`. Accept the ActorRead key so the multi-conn TRUE
+        // path is reachable end-to-end.
+        if let Some(nm) = self
+            .parameters
+            .get("FixShape.NonManifold")
             .and_then(|s| s.parse::<i32>().ok())
         {
             ctx.set_non_manifold(nm != 0);
