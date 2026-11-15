@@ -10,17 +10,20 @@ impl<'a> Resolver<'a> {
         let out = self.resolve_shell_faces(rec);
         match out {
             Ok(shell) => {
-                // `ShapeFix_Shape::Perform` shell arm (`ShapeFix_Shape.cxx:150-171`):
-                // `myFixShell->Init` / `SetContext` / `Perform` on the shared
-                // `ShapeBuild_ReShape` before `Context()->Apply`.
-                if let Some(ctx) = self.current_heal_context() {
-                    let mut fixer = occt_topo::shhealing::ShapeFixShell::new();
-                    fixer.modes = occt_topo::shhealing::ShapeFixShellModes::from_parameters(
-                        &self.shape_fix_parameters,
-                    );
-                    fixer.init(&shell);
-                    fixer.set_context(ctx);
-                    let _ = fixer.perform();
+                // `ShapeFix_Shape::Perform` SHELL arm (`ShapeFix_Shape.cxx:176-188`)
+                // only when this shell is the transfer root. Nested under a
+                // SOLID root, `ShapeFix_Solid::Perform` runs `ShapeFix_Shell`
+                // (`ShapeFix_Solid.cxx:483-500`) and the CreateSolids arm.
+                if owned.is_some() {
+                    if let Some(ctx) = self.current_heal_context() {
+                        let mut fixer = occt_topo::shhealing::ShapeFixShell::new();
+                        fixer.modes = occt_topo::shhealing::ShapeFixShellModes::from_parameters(
+                            &self.shape_fix_parameters,
+                        );
+                        fixer.init(&shell);
+                        fixer.set_context(ctx);
+                        let _ = fixer.perform();
+                    }
                 }
                 Ok(self.close_heal_context(&owned, shell))
             }
@@ -80,48 +83,34 @@ impl<'a> Resolver<'a> {
         if !s.is_shell() {
             return Err("MANIFOLD_SOLID_BREP: outer is not a shell".into());
         }
-        // `ShapeFix_Solid::Perform` single-shell arm (`ShapeFix_Solid.cxx:520-570`),
-        // under `NeedFix(myFixShellOrientationMode)` (`cxx:514`). The arm works on
-        // `tmpShape = Context()->Apply(myShape)` (`cxx:522`), so the shell handed
-        // to it is the applied one; its `isClosed` verdict, the `SolidFromShell`
-        // reversal and the open-shell replacement are recorded in the pass' own
-        // context (`cxx:556`, `:687`) and materialise when `close_heal_context`
-        // runs `myResult = Context()->Apply(S)` (`ShapeFix_Shape.cxx:257`).
-        //
-        // `CreateOpenSolidMode` is 0 here (`STEPControl_Controller.cxx:214`), so an
-        // open shell turns the root into the bare shell (`cxx:559-567`) and never
-        // enters `SolidFromShell`.
-        let mut s = s;
-        let modes =
-            occt_topo::shhealing::ShapeFixSolidModes::from_parameters(&self.shape_fix_parameters);
-        if !modes.need_fix_shell_orientation() {
-            return Ok(self.b.make_solid(&[Shell(s)]).0);
-        }
-        let mut pass = self.current_heal_context();
-        let in_pass = pass.is_some();
-        // A call outside a `FixShape` pass has no context to record into; the arm
-        // still decides the root, so apply the throwaway context to it.
-        let mut scratch = occt_topo::shape_fix_compose_shell::SharedReShape::new();
-        let ctx = match pass.as_mut() {
-            Some(c) => c,
-            None => &mut scratch,
-        };
-        let applied = ctx.apply(&s);
-        if applied.is_shell() {
-            s = applied;
-        }
-        let solid = self.b.make_solid(&[Shell(s.clone())]).0;
-        occt_topo::shhealing::fix_solid_from_one_shell(
-            &solid,
-            &s,
-            ctx,
-            modes.create_open_solid_mode,
-        );
+        // `ShapeFix_Shape` SOLID arm (`ShapeFix_Shape.cxx:160-174`) ->
+        // `ShapeFix_Solid::Perform` (`ShapeFix_Solid.cxx:460-643`): shell loop,
+        // then `NbShells == 1` (`cxx:520-570`) or multi-shell `CreateSolids`
+        // (`cxx:577-640`). `CreateOpenSolidMode` is 0 on STEP
+        // (`STEPControl_Controller.cxx:214`).
+        let solid = self.b.make_solid(&[Shell(s)]).0;
+        Ok(self.perform_step_solid_fix(solid))
+    }
+
+    /// `ShapeFix_Solid::Init` / `SetContext` / `Perform` on the shared
+    /// `FixShape` reshape (`ShapeFix_Shape.cxx:165-168`,
+    /// `ShapeFix_Solid.cxx:460-643`).
+    fn perform_step_solid_fix(&self, solid: TopoShape) -> TopoShape {
+        let in_pass = self.current_heal_context().is_some();
+        let ctx = self
+            .current_heal_context()
+            .unwrap_or_else(occt_topo::shape_fix_compose_shell::SharedReShape::new);
+        let mut fixer =
+            occt_topo::shhealing::ShapeFixSolid::with_parameters(&self.shape_fix_parameters);
+        fixer.init(&solid);
+        fixer.set_context(ctx.clone());
+        let _ = fixer.perform();
         if in_pass {
-            return Ok(solid);
+            return solid;
         }
-        // `BRepTools_ReShape::Value`: the substitution the arm recorded, if any.
-        Ok(occt_topo::shape_fix_compose_shell::ReShape::value(ctx, &solid).unwrap_or(solid))
+        // Outside a `FixShape` pass there is no shared context; materialise the
+        // throwaway reshape the same way `BRepTools_ReShape::Value` would.
+        occt_topo::shape_fix_compose_shell::ReShape::value(&ctx, &solid).unwrap_or(solid)
     }
 
     /// `StepToTopoDS_Builder::Init(BrepWithVoids)` (`StepToTopoDS_Builder.cxx:
@@ -167,19 +156,11 @@ impl<'a> Resolver<'a> {
                 Err(e) => self.warn(format!("void #{void}: {e}")),
             }
         }
+        // Same `ShapeFix_Solid::Perform` as `MANIFOLD_SOLID_BREP`: multi-shell
+        // solids take the `CreateSolids` arm (`cxx:577-640`) with STEP's
+        // `CreateOpenSolidMode = 0`, not the IGES open-solid wrapper.
         let solid = self.b.make_solid(&shells).0;
-        let mut pass = self.current_heal_context();
-        let in_pass = pass.is_some();
-        let mut scratch = occt_topo::shape_fix_compose_shell::SharedReShape::new();
-        let ctx = match pass.as_mut() {
-            Some(c) => c,
-            None => &mut scratch,
-        };
-        crate::iges_read::create_solids::replace_multi_shell(&solid, ctx);
-        if in_pass {
-            return Ok(solid);
-        }
-        Ok(occt_topo::shape_fix_compose_shell::ReShape::value(ctx, &solid).unwrap_or(solid))
+        Ok(self.perform_step_solid_fix(solid))
     }
 
     /// `StepToTopoDS_Builder::Init(ShellBasedSurfaceModel)`
