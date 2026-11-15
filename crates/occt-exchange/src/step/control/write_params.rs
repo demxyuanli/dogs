@@ -44,7 +44,9 @@ pub struct StepWriteParams {
     pub write_surface_curve_mode: i32,
     /// `DESTEP_Parameters::ReadSurfaceCurveMode` / `read.surfacecurve.mode`
     /// (`TranslateCompositeCurve.cxx:106-110`, `TranslateEdgeLoop.cxx:233`).
-    /// `-3` = 3DUse_Forced (disable SurfMode pcurves).
+    /// `-3` = 3DUse_Forced (disable SurfMode pcurves);
+    /// `3` = 3DUse_Preferred (EdgeLoop ignores file pcurves);
+    /// `2` / `-2` = 2DUse_Preferred / Forced (EdgeLoop takes file pcurves).
     pub read_surface_curve_mode: i32,
     pub write_scaling_trsf: bool,
     pub write_product_name: String,

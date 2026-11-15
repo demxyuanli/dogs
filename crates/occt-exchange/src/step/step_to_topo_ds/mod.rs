@@ -12,6 +12,7 @@ mod translate_curve_bounded_surface;
 mod translate_tessellated;
 
 pub use builder::{Builder, BuilderError};
+pub use make_pcurve::{make_pcurve, make_pcurve_by_id};
 pub use translate_composite_curve::{
     translate_composite_curve, translate_composite_curve_for_geometric_set,
     translate_composite_curve_on_surface, TranslateCompositeCurveResult,

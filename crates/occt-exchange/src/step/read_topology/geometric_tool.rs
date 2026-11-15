@@ -1,7 +1,17 @@
 //! `StepToTopoDS_GeometricTool` (`IsSeamCurve` / `IsLikeSeam` / `PCurve`) with `TranslateEdge::MakePCurve` and the `TranslateEdgeLoop` seam-pcurve ordering (`cxx:699-734`).
 use super::*;
 
+use crate::if_select::interface::Static;
+use crate::step::control::write_params::StepDataFactors;
+use crate::step::step_to_topo_ds::make_pcurve_by_id;
+use occt_geom::surface_kind::is_plane_type;
+
 impl<'a> Resolver<'a> {
+    /// `TranslateEdgeLoop.cxx:233` / `DESTEP_Parameters::ReadSurfaceCurveMode`.
+    pub(super) fn read_surface_curve_mode(&self) -> i32 {
+        Static::ival("read.surfacecurve.mode")
+    }
+
     /// `StepToTopoDS_TranslateFace.cxx:479-491` — SolidWorks torus with a
     /// negative major radius is treated as a reversed `Face_Surface`.
     pub(in crate::step) fn step_surface_is_reversed(&self, surf_id: usize) -> bool {
@@ -156,6 +166,14 @@ impl<'a> Resolver<'a> {
     /// `nb_oe` is the number of oriented edges of the current loop that
     /// reference this edge; it selects the seam arm
     /// (`TranslateEdgeLoop.cxx:611-667`, `:689-767`, `:779-796`).
+    ///
+    /// `geom_surf` is the face `Geom_Surface` (ConvSurf after RTS peel,
+    /// `cxx:261-267` / `:576`). `ReadSurfaceCurveMode` arms (`cxx:233-234`,
+    /// `:585-591`):
+    /// - `3` (`3DUse_Preferred`): ignore file pcurves (`ComputePCurve(true)`).
+    /// - `2` / `-2` (`2DUse_Preferred` / `2DUse_Forced`): take file pcurves
+    ///   (cxx has no distinct short-circuit; falls through to SurfaceCurve).
+    /// - else (`0`/`1`/`-3`): follow the SurfaceCurve / Pcurve code path.
     pub(in crate::step) fn associate_edge_pcurve(
         &self,
         edge: &Edge,
@@ -164,7 +182,21 @@ impl<'a> Resolver<'a> {
         face_ori: Orientation,
         wire_o: Orientation,
         nb_oe: usize,
+        geom_surf: &Arc<dyn occt_geom::Surface>,
     ) -> Result<(), String> {
+        let mode = self.read_surface_curve_mode();
+        // `TranslateEdgeLoop.cxx:233-234` / `:585-591` ReadSurfaceCurveMode arms:
+        // 2 / -2 take file pcurves; 3 ignores them (ComputePCurve).
+        match mode {
+            3 => return Ok(()),
+            2 | -2 => {}
+            _ => {}
+        }
+        // `cxx:605-608`: plane faces never keep file pcurves here.
+        if is_plane_type(geom_surf.as_ref()) {
+            return Ok(());
+        }
+
         let key = Arc::as_ptr(&edge.0.tshape) as usize;
         let Some(&curve_ref) = self.edge_curve_ref.borrow().get(&key) else {
             return Ok(());
@@ -172,17 +204,27 @@ impl<'a> Resolver<'a> {
         let Some(pcurves) = self.surface_curve_pcurves.borrow().get(&curve_ref).cloned() else {
             return Ok(());
         };
+        let factors = StepDataFactors {
+            length_factor: self.length_factor,
+            plane_angle_factor: self.plane_angle_factor,
+            solid_angle_factor: 1.0,
+        };
+        // `cxx:261-267`: RectangularTrimmedSurface -> BasisSurface for MakePCurve.
+        let conv_surf = geom_surf
+            .rectangular_trimmed_basis()
+            .unwrap_or_else(|| geom_surf.clone());
+
         // Each associated_geometry entry is a pcurve_or_surface: a PCURVE (with
         // a 2D curve) or a SURFACE (intersection curve). Only PCURVEs carry the
-        // pcurve; a SURFACE entry fails to resolve and is skipped. The raw 2D
-        // curve is stored with its own parameterization; the meshing maps the
-        // edge's 3D parameter onto it (`BRepMesh_EdgeParameterProvider`).
+        // pcurve; a SURFACE entry fails to resolve and is skipped.
         let mut matched: Vec<Arc<dyn Curve2d>> = Vec::new();
         for pc in pcurves {
-            if let Ok((basis_surf, c2d)) = self.resolve_pcurve(pc) {
-                if basis_surf == surf_ref {
-                    matched.push(c2d);
-                }
+            if !self.pcurve_lies_on(pc, surf_ref) {
+                continue;
+            }
+            // `TranslateEdge::MakePCurve` (`cxx:576`) on ConvSurf.
+            if let Some(c2d) = make_pcurve_by_id(pc, &conv_surf, &factors, self.records) {
+                matched.push(c2d);
             }
         }
         let is_seam = self.is_seam_curve(curve_ref, surf_ref, nb_oe);

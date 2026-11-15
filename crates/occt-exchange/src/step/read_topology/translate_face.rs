@@ -84,6 +84,9 @@ impl<'a> Resolver<'a> {
             }
             wires.push(Wire(s));
         }
+        // Kept for `TranslateEdgeLoop` MakePCurve / mode arms (`cxx:261-267`,
+        // `:576`) after `make_face` takes ownership of `surface`.
+        let geom_surf = surface.clone();
         let mut face = self.b.make_face(surface, &wires);
         face.0.set_orientation(if same_sense {
             Orientation::Forward
@@ -91,6 +94,10 @@ impl<'a> Resolver<'a> {
             Orientation::Reversed
         });
         let face_key = GeometryRegistry::shape_key(&face.0);
+        // `TranslateEdgeLoop.cxx:233` / `:588-591`: mode 3 forces ComputePCurve
+        // and skips file pcurves + EdgeProjAux (`cxx:844`).
+        let modepcurve = self.read_surface_curve_mode();
+        let compute_pcurve = modepcurve == 3;
         // `ShapeFix_Face::Perform` runs `ShapeFix_Wire::Perform` twice per face
         // (`ShapeFix_Face.cxx:365-480` and `:508-613`). The mode sets are the
         // `ShapeFix_Shape`/`ShapeProcess_OperLibrary::fixshape` values with the
@@ -131,7 +138,15 @@ impl<'a> Resolver<'a> {
                 let key = Arc::as_ptr(&e.0.tshape) as usize;
                 let curve_ref = self.edge_curve_ref.borrow().get(&key).copied().unwrap_or(0);
                 let nb_oe = loop_refs.iter().filter(|&&r| r == curve_ref).count();
-                self.associate_edge_pcurve(e, surf_ref, face_key, face_ori, wire_o, nb_oe)?;
+                self.associate_edge_pcurve(
+                    e,
+                    surf_ref,
+                    face_key,
+                    face_ori,
+                    wire_o,
+                    nb_oe,
+                    &geom_surf,
+                )?;
             }
             // `TranslateEdgeLoop.cxx:844-868` EdgeProjAux before CheckPCurves.
             // cxx:815 is only `B.Add(W,E)`; after CheckPCurves (cxx:875) the
@@ -143,16 +158,11 @@ impl<'a> Resolver<'a> {
             let preci = self.precision;
             // `StepToTopoDS_TranslateEdgeLoop.cxx:844-868`: `ShapeFix_EdgeProjAux`
             // + `B.Range(edge, Face, First, Last)` run *before* `CheckPCurves`
-            // (`cxx:875`). The projected window is what makes the edge's pcurve
-            // range differ from its 3D range, which is the state OCCT's
-            // `ShapeFix_Edge::TempSameRange` then reparametrises
-            // (`ShapeFix_Edge.cxx:418-421`). Running the XSAlgo drop first made
-            // this loop bail out on faces whose pcurve it had removed, leaving
-            // the pcurve range equal to the 3D range; linkrods' flat B-spline
-            // faces then kept the file's raw pcurve parameterisation and
-            // `FixIntersectingEdges` cut their edges at the pcurve's own end
-            // parameter (0.785392659 instead of `pi/4`).
-            occt_topo::shhealing::project_wire_pcurve_ranges(w, &face, preci);
+            // (`cxx:875`) when `!aTool.ComputePCurve()`. Mode 3 sets
+            // `ComputePCurve(true)` (`cxx:588-591`), so EdgeProjAux is skipped.
+            if !compute_pcurve {
+                occt_topo::shhealing::project_wire_pcurve_ranges(w, &face, preci);
+            }
             // `StepToTopoDS_TranslateEdgeLoop.cxx:875` -> `CheckPCurves`
             // (`:105-177`) -> `XSAlgo_ShapeProcessor::CheckPCurve`
             // (`XSAlgo_ShapeProcessor.cxx:344-401`): the reader's "advanced check"

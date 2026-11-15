@@ -10,7 +10,8 @@ use occt_geom::Surface;
 use occt_geom2d::curve::Curve2d;
 use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::{Edge, TopoShape, Wire};
-use occt_topo::shhealing::{fix_connected_all, fix_reorder_wire_3d};
+use occt_topo::meshing::wire_order::WireOrderStatus;
+use occt_topo::shhealing::{fix_connected_all_in_context, fix_reorder_wire_3d_closed};
 use occt_topo::topo_tools::edges_of_wire;
 use occt_topo::tgeometry::GeometryRegistry;
 
@@ -176,9 +177,20 @@ pub fn translate_composite_curve_on_surface(
 
     let b = TopoBuilder::new();
     let mut wire = b.make_wire(&edges);
-    let _ = fix_reorder_wire_3d(&wire);
-    let _ = fix_connected_all(&mut wire, CONFUSION, CONFUSION);
-    let _ = is_closed;
+    // `cxx:300-310`: `ClosedWireMode() = isClosed` then `FixReorder()`.
+    // `isClosed` is the last segment's `ContinuousTransition` (`cxx:124`).
+    // WireOrder::Perform's `closed` flag only seeds the end-gap; the reorder
+    // itself is unchanged. StatusReorder(DONE) -> disordered warning.
+    let (_reorder_ok, reorder_st) = fix_reorder_wire_3d_closed(&wire, is_closed);
+    if reorder_st != WireOrderStatus::Same {
+        warnings.push("Segments were disordered; fixed".into());
+    }
+    // `cxx:311-315`: `FixConnected(preci)` with Root `Precision()`; ClosedWireMode
+    // still holds `isClosed` from the FixReorder setup (`cxx:305`).
+    // StatusConnected(FAIL) warning (`cxx:312-315`) stays UNPORTED: the port's
+    // helper returns whether any junction was fixed, not FAIL.
+    let preci = CONFUSION;
+    let _ = fix_connected_all_in_context(&mut wire, None, preci, preci, is_closed);
     Some(TranslateCompositeCurveResult {
         wire,
         infinite_segment,
