@@ -19,6 +19,8 @@ pub struct DimensionData {
     pub values: Vec<f64>,
     pub qualifiers: Vec<String>,
     pub points: Vec<GpPnt>,
+    /// `XCAFDimTolObjects_DimensionType` discriminant (`0` = unset / LocationNone).
+    pub dim_type: i32,
 }
 
 /// `XCAFDoc_Datum`.
@@ -36,6 +38,8 @@ pub struct GeomToleranceData {
     pub description: Option<String>,
     pub values: Vec<f64>,
     pub modifiers: Vec<i32>,
+    /// `XCAFDimTolObjects_GeomToleranceType` discriminant (`0` = None).
+    pub tol_type: i32,
 }
 
 /// Discriminant stored on a DGT label.

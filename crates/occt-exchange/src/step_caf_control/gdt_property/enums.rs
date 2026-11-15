@@ -153,6 +153,8 @@ pub enum GeomToleranceType {
     None,
     Position,
     Concentricity,
+    /// OCCT `XCAFDimTolObjects_GeomToleranceType_Coaxiality` (`getTolType`).
+    Coaxiality,
     Symmetry,
     Parallelism,
     Perpendicularity,

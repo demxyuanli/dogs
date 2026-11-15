@@ -8,6 +8,7 @@ pub fn get_geom_tolerance_type_from_xcaf(ty: GeomToleranceType) -> i32 {
         GeomToleranceType::None => 0,
         GeomToleranceType::Position => 1,
         GeomToleranceType::Concentricity => 2,
+        GeomToleranceType::Coaxiality => 16,
         GeomToleranceType::Symmetry => 3,
         GeomToleranceType::Parallelism => 4,
         GeomToleranceType::Perpendicularity => 5,
@@ -42,6 +43,7 @@ pub fn get_geom_tolerance_type_to_xcaf(step_ty: i32) -> GeomToleranceType {
         13 => GeomToleranceType::Circularity,
         14 => GeomToleranceType::CircularRunout,
         15 => GeomToleranceType::TotalRunout,
+        16 => GeomToleranceType::Coaxiality,
         _ => GeomToleranceType::None,
     }
 }
@@ -74,6 +76,7 @@ pub fn geom_tolerance_type_name(ty: GeomToleranceType) -> &'static str {
         GeomToleranceType::None => "",
         GeomToleranceType::Position => "position",
         GeomToleranceType::Concentricity => "concentricity",
+        GeomToleranceType::Coaxiality => "coaxiality",
         GeomToleranceType::Symmetry => "symmetry",
         GeomToleranceType::Parallelism => "parallelism",
         GeomToleranceType::Perpendicularity => "perpendicularity",
