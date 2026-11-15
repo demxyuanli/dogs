@@ -1,14 +1,16 @@
 //! `readAnnotationPlane` / `readAnnotation`
 //! (`STEPCAFControl_Reader.cxx:2732-2904`).
 //!
-//! Presentation tessellation (`readPMIPresentation`) stays UNPORTED; plane axes
-//! and text-attach location from AnnotationPlane / DMIA are collected.
+//! Plane axes and text-attach location from AnnotationPlane / DMIA; PMI
+//! tessellation via [`super::read_pmi_presentation`].
 
 use occt_core::gp::dir::DirAxis;
 use occt_core::gp::{GpAx2, GpDir, GpPnt};
 
-use crate::step::dim_tol::{parse_util::type_upper, GdtEntityIndex};
 use crate::step::construct::UnitContext;
+use crate::step::dim_tol::{parse_util::type_upper, GdtEntityIndex};
+
+use super::pmi_presentation::{read_pmi_presentation, PmiPresentation};
 
 /// Resolved annotation presentation for a GDT object (`cxx:2772-2904`).
 #[derive(Debug, Clone, Default)]
@@ -19,6 +21,8 @@ pub struct AnnotationPresentation {
     pub present_name: Option<String>,
     /// True when DMIA / AnnotationPlane graph was found (`cxx:2802-2804`).
     pub found_link: bool,
+    /// `readPMIPresentation` inventory (`cxx:2857`).
+    pub pmi: PmiPresentation,
 }
 
 /// `readAnnotationPlane` (`cxx:2732-2764`).
@@ -138,10 +142,7 @@ fn direction(idx: &GdtEntityIndex, id: usize) -> Option<GpDir> {
     }
 }
 
-/// `readAnnotation` (`cxx:2772-2904`) — DMIA link + AnnotationPlane + text point.
-///
-/// `readPMIPresentation` compound (`cxx:2857`) is UNPORTED; when a plane exists
-/// the text attach defaults to the plane location (`cxx:2878-2879`).
+/// `readAnnotation` (`cxx:2772-2904`) — DMIA link + AnnotationPlane + PMI presentation.
 pub fn read_annotation(
     idx: &GdtEntityIndex,
     gdt_id: usize,
@@ -220,15 +221,23 @@ pub fn read_annotation(
         out.plane = Some(ax);
     }
 
-    // Presentation name from identified item (`cxx:2857` PresentName arm).
-    if let Some(rec) = idx.records.get(&dmiae) {
+    // `readPMIPresentation` (`cxx:2857`) — polyline / tess inventory.
+    out.pmi = read_pmi_presentation(&idx.records, dmiae, length_factor);
+    if !out.pmi.present_name.is_empty() {
+        out.present_name = Some(out.pmi.present_name.clone());
+    } else if let Some(rec) = idx.records.get(&dmiae) {
         let n = crate::step::dim_tol::parse_util::req_str(rec.args.first().map(String::as_str));
         if !n.is_empty() {
             out.present_name = Some(n);
         }
     }
 
-    // Without readPMIPresentation bbox, keep plane location as text attach
-    // (`cxx:2878-2879`).
+    // When a plane exists and presentation did not supply attach geometry,
+    // default text attach to the plane location (`cxx:2878-2879`).
+    if out.text_attach.is_none() {
+        if let Some(ax) = out.plane.as_ref() {
+            out.text_attach = Some(ax.location());
+        }
+    }
     out
 }

@@ -487,4 +487,49 @@ impl GraphView {
     pub fn bit_map_mut(&mut self) -> &mut BitMap {
         &mut self.flags
     }
+
+    /// `GetShareds` residual (`cxx:575-600`) — Shareds with optional status filter.
+    pub fn get_shareds(&self, ent: EntityId, only_present: bool) -> EntityIterator {
+        let mut iter = self.shareds(ent);
+        if !only_present || self.stats.is_none() {
+            return iter;
+        }
+        let mut out = EntityIterator::new();
+        for &id in iter.items() {
+            if self.is_present(id) {
+                out.add_item(id);
+            }
+        }
+        out
+    }
+
+    /// `GetSharings` residual — Sharings filtered to present entities.
+    pub fn get_sharings(&self, ent: EntityId, only_present: bool) -> EntityIterator {
+        let mut iter = self.sharings(ent);
+        if !only_present || self.stats.is_none() {
+            return iter;
+        }
+        let mut out = EntityIterator::new();
+        for &id in iter.items() {
+            if self.is_present(id) {
+                out.add_item(id);
+            }
+        }
+        out
+    }
+
+    /// `NbShareds` residual.
+    pub fn nb_shareds(&self, ent: EntityId) -> i32 {
+        self.shareds(ent).nb_entities()
+    }
+
+    /// `NbSharings` residual.
+    pub fn nb_sharings(&self, ent: EntityId) -> i32 {
+        self.sharings(ent).nb_entities()
+    }
+
+    /// Re-evaluate sharing table after model mutation (`Evaluate` public).
+    pub fn reevaluate(&mut self) {
+        self.evaluate();
+    }
 }

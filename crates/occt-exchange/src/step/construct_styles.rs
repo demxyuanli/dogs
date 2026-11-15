@@ -15,13 +15,9 @@
 //!   `ProcessAs*` helpers (`cxx:76-220`).
 //! * [`ConstructStyles::decode_color`] — `DecodeColor` (`cxx:918-991`).
 //!
-//! **UNPORTED**: the writing half — `MakeColorPSA` (`cxx:597-713`),
-//! `GetColorPSA` (`cxx:715-733`), `EncodeColor` (`cxx:774-916`),
-//! `CreateMDGPR` (`cxx:341-379`), `CreateNAUOSRD` (`cxx:380-444`),
-//! `FindContext` (`cxx:445-495`) and `AddStyle` (`cxx:283-340`). The crate's
-//! STEP writer emits the plain `COLOUR_RGB` `STYLED_ITEM` form directly
-//! (`step/transfer/write_api.rs::write_step_model_with_colors`), so none of them has a
-//! caller; they are documented here rather than faked.
+//! Writing half (`MakeColorPSA` / `EncodeColor` / `CreateMDGPR` / `AddStyle`,
+//! ...) lives in [`crate::step::construct::StylesWrite`]. `FindContext` still
+//! needs FinderProcess and stays UNPORTED here.
 //!
 //! Entity order: OCCT walks `Interface_InterfaceModel::Value(1..NbEntities())`,
 //! i.e. the DATA-section order. This crate stores records in a `HashMap` keyed

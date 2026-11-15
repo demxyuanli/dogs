@@ -104,13 +104,26 @@ impl IgesCafReader {
     /// Without TransientProcess binders, directory fields from
     /// [`IgesInfoAdapter`] drive color / level / name onto the transferred
     /// root label (DirectPart SearchUsingMap collapses to the root when the
-    /// binder shape is the AddShape result).
+    /// binder shape is the AddShape result). Live TP binder lookup is attempted
+    /// via optional `shape_of_entity` when provided.
     fn apply_direct_part_attrs(
         &self,
         doc: &mut XcafDocument,
         color_tool: &ColorTool,
         layer_tool: &LayerTool,
         root_lab: usize,
+    ) {
+        self.apply_direct_part_attrs_with_map(doc, color_tool, layer_tool, root_lab, None);
+    }
+
+    /// DirectPart walk with optional entity->label map (`cxx:215-360`).
+    pub fn apply_direct_part_attrs_with_map(
+        &self,
+        doc: &mut XcafDocument,
+        color_tool: &ColorTool,
+        layer_tool: &LayerTool,
+        root_lab: usize,
+        shape_of_entity: Option<&dyn Fn(i32) -> Option<usize>>,
     ) {
         use crate::iges_select::iges_entity_info::IgesEntityInfo;
         use crate::if_select::model::InterfaceModel;
@@ -121,6 +134,10 @@ impl IgesCafReader {
         let nb = info.nb_entities();
         for i in 1..=nb {
             let id = i;
+            // SearchUsingMap residual (`cxx:231-248`): prefer binder label.
+            let lab = shape_of_entity
+                .and_then(|f| f(id))
+                .unwrap_or(root_lab);
             // Color (`cxx:250-284`): DefColor value/reference via use_flag.
             if self.color_mode {
                 let def_color = info.use_flag(id).unwrap_or(0);
@@ -133,7 +150,7 @@ impl IgesCafReader {
                     };
                     color_tool.set_color_value(
                         doc,
-                        root_lab,
+                        lab,
                         ColorRGBA {
                             r: col.r,
                             g: col.g,
@@ -150,7 +167,7 @@ impl IgesCafReader {
                 if def_level == 1 || def_level == 2 {
                     if let Some(level) = info.level_number(id) {
                         let layer_l = layer_tool.add_layer(doc, &level.to_string());
-                        layer_tool.set_layer(doc, root_lab, layer_l);
+                        layer_tool.set_layer(doc, lab, layer_l);
                     }
                 }
             }
@@ -159,7 +176,7 @@ impl IgesCafReader {
                 if let Some(n) = info.name_value(id) {
                     let trimmed = n.trim();
                     if !trimmed.is_empty() {
-                        doc.set_name(root_lab, trimmed);
+                        doc.set_name(lab, trimmed);
                     }
                 }
             }

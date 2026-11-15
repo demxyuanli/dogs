@@ -98,6 +98,7 @@ impl GeneralLib {
 }
 
 /// `Interface_GTool` — protocol + GeneralLib + per-type module cache.
+#[derive(Clone)]
 pub struct GTool {
     protocol_name: Option<String>,
     lib: GeneralLib,

@@ -1,10 +1,19 @@
 //! `STEPConstruct_*` helpers used by STEPCAF / ActorRead paths.
 //!
-//! `UnitContext` is the Batch37 deepen of measure-unit factors; Styles /
-//! ValidationProps / ExternRefs remain in sibling modules where already ported.
+//! Batch38: ExternRefs / Styles write / Part / ValidationProps FindTarget-AddProp.
 
+mod ap203_context;
+mod context_tool;
+mod extern_refs;
+mod part;
+mod styles_write;
 mod unit_context;
 mod validation_props;
 
+pub use ap203_context::*;
+pub use context_tool::*;
+pub use extern_refs::*;
+pub use part::*;
+pub use styles_write::*;
 pub use unit_context::*;
 pub use validation_props::*;
