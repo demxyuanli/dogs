@@ -468,8 +468,9 @@ fn transfer_shape_representation(
         } else {
             shape = bld.make_compound_of(&[fixed]).0;
         }
-        // `cxx:1166-1205` I-DEAS open-shell close residual — needs
-        // `myNMTool.IsIDEASCase` shell walk; left for a later batch.
+        // `cxx:1166-1229`: I-DEAS open-shell close + reconstruct solids.
+        let nm = actor.nm_tool_mut();
+        shape = super::ideas_close::apply_ideas_close_and_reconstruct(&nm, &shape);
     }
 
     let binder = shape_binder(shape);

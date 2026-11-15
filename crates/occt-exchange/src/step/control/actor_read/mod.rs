@@ -6,6 +6,7 @@
 //! path is available; remaining entity-graph TransferEntity arms follow cxx
 //! control flow with graph.sharings and ShapeBinder results.
 
+mod ideas_close;
 mod nm_tool;
 mod recognize;
 mod transfer;
