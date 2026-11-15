@@ -169,7 +169,7 @@ pub fn split_edge(
     // `cxx:98-112`.
     let mut transfer = TransferParametersProj::new();
     transfer.set_max_tolerance(tol3d);
-    transfer.init(edge, face);
+    transfer.init(edge, Some(face));
     let (first, last) = if a < b { (a, b) } else { (b, a) };
 
     // `cxx:114-142`.

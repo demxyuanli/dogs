@@ -10,7 +10,7 @@ use crate::tgeometry::GeometryRegistry;
 /// positions (1-based) of the seam occurrences of `edges`. The first forward
 /// occurrence that IsSame as a reversed one becomes (seamF, seamR); further
 /// pairs are appended to the returned list as (forward, reversed).
-fn compute_seams(edges: &[Edge]) -> (i32, i32, Vec<i32>) {
+pub fn compute_seams(edges: &[Edge]) -> (i32, i32, Vec<i32>) {
     use std::collections::HashMap;
     let nb = edges.len();
     // First pass: map every REVERSED edge by TShape identity to its rank
@@ -42,6 +42,19 @@ fn compute_seams(edges: &[Edge]) -> (i32, i32, Vec<i32>) {
         }
     }
     (seam_f, seam_r, seams)
+}
+
+/// ShapeExtend_WireData::IsSeam (ShapeExtend_WireData.cxx:630-647):
+/// true when 1-based `num` is mySeamF, mySeamR, or in mySeams.
+pub fn is_seam(edges: &[Edge], num: i32) -> bool {
+    let (seam_f, seam_r, seams) = compute_seams(edges);
+    if seam_f == 0 {
+        return false;
+    }
+    if num == seam_f || num == seam_r {
+        return true;
+    }
+    seams.contains(&num)
 }
 
 /// ShapeExtend_WireData::SwapSeam (ShapeExtend_WireData.cxx:511-543): on the

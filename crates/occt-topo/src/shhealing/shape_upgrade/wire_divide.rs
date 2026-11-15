@@ -396,17 +396,10 @@ impl WireDivide {
                     continue;
                 }
 
+                // `theTransferParamTool->Init(E, myFace)` (`WireDivide.cxx:347`),
+                // including the null-face free-edge arm (`Proj.cxx:84-87`).
                 self.transfer.set_max_tolerance(self.tool.max_tolerance());
-                if let Some(face) = &self.face {
-                    self.transfer.init(&e, face);
-                } else {
-                    // `Init(E, null face)` — base arm without pcurve projection.
-                    self.transfer = TransferParametersProj::new();
-                    // UNPORTED exact null-face Init path details beyond empty Proj:
-                    // ShapeAnalysis_TransferParametersProj.cxx:69-87 with F.IsNull().
-                    let mut base_face_opt: Option<Face> = None;
-                    let _ = &mut base_face_opt;
-                }
+                self.transfer.init(&e, self.face.as_ref());
                 let was_sr = self.transfer.is_same_range();
 
                 let the_knots3d = self.edge_divide.knots3d().to_vec();

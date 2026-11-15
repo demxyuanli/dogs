@@ -341,7 +341,7 @@ pub(in crate::shhealing) fn fix_notched_edges(wire: &mut Wire, face: &Face, min_
             // `cxx:4031-4035`.
             let mut transfer = TransferParametersProj::new();
             transfer.set_max_tolerance(max_tol);
-            transfer.init(&split_e, face);
+            transfer.init(&split_e, Some(face));
             let (first, last) = if a < b { (a, b) } else { (b, a) };
 
             // `cxx:4046-4050`: `B.MakeVertex(Vnew,

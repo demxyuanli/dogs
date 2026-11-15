@@ -389,7 +389,7 @@ impl ComposeShell {
                                     // `GetTransferParamTool()` (`cxx:1341-1344`).
                                     let max_tol = self.max_tolerance();
                                     self.transfer_param_tool.set_max_tolerance(max_tol);
-                                    self.transfer_param_tool.init(&an_init_edge, &face);
+                                    self.transfer_param_tool.init(&an_init_edge, Some(&face));
                                     self.transfer_param_tool.transfer_range(
                                         &mut new_edge,
                                         prev_par,

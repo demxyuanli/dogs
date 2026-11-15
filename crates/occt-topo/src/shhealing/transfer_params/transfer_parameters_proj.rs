@@ -53,14 +53,15 @@ impl TransferParametersProj {
     /// `ShapeAnalysis_TransferParametersProj(E, F)` (`Proj.cxx:59-66`).
     pub fn with_edge_face(e: &Edge, f: &Face) -> Self {
         let mut t = Self::new();
-        t.init(e, f);
+        t.init(e, Some(f));
         t
     }
 
-    /// `Init` (`Proj.cxx:69-103`).
-    pub fn init(&mut self, e: &Edge, f: &Face) {
+    /// `Init` (`Proj.cxx:69-103`). `f` is `None` for OCCT's null-face free-edge
+    /// arm (`Proj.cxx:84-87`); base `Init` still records the 3D range.
+    pub fn init(&mut self, e: &Edge, f: Option<&Face>) {
         self.init_ok = false; // `Proj.cxx:71`
-        self.base.init(e, Some(f)); // `Proj.cxx:72`
+        self.base.init(e, f); // `Proj.cxx:72`
         // `myEdge = E` is already done by the base `Init` (`cxx:52`).
         self.precision = BRepTool::edge_tolerance(e); // `Proj.cxx:74`
 
@@ -72,12 +73,12 @@ impl TransferParametersProj {
             self.base.last = 1.0;
             return;
         }
-        if self.base.face.is_none() {
+        let Some(face) = f else {
             return; // `Proj.cxx:84-87` (`F.IsNull()`)
-        }
+        };
         // `sae.PCurve(E, F, myCurve2d, f2d, l2d, false)` (`Proj.cxx:91-92`).
-        if let Some((c2d, f2d, l2d)) = curve_on_surface_oriented(e, f, false) {
-            self.surface = BRepTool::face_surface(f); // `Proj.cxx:97`
+        if let Some((c2d, f2d, l2d)) = curve_on_surface_oriented(e, face, false) {
+            self.surface = BRepTool::face_surface(face); // `Proj.cxx:97`
             self.curve2d = Some(c2d);
             self.ac_first = f2d;
             self.ac_last = l2d;

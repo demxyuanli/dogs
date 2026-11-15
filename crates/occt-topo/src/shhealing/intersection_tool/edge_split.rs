@@ -45,7 +45,7 @@ pub(super) fn split_edge(
     // then `Init`.
     let mut transfer = TransferParametersProj::new();
     transfer.set_max_tolerance(preci);
-    transfer.init(edge, face);
+    transfer.init(edge, Some(face));
 
     // `cxx:151-160`.
     let (first, last) = if a < b { (a, b) } else { (b, a) };

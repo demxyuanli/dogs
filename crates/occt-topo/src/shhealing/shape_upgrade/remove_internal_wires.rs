@@ -11,7 +11,7 @@ use crate::shape_extend::{
     decode_status, SHAPEEXTEND_DONE1, SHAPEEXTEND_DONE2, SHAPEEXTEND_FAIL1, SHAPEEXTEND_FAIL2,
     SHAPEEXTEND_OK,
 };
-use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
+use crate::shape_fix_compose_shell::{is_seam, ReShape, SharedReShape};
 use crate::topo_tools::{
     edges_of_wire, explorer_shapes, faces_of, is_same, map_shapes_and_ancestors, shape_map_key,
     wires_of_face, ShapeMapKey,
@@ -250,11 +250,16 @@ impl RemoveInternalWires {
                 let Some(an_out_w) = outer_wire(&face) else {
                     continue;
                 };
+                // `asewd = new ShapeExtend_WireData(anOutW)` (`cxx:255`).
                 let edges = edges_of_wire(&an_out_w);
                 let mut nb_not_removed = 0;
-                for e in &edges {
-                    // Seam skip: `ShapeExtend_WireData::IsSeam` — UNPORTED full
-                    // seam test; non-seam edges continue (`cxx:260-263`).
+                // `for (n = 1; n <= nbE; n++)` (`cxx:256-282`).
+                for (idx, e) in edges.iter().enumerate() {
+                    let n = (idx + 1) as i32;
+                    // `if (asewd->IsSeam(n)) continue;` (`cxx:260-263`).
+                    if is_seam(&edges, n) {
+                        continue;
+                    }
                     if !self.remove_edges.contains_key(&shape_map_key(&e.0)) {
                         if let Some(lface3) = self.edge_faces.get(&shape_map_key(&e.0)) {
                             for f2 in lface3 {
