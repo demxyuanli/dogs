@@ -9,6 +9,7 @@
 
 pub mod enums;
 pub mod graph;
+pub mod interface;
 pub mod io;
 pub mod model;
 pub mod selection;
@@ -17,24 +18,28 @@ pub mod signature;
 
 pub use enums::{EditValue, PrintCount, PrintFail, RemainMode, ReturnStatus};
 pub use graph::{EntityId, EntityIterator, GraphView};
+pub use interface::{BitMap, Cumulate, IntList, ShareTool};
 pub use io::{
-    ContextModif, ContextWrite, Dispatch, DispatchState, GeneralModifier, GeneralModifierState,
-    IgesWorkLibrary, Modifier, PacketList, ShareOut, Transformer, WorkLibrary,
+    AppliedModifiers, ContextModif, ContextWrite, CopyTool, DispPerCount, DispPerFiles, DispPerOne,
+    DispPerSignature, Dispatch, DispatchState, GeneralModifier, GeneralModifierState, IgesWorkLibrary,
+    Modifier, PacketList, ShareOut, ShareOutEvaluator, ShareOutResult, SinglePacketResult,
+    TransformStandard, Transformer, WorkLibrary,
 };
 pub use model::{EmptyModel, InterfaceModel, NamedProtocol, Protocol};
 pub use selection::{
-    SelectCombine, SelectControl, SelectDeductState, SelectDiff, SelectEntityNumber,
+    SelectCombine, SelectControl, SelectDeduct, SelectDeductState, SelectDiff, SelectEntityNumber,
     SelectErrorEntities, SelectExploreState, SelectExtractState, SelectIntersection,
-    SelectModelEntities, SelectModelRoots, SelectPointed, SelectRange, SelectSignature,
-    SelectUnion, SelectUnknownEntities, Selection, SelectionIterator,
+    SelectModelEntities, SelectModelRoots, SelectPointed, SelectRange, SelectRootComps, SelectRoots,
+    SelectShared, SelectSharing, SelectSignature, SelectUnion, SelectUnknownEntities, Selection,
+    SelectionIterator,
 };
 pub use session::{
     Act, Activator, BasicDumper, EditForm, Editor, IntParam, ListEditor, ModelCopier, ParamEditor,
     SessionDumper, SessionFile, SessionPilot, TypedValue, WorkSession,
 };
 pub use signature::{
-    int_value, match_value, SignCategory, SignCounter, SignType, SignValidity, Signature,
-    SignatureBase, SignatureList,
+    int_value, match_value, GraphCounter, SignCategory, SignCounter, SignType, SignValidity,
+    Signature, SignatureBase, SignatureList,
 };
 
 /// `IFSelect::SaveSession` (`IFSelect.cxx:20-24`).

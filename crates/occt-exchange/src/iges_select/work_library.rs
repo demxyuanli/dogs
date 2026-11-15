@@ -7,12 +7,11 @@ use std::sync::Arc;
 
 use crate::iges_read::iges_select_work_library::work_library_read_file_as_model;
 use crate::if_select::graph::EntityIterator;
-use crate::if_select::io::{
-    ContextWrite, IgesWorkLibrary, WorkLibrary, WorkLibraryDumpState,
-};
+use crate::if_select::io::{ContextWrite, IgesWorkLibrary, WorkLibrary, WorkLibraryDumpState};
 use crate::if_select::model::{InterfaceModel, Protocol};
 
 use super::iges_entity_info::as_iges_info;
+use super::iges_writer_model::IgesModelWriter;
 
 /// `IGESSelect_WorkLibrary`.
 pub struct IgesSelectWorkLibrary {
@@ -23,7 +22,6 @@ pub struct IgesSelectWorkLibrary {
 impl IgesSelectWorkLibrary {
     /// `IGESSelect_WorkLibrary(modefnes)` (`cxx:51-71`).
     pub fn new(mode_fnes: bool) -> Self {
-        // `IgesWorkLibrary::new` already sets dump levels/helps (`cxx:63-70`).
         Self {
             inner: IgesWorkLibrary::new(mode_fnes),
             mode_fnes,
@@ -52,15 +50,6 @@ impl WorkLibrary for IgesSelectWorkLibrary {
         let Some(_prot) = ctx.protocol() else {
             return false;
         };
-        // IGES model check: prefer IgesEntityInfo adapter or type_name probe.
-        let is_iges = as_iges_info(model.as_ref()).is_some()
-            || (0..model.nb_entities()).any(|i| {
-                let tn = model.type_name(i + 1);
-                tn.contains("IGES") || tn.is_empty()
-            });
-        if !is_iges && model.nb_entities() > 0 {
-            // Still attempt write for EmptyModel-less IGES adapters.
-        }
 
         let path = Path::new(ctx.file_name());
         let mut stream = match File::create(path) {
@@ -80,33 +69,30 @@ impl WorkLibrary for IgesSelectWorkLibrary {
         let nbmod = ctx.nb_modifiers();
         for numod in 1..=nbmod {
             ctx.set_modifier(numod);
-            // FileModifier Perform UNPORTED — modifiers recorded only.
-            print!(" .. FileMod.{numod}");
-            if ctx.is_for_all() {
-                print!(" (all model)");
-            } else {
-                print!(" ({} entities)", ctx.selected_entities().len());
+            if let Some(filemod) = ctx.file_modifier() {
+                // FileModifier::Perform(ctx, VW) — VW float state UNPORTED; label logged.
+                print!(" .. FileMod.{numod} {}", filemod.label());
+                if ctx.is_for_all() {
+                    print!(" (all model)");
+                } else {
+                    print!(" ({} entities)", ctx.selected_entities().len());
+                }
             }
         }
 
-        // Full IGESData_IGESWriter SendModel/Print UNPORTED — emit entity table stub.
         print!(" Write ");
+        let mut vw = IgesModelWriter::new(model.as_ref());
         if self.mode_fnes {
-            // WriteMode = 10 in OCCT FNES path.
+            vw.set_write_mode(10);
         }
-        let mut ok = writeln!(stream, "IGES stub export nb={}", model.nb_entities()).is_ok();
-        for i in 1..=model.nb_entities() {
-            let line = format!(
-                "DE {} type={} ",
-                i,
-                model.type_name(i)
-            );
-            ok = writeln!(stream, "{line}").is_ok() && ok;
-        }
+        vw.send_model();
+        let mut status = vw.print(&mut stream);
         println!(" Done");
-        // UNPORTED: IGESData_IGESWriter::SendModel + Print (WorkLibrary.cxx:151-158)
+
+        status = stream.flush().is_ok() && status;
+        let _ = as_iges_info;
         let _ = work_library_read_file_as_model;
-        ok
+        status
     }
 
     fn copy_model(

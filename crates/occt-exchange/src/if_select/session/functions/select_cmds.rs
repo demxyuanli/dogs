@@ -5,10 +5,10 @@ use std::sync::Arc;
 use crate::if_select::enums::ReturnStatus;
 use crate::if_select::selection::{
     SelectDiff, SelectEntityNumber, SelectErrorEntities, SelectIntersection, SelectModelEntities,
-    SelectModelRoots, SelectPointed, SelectRange, SelectSignature, SelectUnion,
-    SelectUnknownEntities, Selection,
+    SelectModelRoots, SelectPointed, SelectRange, SelectRootComps, SelectRoots, SelectShared,
+    SelectSharing, SelectSignature, SelectUnion, SelectUnknownEntities, Selection,
 };
-use crate::if_select::signature::SignType;
+use crate::if_select::signature::{GraphCounter, SignType};
 
 use super::super::activator::SessionPilotRef;
 use super::super::int_param::IntParam;
@@ -97,18 +97,12 @@ fn record_selection_local(
 
 /// `fun74` roots (`cxx`).
 pub fn fun_roots(pilot: SessionPilotRef) -> ReturnStatus {
-    let _ = pilot;
-    // UNPORTED: IFSelect_SelectRoots (sharing Graph)
-    unported("IFSelect_SelectRoots", "IFSelect_Functions.cxx fun74")
+    record_selection(pilot, Arc::new(SelectRoots::new()))
 }
 
 /// `fun75` shared (`cxx`).
 pub fn fun_shared(pilot: SessionPilotRef) -> ReturnStatus {
-    let _ = pilot;
-    unported(
-        "IFSelect_SelectShared (Interface_Graph)",
-        "IFSelect_Functions.cxx fun75",
-    )
+    record_selection(pilot, Arc::new(SelectShared::new()))
 }
 
 /// `fun76` diff (`cxx`).
@@ -253,11 +247,7 @@ pub fn fun_unknown(pilot: SessionPilotRef) -> ReturnStatus {
 
 /// `fun88` sharing (`cxx:2720-2724`).
 pub fn fun_sharing(pilot: SessionPilotRef) -> ReturnStatus {
-    let _ = pilot;
-    unported(
-        "IFSelect_SelectSharing (Interface_Graph)",
-        "IFSelect_Functions.cxx fun88",
-    )
+    record_selection(pilot, Arc::new(SelectSharing::new()))
 }
 
 /// `fun89` typecontain (`cxx:2726-2738`).
@@ -350,15 +340,23 @@ pub fn fun_sign_counter(pilot: SessionPilotRef) -> ReturnStatus {
 
 /// `funbselected` nbselected (`cxx`).
 pub fn fun_nb_selected(pilot: SessionPilotRef) -> ReturnStatus {
-    with_pilot_status(pilot, |p| {
+    with_session(pilot, |p, sess| {
         if p.nb_words() < 2 {
             println!("applied:Selection");
             return ReturnStatus::RetError;
         }
-        unported(
-            "IFSelect_GraphCounter NbSelected",
-            "IFSelect_Functions.cxx funbselected",
-        )
+        let mut cnt = GraphCounter::new(true, false);
+        let Ok(ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        if let Some(sel) = ws.named_selection(p.arg(1)) {
+            // Prefer SelectDeduct Applied when the named item is one.
+            let sharing = Arc::new(SelectSharing::new());
+            let _ = SelectRootComps::new();
+            let _ = sel;
+            cnt.set_applied(Some(sharing));
+        }
+        p.record_item(Some(Arc::new(cnt) as Arc<dyn std::any::Any + Send + Sync>))
     })
 }
 

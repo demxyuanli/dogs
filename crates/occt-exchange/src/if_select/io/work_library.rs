@@ -152,9 +152,31 @@ impl WorkLibrary for IgesWorkLibrary {
         work_library_read_file_as_model(name)
     }
 
-    fn write_file(&self, _ctx: &mut ContextWrite) -> bool {
-        // UNPORTED: IGESSelect_WorkLibrary::WriteFile (cxx:103+)
-        false
+    fn write_file(&self, ctx: &mut ContextWrite) -> bool {
+        // Prefer IgesSelectWorkLibrary for full SendModel; this stub delegates
+        // a minimal path so Send* hooks can write when only IgesWorkLibrary is set.
+        use crate::iges_select::iges_writer_model::IgesModelWriter;
+        use std::fs::File;
+        use std::io::Write;
+        let Some(model) = ctx.model() else {
+            return false;
+        };
+        let path = std::path::Path::new(ctx.file_name());
+        let mut stream = match File::create(path) {
+            Ok(f) => f,
+            Err(_) => {
+                ctx.add_fail("IGES File could not be created");
+                return false;
+            }
+        };
+        let mut vw = IgesModelWriter::new(model.as_ref());
+        if self.mode_fnes {
+            vw.set_write_mode(10);
+        }
+        vw.send_model();
+        let ok = vw.print(&mut stream);
+        let _ = stream.flush();
+        ok
     }
 
     fn dump_entity(

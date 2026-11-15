@@ -64,6 +64,11 @@ impl ContextModif {
         !self.filter_active
     }
 
+    /// `IsForNone` — selection filter active but empty.
+    pub fn is_for_none(&self) -> bool {
+        self.filter_active && self.selected.is_empty()
+    }
+
     pub fn add_fail(&mut self, msg: &str) {
         self.checks.push(format!("FAIL: {msg}"));
     }

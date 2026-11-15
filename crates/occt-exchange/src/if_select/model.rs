@@ -38,6 +38,15 @@ pub trait InterfaceModel: Send + Sync {
         false
     }
 
+    /// `GeneralModule::FillShared` stand-in — shared entity numbers (1-based).
+    ///
+    /// Default empty; STEP/IGES models override when GeneralModule is wired.
+    /// Used by `Interface_Graph::Shareds` / `Evaluate` (`Interface_Graph.cxx:205-228`).
+    fn fill_shared(&self, num: i32) -> Vec<i32> {
+        let _ = num;
+        Vec::new()
+    }
+
     /// `CategoryNumber`; 0 unknown.
     fn category_number(&self, num: i32) -> i32 {
         let _ = num;

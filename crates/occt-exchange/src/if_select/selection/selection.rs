@@ -24,14 +24,21 @@ pub trait Selection: Send + Sync {
         iter.unique()
     }
 
-    /// `CompleteResult` (`cxx:44-55`).
-    ///
-    /// UNPORTED sharing walk (`GG.GetFromEntity(ent, true)`); returns
-    /// `UniqueResult` until `Interface_Graph` sharing is available.
+    /// `CompleteResult` (`cxx:44-55`) — UniqueResult plus shareds at all levels.
     fn complete_result(&self, g: &GraphView) -> EntityIterator {
-        // UNPORTED: Interface_Graph::GetFromEntity sharing propagation
-        // (IFSelect_Selection.cxx:48-54)
-        self.unique_result(g)
+        let mut unique = self.unique_result(g);
+        let mut gg = g.clone();
+        if !gg.mode_stat() {
+            gg = gg.with_mode_stat(true);
+        } else {
+            gg.reset_status();
+        }
+        unique.start();
+        while unique.more() {
+            gg.get_from_entity(unique.value(), true, 0);
+            unique.next();
+        }
+        gg.present_entities()
     }
 
     /// `FillIterator` (`hxx:61`).

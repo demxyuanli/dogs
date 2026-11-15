@@ -1,9 +1,15 @@
 //! Modifier / Dispatch / Transformer ActFuncs (`IFSelect_Functions.cxx` fun40..fun66).
 
+use std::sync::{Arc, Mutex};
+
 use crate::if_select::enums::ReturnStatus;
+use crate::if_select::io::{
+    DispPerCount, DispPerFiles, DispPerOne, DispPerSignature, TransformStandard,
+};
+use crate::if_select::session::IntParam;
 
 use super::super::activator::SessionPilotRef;
-use super::util::{unported, with_pilot_status, with_session};
+use super::util::{record_any, unported, with_pilot_status, with_session};
 
 /// `fun40` listmodif (`cxx`).
 pub fn fun_list_modif(pilot: SessionPilotRef) -> ReturnStatus {
@@ -86,9 +92,7 @@ pub fn fun_disp_sel(pilot: SessionPilotRef) -> ReturnStatus {
 
 /// `fun_dispone` (`cxx`).
 pub fn fun_disp_one(pilot: SessionPilotRef) -> ReturnStatus {
-    let _ = pilot;
-    // UNPORTED: IFSelect_DispPerOne concrete type
-    unported("IFSelect_DispPerOne", "IFSelect_Functions.cxx fun_dispone")
+    record_any(pilot, Arc::new(DispPerOne::new()))
 }
 
 /// `fun_dispglob` (`cxx`).
@@ -104,7 +108,13 @@ pub fn fun_disp_count(pilot: SessionPilotRef) -> ReturnStatus {
             println!("count:IntParam");
             return ReturnStatus::RetError;
         }
-        unported("IFSelect_DispPerCount", "IFSelect_Functions.cxx fun_dispcount")
+        let mut disp = DispPerCount::new();
+        if let Ok(n) = p.arg(1).parse::<i32>() {
+            let mut ip = IntParam::new();
+            ip.set_value(n);
+            disp.set_count(Some(Arc::new(Mutex::new(ip))));
+        }
+        p.record_item(Some(Arc::new(disp)))
     })
 }
 
@@ -115,7 +125,13 @@ pub fn fun_disp_files(pilot: SessionPilotRef) -> ReturnStatus {
             println!("files:IntParam");
             return ReturnStatus::RetError;
         }
-        unported("IFSelect_DispPerFiles", "IFSelect_Functions.cxx fun_dispfiles")
+        let mut disp = DispPerFiles::new();
+        if let Ok(n) = p.arg(1).parse::<i32>() {
+            let mut ip = IntParam::new();
+            ip.set_value(n);
+            disp.set_count(Some(Arc::new(Mutex::new(ip))));
+        }
+        p.record_item(Some(Arc::new(disp)))
     })
 }
 
@@ -126,10 +142,10 @@ pub fn fun_disp_sign(pilot: SessionPilotRef) -> ReturnStatus {
             println!("sign:Signature");
             return ReturnStatus::RetError;
         }
-        unported(
-            "IFSelect_DispPerSignature",
-            "IFSelect_Functions.cxx fun_dispsign",
-        )
+        // Named Signature -> SignCounter UNPORTED; record empty DispPerSignature.
+        let disp = DispPerSignature::new();
+        let _ = p.arg(1);
+        p.record_item(Some(Arc::new(disp)))
     })
 }
 
@@ -228,20 +244,16 @@ pub fn fun_run_transformer(pilot: SessionPilotRef) -> ReturnStatus {
 
 /// `fun62` copy (`cxx`).
 pub fn fun_copy(pilot: SessionPilotRef) -> ReturnStatus {
-    let _ = pilot;
-    unported(
-        "TransformStandard Copy",
-        "IFSelect_Functions.cxx fun62",
-    )
+    let mut t = TransformStandard::new();
+    t.set_copy_option(true);
+    record_any(pilot, Arc::new(t))
 }
 
 /// `fun63` onthespot (`cxx`).
 pub fn fun_on_the_spot(pilot: SessionPilotRef) -> ReturnStatus {
-    let _ = pilot;
-    unported(
-        "TransformStandard OnTheSpot",
-        "IFSelect_Functions.cxx fun63",
-    )
+    let mut t = TransformStandard::new();
+    t.set_copy_option(false);
+    record_any(pilot, Arc::new(t))
 }
 
 /// `fun6465` runcopy / runonthespot (`cxx`).

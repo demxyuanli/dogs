@@ -64,21 +64,23 @@ pub fn fun_xread(pilot: SessionPilotRef) -> ReturnStatus {
         if status != ReturnStatus::RetDone {
             return status;
         }
-        // UNPORTED: WS->BeginSentFiles(true) (IFSelect_Functions.cxx:197)
+        ws.begin_sent_files(true);
         status
     })
 }
 
 /// `fun4` writeall (`cxx:201-214`).
 pub fn fun_write_all(pilot: SessionPilotRef) -> ReturnStatus {
-    with_session(pilot, |p, _sess| {
+    with_session(pilot, |p, sess| {
         if p.nb_words() < 2 {
             println!("Write All : give file name !");
             return ReturnStatus::RetError;
         }
-        let _arg1 = p.arg(1);
-        // UNPORTED: WorkSession::SendAll / SendModel (IFSelect_Functions.cxx:213)
-        unported("WorkSession::SendAll", "IFSelect_Functions.cxx:213")
+        let arg1 = p.arg(1).to_string();
+        let Ok(mut ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        ws.write_file(&arg1)
     })
 }
 
@@ -100,13 +102,14 @@ pub fn fun_write_sel(pilot: SessionPilotRef) -> ReturnStatus {
             return ReturnStatus::RetError;
         }
         println!("Nb Entities selected : {}", result.len());
-        let _ = result;
-        // UNPORTED: SelectPointed::SetList + WorkSession::SendSelected
-        // (IFSelect_Functions.cxx:240-242)
-        unported(
-            "WorkSession::SendSelected",
-            "IFSelect_Functions.cxx:242",
-        )
+        drop(ws);
+        let Ok(mut ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        let mut sp = crate::if_select::selection::SelectPointed::new();
+        sp.set_list(&result);
+        let arg1 = p.arg(1).to_string();
+        ws.send_selected(&arg1, &sp, true)
     })
 }
 
@@ -138,12 +141,13 @@ pub fn fun_write_ent(pilot: SessionPilotRef) -> ReturnStatus {
             println!("{ko} bad arguments, abandon");
             return ReturnStatus::RetError;
         }
-        let _ = ids;
-        // UNPORTED: WorkSession::SendSelected (IFSelect_Functions.cxx:286)
-        unported(
-            "WorkSession::SendSelected",
-            "IFSelect_Functions.cxx:286",
-        )
+        let Ok(mut ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        let mut sp = crate::if_select::selection::SelectPointed::new();
+        sp.set_list(&ids);
+        let arg1 = p.arg(1).to_string();
+        ws.send_selected(&arg1, &sp, true)
     })
 }
 

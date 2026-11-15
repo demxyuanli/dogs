@@ -12,6 +12,18 @@ pub trait IgesEntityInfo: InterfaceModel {
         let _ = id;
         Some(0)
     }
+    fn use_flag(&self, id: EntityId) -> Option<i32> {
+        let _ = id;
+        Some(0)
+    }
+    fn hierarchy_status(&self, id: EntityId) -> Option<i32> {
+        let _ = id;
+        Some(0)
+    }
+    /// `InitStatus(blank, subordinate, use, hierarchy)`.
+    fn init_status(&mut self, id: EntityId, blank: i32, sub: i32, use_fl: i32, hier: i32) {
+        let _ = (id, blank, sub, use_fl, hier);
+    }
     fn level_number(&self, id: EntityId) -> Option<i32> {
         let _ = id;
         Some(0)
@@ -28,6 +40,19 @@ pub trait IgesEntityInfo: InterfaceModel {
         let _ = id;
         false
     }
+    /// Directory View pointer (entity id); None if unset.
+    fn view_entity(&self, id: EntityId) -> Option<EntityId> {
+        let _ = id;
+        None
+    }
+    /// True when entity is a ViewKindEntity (e.g. type 410).
+    fn is_view_kind(&self, id: EntityId) -> bool {
+        self.iges_type_number(id) == Some(410)
+    }
+    /// `ViewKindEntity::IsSingle`.
+    fn is_single_view(&self, id: EntityId) -> bool {
+        self.is_view_kind(id)
+    }
 }
 
 /// Try downcast via `as_any` to `IgesEntityInfo`.
@@ -42,8 +67,11 @@ pub struct IgesInfoAdapter {
     pub form_numbers: Vec<i32>,
     pub blank_status: Vec<i32>,
     pub subordinate: Vec<i32>,
+    pub use_flags: Vec<i32>,
+    pub hierarchy: Vec<i32>,
     pub levels: Vec<i32>,
     pub names: Vec<Option<String>>,
+    pub views: Vec<Option<EntityId>>,
 }
 
 impl IgesInfoAdapter {
@@ -83,6 +111,30 @@ impl IgesEntityInfo for IgesInfoAdapter {
     fn subordinate_status(&self, id: EntityId) -> Option<i32> {
         Self::get(&self.subordinate, id)
     }
+    fn use_flag(&self, id: EntityId) -> Option<i32> {
+        Self::get(&self.use_flags, id)
+    }
+    fn hierarchy_status(&self, id: EntityId) -> Option<i32> {
+        Self::get(&self.hierarchy, id)
+    }
+    fn init_status(&mut self, id: EntityId, blank: i32, sub: i32, use_fl: i32, hier: i32) {
+        if id <= 0 {
+            return;
+        }
+        let i = id as usize;
+        if i < self.blank_status.len() {
+            self.blank_status[i] = blank;
+        }
+        if i < self.subordinate.len() {
+            self.subordinate[i] = sub;
+        }
+        if i < self.use_flags.len() {
+            self.use_flags[i] = use_fl;
+        }
+        if i < self.hierarchy.len() {
+            self.hierarchy[i] = hier;
+        }
+    }
     fn level_number(&self, id: EntityId) -> Option<i32> {
         Self::get(&self.levels, id)
     }
@@ -94,5 +146,11 @@ impl IgesEntityInfo for IgesInfoAdapter {
     }
     fn name_value(&self, id: EntityId) -> Option<String> {
         self.names.get(id as usize).cloned().flatten()
+    }
+    fn view_entity(&self, id: EntityId) -> Option<EntityId> {
+        if id <= 0 {
+            return None;
+        }
+        self.views.get(id as usize).cloned().flatten()
     }
 }

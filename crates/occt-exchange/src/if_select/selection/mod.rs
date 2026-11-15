@@ -5,6 +5,7 @@ mod control;
 mod deduct;
 mod explore;
 mod extract;
+mod graph_select;
 mod iterator;
 mod pointed;
 mod select_base;
@@ -17,6 +18,7 @@ pub use control::{SelectControl, SelectDiff};
 pub use deduct::{SelectDeduct, SelectDeductState};
 pub use explore::{SelectExplore, SelectExploreState};
 pub use extract::{SelectExtract, SelectExtractState};
+pub use graph_select::{SelectRootComps, SelectRoots, SelectShared, SelectSharing};
 // Re-exported for IGESSelect / Session consumers.
 pub use iterator::SelectionIterator;
 pub use pointed::SelectPointed;

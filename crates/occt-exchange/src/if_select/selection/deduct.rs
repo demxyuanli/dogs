@@ -82,6 +82,15 @@ impl SelectDeductState {
             iter.add_item(sel.clone());
         }
     }
+
+    /// `Alternate()->SetEntity` used by `IFSelect_GraphCounter::AddWithGraph`.
+    pub fn set_alternate_entity(&self, ent: crate::if_select::graph::EntityId) {
+        self.ensure_alternate();
+        let mut slot = self.alternate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut pointed) = *slot {
+            pointed.set_entity(Some(ent));
+        }
+    }
 }
 
 /// Marker for types built on SelectDeduct.

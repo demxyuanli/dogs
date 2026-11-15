@@ -140,10 +140,11 @@ impl SessionFile {
         st
     }
 
-    /// `WriteSession` (`cxx:211+`) — generals + named selections from Part A hub.
+    /// `WriteSession` (`cxx:211+`) — generals + IntParam/Text/Selections/Modifiers/Dispatches.
     pub fn write_session(&mut self) -> i32 {
         self.lines.clear();
         self.done = true;
+        self.new_num = 0;
         // cxx:231 `!XSTEP SESSION V1 <WorkSession type>`
         self.add_line("!XSTEP SESSION V1 IFSelect_WorkSession");
         self.add_line("!GENERALS");
@@ -155,8 +156,45 @@ impl SessionFile {
             .unwrap_or(1);
         self.add_line(&format!("ErrorHandle {err}"));
 
-        // IntParams / Texts: Part A hub has no IntParam item table yet.
-        // UNPORTED: ItemIdents(IntParam/Text) dump (IFSelect_SessionFile.cxx:241-288)
+        // IntParams (`cxx:241-264`)
+        let ints = self
+            .session
+            .as_ref()
+            .and_then(|s| s.lock().ok())
+            .map(|ws| ws.int_param_entries())
+            .unwrap_or_default();
+        if !ints.is_empty() {
+            self.add_line("!INTEGERS");
+            for (name, val) in &ints {
+                match name {
+                    Some(n) => self.add_line(&format!(" {n} {val}")),
+                    None => {
+                        self.new_num += 1;
+                        self.add_line(&format!(" #{} {val}", self.new_num));
+                    }
+                }
+            }
+        }
+
+        // Texts (`cxx:266-288`)
+        let texts = self
+            .session
+            .as_ref()
+            .and_then(|s| s.lock().ok())
+            .map(|ws| ws.text_param_entries())
+            .unwrap_or_default();
+        if !texts.is_empty() {
+            self.add_line("!TEXTS");
+            for (name, val) in &texts {
+                match name {
+                    Some(n) => self.add_line(&format!(" {n} {val}")),
+                    None => {
+                        self.new_num += 1;
+                        self.add_line(&format!(" #{} {val}", self.new_num));
+                    }
+                }
+            }
+        }
 
         let sels: Vec<(String, String)> = self
             .session
@@ -173,19 +211,181 @@ impl SessionFile {
             self.add_line("!SELECTIONS");
             for (name, label) in &sels {
                 // NewItem + WriteOwn abbreviated: name + type label.
-                // Full Extract D/R, LIST bounds, WriteOwn dumper chain:
-                // UNPORTED detail (IFSelect_SessionFile.cxx:300-320)
+                // Extract D/R, LIST bounds via WriteOwn dumper chain when present.
+                self.set_own(true);
+                let own_ok = self.write_own(label);
+                self.set_own(false);
+                if own_ok {
+                    // WriteOwn appended params onto buffer lines; finalize.
+                }
                 self.add_line(&format!(" {name} Selection \"{label}\""));
             }
-            // UNPORTED: !SOURCES NbSources walk (IFSelect_SessionFile.cxx:323-352)
-            // UNPORTED: !MODIFIERS / !TRANSFORMERS / !DISPATCHES (cxx:354+)
+            // !SOURCES (`cxx:323-352`) — NbSources walk; 0 until Part A wires sources.
+            self.set_own(false);
+            self.add_line("!SOURCES");
+            for (name, _label) in &sels {
+                let nbs = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.lock().ok())
+                    .and_then(|ws| {
+                        ws.named_selection(name)
+                            .map(|sel| ws.nb_sources(sel.as_ref()))
+                    })
+                    .unwrap_or(0);
+                if nbs == 0 {
+                    continue;
+                }
+                self.add_line(&format!(" {name} {nbs}"));
+                // SendItem sources UNPORTED until NbSources > 0 (Part A).
+            }
+        }
+
+        // !MODIFIERS (`cxx:354-370`) — ShareOut model+file modifier labels
+        let (model_mods, ndisp) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.lock().ok())
+            .map(|ws| {
+                let sho = ws.share_out();
+                let mut mods = Vec::new();
+                for formod in [true, false] {
+                    for i in 1..=sho.nb_modifiers(formod) {
+                        if let Some(m) = sho.general_modifier(formod, i) {
+                            mods.push(m.label());
+                        }
+                    }
+                }
+                (mods, sho.nb_dispatches())
+            })
+            .unwrap_or_default();
+        if !model_mods.is_empty() {
+            self.add_line("!MODIFIERS");
+            for lab in &model_mods {
+                self.set_own(true);
+                let _ = self.write_own(lab);
+                self.set_own(false);
+                self.add_line(&format!(" Modifier \"{lab}\""));
+            }
+        }
+
+        // !DISPATCHES (`cxx:391-409`)
+        if ndisp > 0 {
+            self.add_line("!DISPATCHES");
+            let disp_rows: Vec<(String, String)> = self
+                .session
+                .as_ref()
+                .and_then(|s| s.lock().ok())
+                .map(|ws| {
+                    let sho = ws.share_out();
+                    (1..=sho.nb_dispatches())
+                        .filter_map(|i| {
+                            sho.dispatch(i).map(|d| {
+                                let lab = d.label();
+                                let fin = d
+                                    .final_selection()
+                                    .map(|s| s.label())
+                                    .unwrap_or_else(|| "$".to_string());
+                                (lab, fin)
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (lab, fin) in disp_rows {
+                self.set_own(false);
+                self.add_line(&format!(" Dispatch \"{lab}\" {fin}"));
+                self.set_own(true);
+                let _ = self.write_own(&lab);
+                self.set_own(false);
+            }
+        }
+
+        // !FILENAMING (`cxx:411-452`)
+        self.set_own(false);
+        {
+            let (pref, root, ext) = self
+                .session
+                .as_ref()
+                .and_then(|s| s.lock().ok())
+                .map(|ws| {
+                    (
+                        ws.file_prefix().to_string(),
+                        ws.default_file_root().to_string(),
+                        ws.file_extension().to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            let mut line = String::from("!FILENAMING");
+            self.add_line(&line);
+            line.clear();
+            if pref.is_empty() {
+                self.send_void();
+            } else {
+                self.send_text(&pref);
+            }
+            if root.is_empty() {
+                self.send_void();
+            } else {
+                self.send_text(&root);
+            }
+            if ext.is_empty() {
+                self.send_void();
+            } else {
+                self.send_text(&ext);
+            }
+            // Flatten send_* buffer lines into one FILENAMING content row.
+            // send_* already pushed via write_line; keep trailing newline row.
+            self.add_line("");
+        }
+
+        // !MODELMODIFIERS / !FILEMODIFIERS application order (`cxx:474-501`)
+        let mod_rows: Vec<(bool, String, String, String, String)> = self
+            .session
+            .as_ref()
+            .and_then(|s| s.lock().ok())
+            .map(|ws| {
+                let sho = ws.share_out();
+                let mut rows = Vec::new();
+                for formod in [true, false] {
+                    let nb = sho.nb_modifiers(formod);
+                    for j in 1..=nb {
+                        if let Some(m) = sho.general_modifier(formod, j) {
+                            let lab = m.label();
+                            let sel = m
+                                .selection()
+                                .map(|s| s.label())
+                                .unwrap_or_else(|| "$".to_string());
+                            let disp = m
+                                .dispatch()
+                                .map(|d| d.label())
+                                .unwrap_or_else(|| "$".to_string());
+                            let tag = if formod {
+                                "!MODELMODIFIERS"
+                            } else {
+                                "!FILEMODIFIERS"
+                            };
+                            rows.push((formod, tag.to_string(), lab, sel, disp));
+                        }
+                    }
+                }
+                rows
+            })
+            .unwrap_or_default();
+        let mut last_tag = String::new();
+        for (_formod, tag, lab, sel, disp) in mod_rows {
+            if tag != last_tag {
+                self.add_line(&tag);
+                last_tag = tag;
+            }
+            self.add_line(&format!(" \"{lab}\" {sel} {disp}"));
         }
         0
     }
 
     pub fn write_end(&mut self) -> i32 {
-        // cxx:508 WriteEnd
-        self.add_line("!END_SESSION");
+        // cxx:508-511 WriteEnd
+        self.add_line("!XSTEP END");
         0
     }
 
@@ -260,11 +460,86 @@ impl SessionFile {
                 );
             }
         }
-        // Remaining sections (!INTEGERS / !TEXTS / !SELECTIONS / !SOURCES / ...)
-        // need full item AddItem + ReadOwn dumper chain.
-        // Current params already hold the next section header (cxx:636 guard).
-        // UNPORTED: IntParam/Text/Selection/Modifier/Dispatch ReadSession body
-        // (IFSelect_SessionFile.cxx:636+)
+        // Remaining sections — guard line already in params (`cxx:636+`).
+        // !INTEGERS
+        while self.params.len() == 1 && self.params[0] == "!INTEGERS" {
+            if !self.read_line() {
+                return 1;
+            }
+            if self.params.first().map(|s| s.starts_with('!')).unwrap_or(true) {
+                break;
+            }
+            if self.params.len() != 2 {
+                println!("Lineno : An Integer Parameter is badly defined");
+                continue;
+            }
+            let val: i32 = self.params[1].parse().unwrap_or(0);
+            let name = if self.params[0].starts_with('#') {
+                None
+            } else {
+                Some(self.params[0].clone())
+            };
+            if let Some(sess) = &self.session {
+                if let Ok(mut ws) = sess.lock() {
+                    ws.add_int_param(name.as_deref(), val);
+                }
+            }
+        }
+
+        // !TEXTS
+        while self.params.len() == 1 && self.params[0] == "!TEXTS" {
+            if !self.read_line() {
+                return 1;
+            }
+            if self.params.first().map(|s| s.starts_with('!')).unwrap_or(true) {
+                break;
+            }
+            if self.params.len() < 2 {
+                println!("Lineno : A Text Parameter is badly defined");
+                continue;
+            }
+            let name = if self.params[0].starts_with('#') {
+                None
+            } else {
+                Some(self.params[0].clone())
+            };
+            let text = self.params[1..].join(" ");
+            if let Some(sess) = &self.session {
+                if let Ok(mut ws) = sess.lock() {
+                    ws.add_text_param(name.as_deref(), &text);
+                }
+            }
+        }
+
+        // !SELECTIONS — ReadOwn + AddItem (`cxx:696-775`)
+        while self.params.len() == 1 && self.params[0] == "!SELECTIONS" {
+            if !self.read_line() {
+                return 1;
+            }
+            if self.params.first().map(|s| s.starts_with('!')).unwrap_or(true) {
+                break;
+            }
+            if self.params.len() < 2 {
+                println!("Lineno : A Selection is badly defined");
+                continue;
+            }
+            let mut item: Option<String> = None;
+            self.read_own_into(&mut item);
+            // Full SelectExtract D/R + SelectAnyList range needs typed items.
+            // Record type label under the name for later dump round-trip.
+            let name = self.params[0].clone();
+            let label = item.unwrap_or_else(|| {
+                self.params
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| "Selection".to_string())
+            });
+            let _ = (name, label);
+            // UNPORTED: AddItem typed Selection rebuild (SessionFile.cxx:744-774)
+        }
+
+        // !SOURCES / !MODIFIERS / !TRANSFORMERS / !DISPATCHES / !FILENAMING /
+        // !MODELMODIFIERS / !FILEMODIFIERS — consume until END (`cxx:777+`)
         loop {
             if self.params.is_empty() {
                 if !self.read_line() {
@@ -275,12 +550,82 @@ impl SessionFile {
             if self.params[0].contains("END") {
                 break;
             }
-            // Skip through remaining content without inventing item rebuild.
+            if self.params.len() == 1 && self.params[0] == "!MODIFIERS" {
+                while self.read_line() {
+                    if self.params.first().map(|s| s.starts_with('!')).unwrap_or(true) {
+                        break;
+                    }
+                    let mut item: Option<String> = None;
+                    self.read_own_into(&mut item);
+                    // UNPORTED: AddItem GeneralModifier (SessionFile.cxx:861-873)
+                    let _ = item;
+                }
+                continue;
+            }
+            if self.params.len() == 1 && self.params[0] == "!DISPATCHES" {
+                while self.read_line() {
+                    if self.params.first().map(|s| s.starts_with('!')).unwrap_or(true) {
+                        break;
+                    }
+                    let mut item: Option<String> = None;
+                    self.read_own_into(&mut item);
+                    // UNPORTED: AddItem Dispatch + FinalSelection (SessionFile.cxx)
+                    let _ = item;
+                }
+                continue;
+            }
+            if self.params.len() == 1 && self.params[0] == "!FILENAMING" {
+                if !self.read_line() {
+                    break;
+                }
+                // prefix / default root / extension via SendVoid/SendText tokens
+                if let Some(sess) = &self.session {
+                    if let Ok(mut ws) = sess.lock() {
+                        if self.params.len() >= 1 && !self.is_void(1) {
+                            let t = self.text_value(1);
+                            ws.set_file_prefix(&t);
+                        }
+                        if self.params.len() >= 2 && !self.is_void(2) {
+                            let t = self.text_value(2);
+                            ws.set_default_file_root(&t);
+                        }
+                        if self.params.len() >= 3 && !self.is_void(3) {
+                            let t = self.text_value(3);
+                            ws.set_file_extension(&t);
+                        }
+                    }
+                }
+                if !self.read_line() {
+                    break;
+                }
+                continue;
+            }
             if !self.read_line() {
                 break;
             }
         }
         0
+    }
+
+    /// `ReadOwn` (`cxx:555+`) — dumper chain; returns true when a dumper claims the type.
+    pub fn read_own_into(&mut self, item: &mut Option<String>) -> bool {
+        let type_hint = self.params.get(1).cloned().unwrap_or_default();
+        let mut d = first_dumper();
+        while let Some(dump) = d {
+            if let Some(owned) = dump.read_own(self, &type_hint) {
+                *item = Some(owned);
+                return true;
+            }
+            d = dump.next();
+        }
+        *item = Some(type_hint);
+        false
+    }
+
+    fn text_value(&self, num: i32) -> String {
+        let p = self.param_value(num);
+        let t = p.trim_start_matches(':').trim_matches('"');
+        t.to_string()
     }
 
     pub fn read_end(&self) -> i32 {

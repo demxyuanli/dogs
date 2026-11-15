@@ -98,6 +98,11 @@ impl SignatureList {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// Entities recorded for a signature value (`Entities`).
+    pub fn entities_of(&self, sign: &str) -> Option<&[EntityId]> {
+        self.entities.get(sign).map(|v| v.as_slice())
+    }
 }
 
 impl Default for SignatureList {

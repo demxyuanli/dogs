@@ -1,14 +1,17 @@
 //! IGESSelect DispPer* dispatchers.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::if_select::graph::{EntityIterator, GraphView};
 use crate::if_select::io::{Dispatch, DispatchState, PacketParts};
 use crate::if_select::selection::Selection;
 
+use super::view_sorter::ViewSorter;
+
 /// `IGESSelect_DispPerDrawing`.
 pub struct DispPerDrawing {
     state: DispatchState,
+    sorter: Mutex<ViewSorter>,
 }
 
 impl Default for DispPerDrawing {
@@ -21,6 +24,7 @@ impl DispPerDrawing {
     pub fn new() -> Self {
         Self {
             state: DispatchState::default(),
+            sorter: Mutex::new(ViewSorter::new()),
         }
     }
     pub fn state_mut(&mut self) -> &mut DispatchState {
@@ -44,14 +48,31 @@ impl Dispatch for DispPerDrawing {
     fn label(&self) -> String {
         "One File per Drawing".to_string()
     }
+    /// `Packets` (`IGESSelect_DispPerDrawing.cxx:38-58`).
     fn packets(&self, g: &GraphView) -> PacketParts {
-        // UNPORTED: ViewSorter SortDrawings (IGESSelect_DispPerDrawing.cxx:38-58)
-        let ents = self.get_entities(g);
+        let Some(sel) = self.final_selection() else {
+            return PacketParts::default();
+        };
+        let list = sel.unique_result(g);
+        let Ok(mut sorter) = self.sorter.lock() else {
+            return PacketParts::default();
+        };
+        sorter.set_model(g.model().clone());
+        sorter.clear();
+        sorter.add_list(&list);
+        sorter.sort_drawings(g);
+        let Some(sets) = sorter.sets(true) else {
+            return PacketParts::default();
+        };
         PacketParts {
-            packets: vec![ents.items().to_vec()],
+            packets: (1..=sets.nb_packets())
+                .map(|i| sets.entities(i).items().to_vec())
+                .collect(),
         }
     }
-    fn remainder(&self, _g: &GraphView) -> EntityIterator {
+    fn remainder(&self, g: &GraphView) -> EntityIterator {
+        // Duplicated(0,false) from sorter sets — approximate empty until dup API.
+        let _ = g;
         EntityIterator::new()
     }
 }
@@ -59,6 +80,7 @@ impl Dispatch for DispPerDrawing {
 /// `IGESSelect_DispPerSingleView`.
 pub struct DispPerSingleView {
     state: DispatchState,
+    sorter: Mutex<ViewSorter>,
 }
 
 impl Default for DispPerSingleView {
@@ -71,6 +93,7 @@ impl DispPerSingleView {
     pub fn new() -> Self {
         Self {
             state: DispatchState::default(),
+            sorter: Mutex::new(ViewSorter::new()),
         }
     }
     pub fn state_mut(&mut self) -> &mut DispatchState {
@@ -94,11 +117,26 @@ impl Dispatch for DispPerSingleView {
     fn label(&self) -> String {
         "One File per single View".to_string()
     }
+    /// Packets via ViewSorter::SortSingleViews.
     fn packets(&self, g: &GraphView) -> PacketParts {
-        // UNPORTED: ViewSorter SortSingleViews
-        let ents = self.get_entities(g);
+        let Some(sel) = self.final_selection() else {
+            return PacketParts::default();
+        };
+        let list = sel.unique_result(g);
+        let Ok(mut sorter) = self.sorter.lock() else {
+            return PacketParts::default();
+        };
+        sorter.set_model(g.model().clone());
+        sorter.clear();
+        sorter.add_list(&list);
+        sorter.sort_single_views(true);
+        let Some(sets) = sorter.sets(true) else {
+            return PacketParts::default();
+        };
         PacketParts {
-            packets: vec![ents.items().to_vec()],
+            packets: (1..=sets.nb_packets())
+                .map(|i| sets.entities(i).items().to_vec())
+                .collect(),
         }
     }
     fn remainder(&self, _g: &GraphView) -> EntityIterator {

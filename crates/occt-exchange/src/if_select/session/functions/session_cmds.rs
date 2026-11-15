@@ -403,23 +403,37 @@ pub fn fun_file_def(pilot: SessionPilotRef) -> ReturnStatus {
 
 /// `fun34` evalfile (`cxx`).
 pub fn fun_eval_file(pilot: SessionPilotRef) -> ReturnStatus {
-    with_session(pilot, |_p, _sess| {
-        unported("WorkSession::EvaluateFile", "IFSelect_Functions.cxx fun34")
+    with_session(pilot, |_p, sess| {
+        let Ok(mut ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        ws.evaluate_file();
+        ReturnStatus::RetDone
     })
 }
 
 /// `fun35` clearfile (`cxx`).
 pub fn fun_clear_file(pilot: SessionPilotRef) -> ReturnStatus {
-    with_session(pilot, |_p, _sess| {
-        unported("WorkSession::ClearFile", "IFSelect_Functions.cxx fun35")
+    with_session(pilot, |_p, sess| {
+        let Ok(mut ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        ws.clear_file();
+        ReturnStatus::RetDone
     })
 }
 
 /// `fun36` xsplit (`cxx`).
 pub fn fun_xsplit(pilot: SessionPilotRef) -> ReturnStatus {
-    with_session(pilot, |_p, _sess| {
-        // UNPORTED: SendSplit / SendModel
-        unported("WorkSession::SendSplit", "IFSelect_Functions.cxx fun36")
+    with_session(pilot, |_p, sess| {
+        let Ok(mut ws) = sess.lock() else {
+            return ReturnStatus::RetFail;
+        };
+        if ws.send_split() {
+            ReturnStatus::RetDone
+        } else {
+            ReturnStatus::RetFail
+        }
     })
 }
 

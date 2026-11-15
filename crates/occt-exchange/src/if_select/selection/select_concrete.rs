@@ -34,14 +34,11 @@ impl Selection for SelectModelEntities {
 }
 
 /// `IFSelect_SelectModelRoots` (`IFSelect_SelectModelRoots.cxx`).
-///
-/// Needs `Interface_Graph::RootEntities` — UNPORTED without sharing Graph.
 #[derive(Debug, Default, Clone)]
 pub struct SelectModelRoots;
 
 impl Selection for SelectModelRoots {
     fn root_result(&self, g: &GraphView) -> EntityIterator {
-        // UNPORTED: Interface_Graph::RootEntities (SelectModelRoots.cxx:26)
         g.root_entities()
     }
 
