@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use occt_core::elib::clib;
-use occt_core::gp::{GpDir, GpLin, GpPnt, GpVec};
+use occt_core::gp::{GpDir, GpLin, GpPnt, GpVec, GpXyz};
 use occt_core::precision::CONFUSION;
 use occt_geom::line::GeomLine;
 use occt_geom2d::curve::Curve2d;
@@ -25,8 +25,8 @@ use crate::shhealing::shape_fix_face::ShapeFixFace;
 use crate::shhealing::wire_fix::fix_reorder_wire;
 use crate::tgeometry::{GeometryRegistry, VertexGeom};
 use crate::topo_tools::{
-    edge_vertices, edges_of, edges_of_wire, explorer_shapes, faces_of, is_same, vertices_of,
-    wires_of_face,
+    children_keep_orientation, edge_vertices, edges_of, edges_of_wire, explorer_shapes, faces_of,
+    is_same, vertices_of, wires_of_face,
 };
 
 /// `ShapeFix_FixSmallFace` (`ShapeFix_FixSmallFace.hxx`).
@@ -76,64 +76,140 @@ impl ShapeFixFixSmallFace {
         let _ = self.fix_strip_face(false);
     }
 
-    /// `FixSpotFace` (`cxx` FixSpotFace).
+    /// `FixSpotFace` (`ShapeFix_FixSmallFace.cxx:80-135`).
     pub fn fix_spot_face(&mut self) -> TopoShape {
         let Some(shape) = self.shape.clone() else {
             return TopoShape::null();
         };
-        let faces = faces_of(&shape);
-        let mut done = false;
-        for f in faces {
-            let (stat, spot, spotol) = self.analyzer.is_spot_face(&f, -1.0);
-            if stat == 0 {
-                continue;
+        let st = shape.shape_type();
+        if matches!(
+            st,
+            ShapeType::Compound
+                | ShapeType::CompSolid
+                | ShapeType::Solid
+                | ShapeType::Shell
+                | ShapeType::Face
+        ) {
+            let mut done = false;
+            let preci = self.precision;
+            for f in faces_of(&shape) {
+                // cxx:93-98: Apply then skip null / non-face.
+                let Some(tmp) = self.context.apply_option(&f.0) else {
+                    continue;
+                };
+                let Some(mut ff) = Face::wrap(tmp) else {
+                    continue;
+                };
+                if self.analyzer.check_spot_face(&ff, preci) {
+                    let _ = self.replace_vertices_in_case_of_spot(&mut ff, preci);
+                    let _ = self.remove_faces_in_case_of_spot(&ff);
+                    // cxx:103: assignment, not OR.
+                    self.status = SHAPEEXTEND_DONE1;
+                    done = true;
+                }
             }
-            if self.replace_vertices_in_case_of_spot(&f, spot, spotol) {
-                self.remove_faces_in_case_of_spot(&f);
-                done = true;
+            // cxx:107: Apply always after the face walk.
+            let mut my_shape = self.context.apply(&shape);
+            self.shape = Some(my_shape.clone());
+            if done {
+                // cxx:111-114: null after Apply returns immediately.
+                if my_shape.is_null() {
+                    self.result = Some(my_shape.clone());
+                    return my_shape;
+                }
+                // cxx:128: FixShape tail for missing pcurves on replacement edges.
+                my_shape = self.fix_shape();
+                self.shape = Some(my_shape.clone());
             }
+            self.result = Some(my_shape.clone());
+            return my_shape;
         }
-        if done {
-            self.status |= SHAPEEXTEND_DONE1;
-            let applied = self.context.apply(&shape);
-            self.shape = Some(applied.clone());
-            self.result = Some(applied.clone());
-            applied
-        } else {
-            shape
-        }
+        shape
     }
 
-    /// `ReplaceVerticesInCaseOfSpot` (`cxx`).
-    pub fn replace_vertices_in_case_of_spot(
-        &mut self,
-        face: &Face,
-        spot: GpPnt,
-        spotol: f64,
-    ) -> bool {
-        let mut max_tol = spotol;
-        for v in vertices_of(&face.0) {
-            max_tol = max_tol.max(BRepTool::vertex_tolerance(&v));
-        }
-        let shared = TopoBuilder::new().make_vertex(spot, max_tol);
-        GeometryRegistry::global().set_vertex(
-            &shared.0,
-            VertexGeom {
-                point: spot,
-                tolerance: max_tol,
-            },
-        );
-        for v in vertices_of(&face.0) {
-            if !is_same(&v.0, &shared.0) {
-                self.context.replace(&v.0, &shared.0);
+    /// `ReplaceVerticesInCaseOfSpot` (`ShapeFix_FixSmallFace.cxx:137-232`).
+    ///
+    /// `tol` is unused in OCCT (`/*tol*/`); callers pass `Precision()`.
+    pub fn replace_vertices_in_case_of_spot(&mut self, face: &mut Face, _tol: f64) -> bool {
+        // cxx:148-149: Apply the spot face before the wire / vertex walk.
+        if let Some(applied) = self.context.apply_option(&face.0) {
+            if let Some(ff) = Face::wrap(applied) {
+                *face = ff;
+            } else {
+                // Applied-null / non-face: OCCT's null Face path returns true.
+                return true;
             }
+        } else {
+            return true;
+        }
+
+        // cxx:152-169: protection against faces without wires.
+        let mut is_wir = false;
+        for child in children_keep_orientation(&face.0) {
+            if child.shape_type() != ShapeType::Wire {
+                continue;
+            }
+            if Wire::wrap(child).is_some() {
+                is_wir = true;
+                break;
+            }
+        }
+        if !is_wir {
+            return true;
+        }
+
+        // cxx:170-180: accumulate positions and maximal vertex tolerance.
+        let mut the_positions = Vec::new();
+        let mut the_max_tol = 0.0;
+        for v in vertices_of(&face.0) {
+            let the_point = BRepTool::vertex_point(&v);
+            if the_max_tol <= BRepTool::vertex_tolerance(&v) {
+                the_max_tol = BRepTool::vertex_tolerance(&v);
+            }
+            the_positions.push(*the_point.xyz());
+        }
+
+        // cxx:181-192: mean position.
+        let mut the_position = GpXyz::zero();
+        let the_nb_pos = the_positions.len();
+        for pos in &the_positions {
+            the_position = the_position.added(pos);
+        }
+        if the_nb_pos > 1 {
+            the_position = the_position.divided(the_nb_pos as f64);
+        }
+
+        // cxx:194-204: maximal deviation from the mean, then * 1.00001.
+        let mut the_max_dev = 0.0;
+        for pos in &the_positions {
+            let the_deviation = the_position.subtracted(pos).modulus();
+            if the_deviation > the_max_dev {
+                the_max_dev = the_deviation;
+            }
+        }
+        the_max_dev *= 1.00001;
+
+        // cxx:206-209: shared vertex at the mean with tol = maxDev + maxTol/2.
+        let shared = TopoBuilder::new().make_vertex(
+            GpPnt::from_xyz(&the_position),
+            the_max_dev + the_max_tol / 2.0,
+        );
+
+        // cxx:213-230: orientation-aware Replace of every face vertex.
+        for v in vertices_of(&face.0) {
+            replace_vertex_oriented(&mut self.context, &v, &shared);
         }
         true
     }
 
-    /// `RemoveFacesInCaseOfSpot` (`cxx`).
+    /// `RemoveFacesInCaseOfSpot` (`ShapeFix_FixSmallFace.cxx:234-244`).
     pub fn remove_faces_in_case_of_spot(&mut self, face: &Face) -> bool {
+        // cxx:236-240: remove edges before the face.
+        for ed in edges_of(&face.0) {
+            self.context.remove(&ed.0);
+        }
         self.context.remove(&face.0);
+        // UNPORTED: SendWarning(F, Message_Msg("FixAdvFace.FixSpotFace.MSG0")).
         true
     }
 
