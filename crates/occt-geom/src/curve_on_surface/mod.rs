@@ -5,12 +5,14 @@
 //!
 //! Ported: the evaluation core — `FirstParameter` / `LastParameter`
 //! (`cxx:977-987`), `Continuity` (`cxx:991-1006`), `EvalD0` (`cxx:1176-1197`),
-//! `EvalD1` (`cxx:1202-1239`), `EvalD2` (`cxx:1244-1289`), `Resolution`
-//! (`cxx:1364-1371`), `IsPeriodic` / `Period` (`cxx:1152-1172`) including the
-//! `GeomAbs_Circle` / `GeomAbs_Ellipse` arms, and `EvalKPart` (`cxx:1552-1733`)
-//! which fills the type table that those period arms and the `Line` / `Circle`
-//! / `Ellipse` / `Hyperbola` / `Parabola` / `Bezier` / `BSpline` queries plus
-//! the `GeomAbs_Line` / `GeomAbs_Circle` fast paths of `EvalD0`/`D1`/`D2` read.
+//! `EvalD1` (`cxx:1202-1239`), `EvalD2` (`cxx:1244-1289`), `EvalD3`
+//! (`cxx:1293-1343`), `EvalDN` (`cxx:1347-1360`), `Resolution`
+//! (`cxx:1364-1371`), `IsRational` (`cxx:1429-1432`), `IsPeriodic` / `Period`
+//! (`cxx:1152-1172`) including the `GeomAbs_Circle` / `GeomAbs_Ellipse` arms,
+//! and `EvalKPart` (`cxx:1552-1733`) which fills the type table that those
+//! period arms and the `Line` / `Circle` / `Ellipse` / `Hyperbola` /
+//! `Parabola` / `Bezier` / `BSpline` queries plus the `GeomAbs_Line` /
+//! `GeomAbs_Circle` fast paths of `EvalD0`/`D1`/`D2`/`D3` read.
 //!
 //! `NbIntervals` / `Intervals` (`cxx:1045-1130`) add the roots of the pcurve
 //! crossing each surface discontinuity to the 2D curve's own break points
@@ -20,8 +22,8 @@
 //! `myCurve->Trim(First, Last, Tol)` via [`TrimmedAdaptor2d`].
 //!
 //! `myFirstSurf` / `myLastSurf` (`EvalFirstLastSurf`, `cxx:1736-1832`) plus the
-//! LocatePart stack (`cxx:140-869`, `1833-1924`) switch D1/D2 at the pcurve ends
-//! onto a UTrim/VTrim window of the B-spline / extrusion / revolution /
+//! LocatePart stack (`cxx:140-869`, `1833-1924`) switch D1/D2/D3 at the pcurve
+//! ends onto a UTrim/VTrim window of the B-spline / extrusion / revolution /
 //! offset-of-those surface.
 
 mod eval_first_last_surf;
@@ -31,7 +33,7 @@ mod intervals;
 use std::sync::Arc;
 
 use occt_core::elib::clib;
-use occt_core::gp::{GpCirc, GpElips, GpHypr, GpLin, GpParab, GpPnt, GpTrsf, GpVec};
+use occt_core::gp::{GpCirc, GpElips, GpHypr, GpLin, GpParab, GpPnt, GpTrsf, GpVec, GpVec2d};
 use occt_core::precision::PCONFUSION;
 use occt_geom2d::adaptor_trim::TrimmedAdaptor2d;
 use occt_geom2d::curve::Curve2d;
@@ -39,11 +41,145 @@ use occt_geom2d::curve::Curve2d;
 use crate::approx_same_parameter::{u_resolution, v_resolution};
 use crate::curve::Curve;
 use crate::surface::Surface;
+use crate::surface_d3::SurfD3;
 
 use eval_k_part::{eval_k_part, KPart};
 
 pub use eval_first_last_surf::eval_first_last_surf;
 pub use intervals::curve_on_surface_intervals;
+
+/// Static `SetLinearForm` for the third derivative (`cxx:100-137`).
+pub fn set_linear_form_d3(
+    dw: &GpVec2d,
+    d2w: &GpVec2d,
+    d3w: &GpVec2d,
+    d1u: &GpVec,
+    d1v: &GpVec,
+    d2u: &GpVec,
+    d2v: &GpVec,
+    d2uv: &GpVec,
+    d3u: &GpVec,
+    d3v: &GpVec,
+    d3_uuv: &GpVec,
+    d3_uvv: &GpVec,
+) -> GpVec {
+    // V31.SetLinearForm(DW.X(), D1U, D2W.X()*DW.X(), D2U, D2W.X()*DW.Y(), D2UV);
+    let mut v31 = GpVec::zero().set_linear_form_3(
+        dw.x(),
+        d1u,
+        d2w.x() * dw.x(),
+        d2u,
+        d2w.x() * dw.y(),
+        d2uv,
+    );
+    // V31.SetLinearForm(D3W.Y(), D1V, D2W.Y()*DW.X(), D2UV, D2W.Y()*DW.Y(), D2V, V31);
+    v31 = GpVec::zero()
+        .set_linear_form_3(
+            d3w.y(),
+            d1v,
+            d2w.y() * dw.x(),
+            d2uv,
+            d2w.y() * dw.y(),
+            d2v,
+        )
+        .added(&v31);
+    // V32.SetLinearForm(DW.X()*DW.X()*DW.Y(), D3UUV, DW.X()*DW.Y()*DW.Y(), D3UVV);
+    let mut v32 = GpVec::zero().set_linear_form_2(
+        dw.x() * dw.x() * dw.y(),
+        d3_uuv,
+        dw.x() * dw.y() * dw.y(),
+        d3_uvv,
+    );
+    // V32.SetLinearForm(D2W.X()*DW.Y()+DW.X()*D2W.Y(), D2UV, DW.X()*DW.Y()*DW.Y(), D3UVV, V32);
+    v32 = GpVec::zero()
+        .set_linear_form_2(
+            d2w.x() * dw.y() + dw.x() * d2w.y(),
+            d2uv,
+            dw.x() * dw.y() * dw.y(),
+            d3_uvv,
+        )
+        .added(&v32);
+    // V33.SetLinearForm(2*D2W.X()*DW.X(), D2U, DW.X()^3, D3U, DW.X()^2*DW.Y(), D3UUV);
+    let v33 = GpVec::zero().set_linear_form_3(
+        2.0 * d2w.x() * dw.x(),
+        d2u,
+        dw.x() * dw.x() * dw.x(),
+        d3u,
+        dw.x() * dw.x() * dw.y(),
+        d3_uuv,
+    );
+    // V34.SetLinearForm(2*D2W.Y()*DW.Y(), D2V, DW.Y()^2*DW.X(), D3UVV, DW.Y()^3, D3V);
+    let v34 = GpVec::zero().set_linear_form_3(
+        2.0 * d2w.y() * dw.y(),
+        d2v,
+        dw.y() * dw.y() * dw.x(),
+        d3_uvv,
+        dw.y() * dw.y() * dw.y(),
+        d3v,
+    );
+    // V3.SetLinearForm(1, V31, 2, V32, 1, V33, V34);
+    GpVec::zero()
+        .set_linear_form_3(1.0, &v31, 2.0, &v32, 1.0, &v33)
+        .added(&v34)
+}
+
+/// Chain-rule body shared by the end-patch and generic `EvalD3` arms
+/// (`cxx:1307-1312`, `:1316-1321`, `:1335-1340`).
+pub fn eval_d3_chain(
+    curve: &dyn Curve2d,
+    surf: &dyn Surface,
+    u: f64,
+) -> (GpPnt, GpVec, GpVec, GpVec) {
+    let (uv, dw, d2w, d3w) = curve.d3(u);
+    let SurfD3 {
+        point,
+        d1u,
+        d1v,
+        d2u,
+        d2v,
+        d2uv,
+        d3u,
+        d3v,
+        d3_uuv,
+        d3_uvv,
+    } = surf
+        .d3(uv.x(), uv.y())
+        .expect("UNPORTED Surface::D3 for Adaptor3d_CurveOnSurface::EvalD3");
+    let d1 = GpVec::zero().set_linear_form_2(dw.x(), &d1u, dw.y(), &d1v);
+    let d2 = GpVec::zero().set_linear_form_3(
+        d2w.x(),
+        &d1u,
+        d2w.y(),
+        &d1v,
+        2.0 * dw.x() * dw.y(),
+        &d2uv,
+    );
+    let d2 =
+        GpVec::zero().set_linear_form_2plus(dw.x() * dw.x(), &d2u, dw.y() * dw.y(), &d2v, &d2);
+    let d3 = set_linear_form_d3(
+        &dw, &d2w, &d3w, &d1u, &d1v, &d2u, &d2v, &d2uv, &d3u, &d3v, &d3_uuv, &d3_uvv,
+    );
+    (point, d1, d2, d3)
+}
+
+/// `GeomAdaptor_Surface::IsURational` / `IsVRational` (`cxx:2119-2145`) for the
+/// surface side of `Adaptor3d_CurveOnSurface::IsRational`.
+fn adaptor_surface_uv_rational(surf: &dyn Surface) -> (bool, bool) {
+    let basis = surf.rectangular_trimmed_basis();
+    let s: &dyn Surface = basis.as_deref().unwrap_or(surf);
+    if s.is_bezier_surface() {
+        return s
+            .bezier_weights()
+            .map(|(_, u, v)| (u, v))
+            .unwrap_or((false, false));
+    }
+    if s.is_bspline_surface() {
+        if let Some(bs) = s.osculating_bspline() {
+            return (bs.is_u_rational(), bs.is_v_rational());
+        }
+    }
+    (false, false)
+}
 
 /// `class Adaptor3d_CurveOnSurface : public Adaptor3d_Curve` (`hxx:29-...`).
 #[derive(Clone)]
@@ -102,7 +238,8 @@ impl CurveOnSurface {
         }
     }
 
-    /// `EvalD1`/`EvalD2` end-patch pick (`cxx:1208-1222`, `1251-1266`).
+    /// `EvalD1`/`EvalD2`/`EvalD3` end-patch pick (`cxx:1208-1222`, `1251-1266`,
+    /// `1302-1314`).
     fn end_surf(&self, u: f64) -> Option<&Arc<dyn Surface>> {
         let tol = PCONFUSION / 10.0;
         let fp = self.curve.first_parameter();
@@ -124,6 +261,13 @@ impl CurveOnSurface {
     /// `GetSurface()` (`cxx:1531-1534`).
     pub fn surface(&self) -> &Arc<dyn Surface> {
         &self.surface
+    }
+
+    /// `IsRational()` (`cxx:1429-1432`):
+    /// `myCurve->IsRational() || mySurface->IsURational() || mySurface->IsVRational()`.
+    pub fn is_rational(&self) -> bool {
+        let (u_rat, v_rat) = adaptor_surface_uv_rational(self.surface.as_ref());
+        self.curve.is_rational() || u_rat || v_rat
     }
 
     /// `Trim(First, Last, Tol)` (`cxx:1133-1141`):
@@ -212,6 +356,33 @@ impl Curve for CurveOnSurface {
         let d2 =
             GpVec::zero().set_linear_form_2plus(dw.x() * dw.x(), &d2u, dw.y() * dw.y(), &d2v, &d2);
         (p, d1, d2)
+    }
+
+    /// `EvalD3` (`cxx:1293-1343`): end-patch arms first, then Circle/Line, else
+    /// the chain-rule body with static `SetLinearForm` (`cxx:100-137`).
+    fn d3(&self, u: f64) -> (GpPnt, GpVec, GpVec, GpVec) {
+        if let Some(surf) = self.end_surf(u) {
+            return eval_d3_chain(self.curve.as_ref(), surf.as_ref(), u);
+        }
+        if let Some(ref c) = self.kpart_circ {
+            return clib::circle_d3(c, u);
+        }
+        if let Some(ref l) = self.kpart_lin {
+            let (p, d1) = clib::line_d1(l, u);
+            return (p, d1, GpVec::zero(), GpVec::zero());
+        }
+        eval_d3_chain(self.curve.as_ref(), self.surface.as_ref(), u)
+    }
+
+    /// `EvalDN` (`cxx:1347-1360`): switch on N; other orders throw
+    /// `Standard_NotImplemented`.
+    fn eval_dn(&self, u: f64, n: i32) -> GpVec {
+        match n {
+            1 => self.d1(u).1,
+            2 => self.d2(u).2,
+            3 => self.d3(u).3,
+            _ => panic!("Standard_NotImplemented: Adaptor3d_CurveOnSurface:EvalDN"),
+        }
     }
 
     /// `FirstParameter()` (`cxx:977-980`): `myCurve->FirstParameter()`.

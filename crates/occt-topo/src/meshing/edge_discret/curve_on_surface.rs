@@ -38,8 +38,8 @@ impl CurveOnSurface {
     ///
     /// PORTED: Offset unwrap + `LocatePart_Offset` (BSpline + RevExt) +
     /// `LocatePart_RevExt` + `LocatePart` / `Locate1Coord` (surface+curve) /
-    /// `Locate2Coord` (Arr+param) + UTrim/VTrim end patches for D1/D2
-    /// (`cxx:1212-1266`, `1833-1866`) + `GeomAdaptor` LocalD1/IfUVBound/Span via
+    /// `Locate2Coord` (Arr+param) + UTrim/VTrim end patches for D1/D2/D3
+    /// (`cxx:1212-1340`, `1833-1866`) + `GeomAdaptor` LocalD1/IfUVBound/Span via
     /// `GeomRectangularTrimmedSurface` (`GeomAdaptor_Surface.cxx:1193-1195`).
     pub fn new(
         pcurve: Arc<dyn Curve2d>,
@@ -92,7 +92,7 @@ impl CurveOnSurface {
     }
 
     fn end_surf(&self, u: f64) -> Option<&Arc<dyn Surface>> {
-        // `Adaptor3d_CurveOnSurface::EvalD1` cxx:1208-1222.
+        // `Adaptor3d_CurveOnSurface::EvalD1`/`D2`/`D3` cxx:1208-1222 / 1302-1314.
         let tol = PCONFUSION / 10.0;
         if (u - self.first).abs() < tol {
             self.first_surf.as_ref()
@@ -174,6 +174,39 @@ impl Curve for CurveOnSurface {
             .added(&su.multiplied_scalar(d2uv.x()))
             .added(&sv.multiplied_scalar(d2uv.y()));
         (p, d1, d2)
+    }
+
+    /// `EvalD3` (`cxx:1293-1343`): end-patch first, then Circle/Line, else chain.
+    fn d3(&self, u: f64) -> (GpPnt, GpVec, GpVec, GpVec) {
+        if let Some(surf) = self.end_surf(u) {
+            return occt_geom::curve_on_surface::eval_d3_chain(
+                self.pcurve.as_ref(),
+                surf.as_ref(),
+                u,
+            );
+        }
+        if let Some(ref c) = self.kpart_circ {
+            return clib::circle_d3(c, u);
+        }
+        if let Some(ref l) = self.kpart_lin {
+            let (p, d1) = clib::line_d1(l, u);
+            return (p, d1, GpVec::zero(), GpVec::zero());
+        }
+        occt_geom::curve_on_surface::eval_d3_chain(
+            self.pcurve.as_ref(),
+            self.surface.as_ref(),
+            u,
+        )
+    }
+
+    /// `EvalDN` (`cxx:1347-1360`).
+    fn eval_dn(&self, u: f64, n: i32) -> GpVec {
+        match n {
+            1 => self.d1(u).1,
+            2 => self.d2(u).2,
+            3 => self.d3(u).3,
+            _ => panic!("Standard_NotImplemented: Adaptor3d_CurveOnSurface:EvalDN"),
+        }
     }
 
     fn first_parameter(&self) -> f64 {
