@@ -246,17 +246,24 @@ pub(super) fn reversed_parameter(c: &dyn Curve2d, u: f64) -> f64 {
 }
 
 fn cut_infinite_line(c: &dyn Curve2d, surf: &dyn Surface) -> (f64, f64, bool, bool) {
-    let (uf, ul) = surf.u_range();
+    let (mut uf, mut ul) = surf.u_range();
     let (mut vf, mut vl) = surf.v_range();
-    // `ShapeFix_EdgeProjAux.cxx:281-296`: the bounds are clamped to +/-23 only
-    // when the basis curve is a hyperbola. UNPORTED: the `Curve` trait has no
-    // `GeomAbs_Hyperbola` query, so the extrusion arm (`cxx:281-288`) is not
-    // ported and the revolution arm below uses a fully infinite basis range as
-    // its stand-in for the hyperbola test.
+    // `ShapeFix_EdgeProjAux.cxx:281-296`: clamp to +/-23 (`ln(1e10)`) when the
+    // basis is a hyperbola. `Curve::gp_hyperbola` is the `GeomAbs_Hyperbola`
+    // query (`Adaptor3d_Curve::GetType`).
+    if surf.is_surface_of_linear_extrusion() {
+        // `cxx:281-288`: extrusion — clamp U.
+        if let Some(basis) = surf.extrusion_basis_curve() {
+            if basis.gp_hyperbola().is_some() {
+                uf = uf.max(-23.0);
+                ul = ul.min(23.0);
+            }
+        }
+    }
     if surf.is_surface_of_revolution() {
+        // `cxx:289-296`: revolution — clamp V.
         if let Some(basis) = surf.revolution_basis_curve() {
-            let (bf, bl) = (basis.first_parameter(), basis.last_parameter());
-            if !bf.is_finite() && !bl.is_finite() {
+            if basis.gp_hyperbola().is_some() {
                 vf = vf.max(-23.0);
                 vl = vl.min(23.0);
             }

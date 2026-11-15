@@ -110,11 +110,16 @@ pub fn cut_edge(edge: &Edge, pend: f64, cut: f64, face: &Face, is_cut_line: &mut
     let a = pend.min(cut);
     let b = pend.max(cut);
     let (mut na, mut nb) = (a, b);
-    // `cxx:283-298`.
+    // `cxx:283-298`. `ValidateRange` may `Reverse()` the handle (`cxx:704-705`,
+    // `cxx:721-722`); CutEdge's `min`/`max` keeps `na <= nb`, so that arm is
+    // not reached here. A `clone_dyn` still supplies the `&mut dyn Curve` the
+    // TRUE signature needs.
     let fixed = curve.as_ref().is_some_and(|c| {
-        !reg.is_degenerated_edge(&edge.0)
-            && validate_range(c.as_ref(), &mut na, &mut nb, PCONFUSION)
-            && (na != a || nb != b)
+        if reg.is_degenerated_edge(&edge.0) {
+            return false;
+        }
+        let mut owned = c.clone_dyn();
+        validate_range(owned.as_mut(), &mut na, &mut nb, PCONFUSION) && (na != a || nb != b)
     });
     if fixed {
         reg.set_edge_range(&edge.0, na, nb);

@@ -447,15 +447,17 @@ fn is_periodic_curve(c: &Arc<dyn Curve>) -> bool {
 /// preci)` (`ShapeAnalysis_Curve.cxx:586-732`).
 ///
 /// `First` / `Last` are the `double&` out-parameters; returns the `bool` result.
-/// The two `theCurve->Reverse()` calls (`cxx:704`, `cxx:721`) mutate the curve
-/// object in place through the OCCT handle. The port's `Curve` is an immutable
-/// `Arc`, and both arms require `First > Last`, which [`validate_range`]'s only
-/// caller (`ShapeFix_SplitTool::CutEdge`, `ShapeFix_SplitTool.cxx:283`) cannot
-/// produce: it passes `na = min(pend, cut)` / `nb = max(pend, cut)` after
-/// rejecting `|cut - pend| < 10 * PConfusion`, so `na < nb` strictly. The
-/// numeric adjustment of `First` / `Last` is reproduced; the in-place curve
-/// reversal is marked UNPORTED for those two unreachable arms.
-pub fn validate_range(curve: &dyn Curve, first: &mut f64, last: &mut f64, preci: f64) -> bool {
+/// The two `theCurve->Reverse()` calls (`cxx:704-705`, `cxx:721-722`) mutate the
+/// curve through the OCCT handle (`const Handle&` still allows non-const
+/// `Geom_Curve` methods). The port takes `&mut dyn Curve` and calls
+/// [`Curve::reversed_parameter`] then [`Curve::reverse`] on the same arms.
+///
+/// [`validate_range`]'s only current caller (`ShapeFix_SplitTool::CutEdge`,
+/// `ShapeFix_SplitTool.cxx:278-284`) passes `na = min(pend, cut)` /
+/// `nb = max(pend, cut)`, so `First > Last` is unreachable there; the Reverse
+/// path is still the TRUE control flow for any other caller that can supply an
+/// inverted range.
+pub fn validate_range(curve: &mut dyn Curve, first: &mut f64, last: &mut f64, preci: f64) -> bool {
     let cf = curve.first_parameter(); // `cxx:593-594`
     let cl = curve.last_parameter();
 
@@ -527,12 +529,11 @@ pub fn validate_range(curve: &dyn Curve, first: &mut f64, last: &mut f64, preci:
                 *first = l;
                 *last = f;
             }
-        } else {
-            // `cxx:704-708`: `First = theCurve->ReversedParameter(First); ...;
-            // theCurve->Reverse();`. UNPORTED - `Curve` has no
-            // `ReversedParameter` and the in-place `Reverse()` cannot be
-            // expressed on an `Arc`. Unreachable from `CutEdge` (see the doc
-            // comment), so `First` / `Last` are left as they are.
+        } else if *first > *last {
+            // `cxx:700-706`: abv 15.03.00 #72 bm1_pe_t4 — remap then Reverse.
+            *first = curve.reversed_parameter(*first);
+            *last = curve.reversed_parameter(*last);
+            curve.reverse();
         }
         // `cxx:709-713`: PRO7656 - a degenerate range is reset to the full range.
         if *first == *last {
@@ -545,9 +546,10 @@ pub fn validate_range(curve: &dyn Curve, first: &mut f64, last: &mut f64, preci:
 
     // `cxx:715-731`: `else` arm - not a B-spline and not closed in 3D.
     if *first > *last {
-        // `cxx:719-723`: `First = theCurve->ReversedParameter(First); ...;
-        // theCurve->Reverse();`. UNPORTED for the same reason as `cxx:704-708`
-        // above; unreachable from `CutEdge`.
+        // `cxx:718-722`: same Reverse remap as `cxx:700-706`.
+        *first = curve.reversed_parameter(*first);
+        *last = curve.reversed_parameter(*last);
+        curve.reverse();
     }
     // `cxx:723-728`: PTV OCC966 - widen a degenerate range by `PConfusion`.
     if *first == *last {
