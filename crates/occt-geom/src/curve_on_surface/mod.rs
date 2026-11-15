@@ -19,11 +19,12 @@
 //! `Trim` (`cxx:1133-1141`) rebuilds the adaptor from
 //! `myCurve->Trim(First, Last, Tol)` via [`TrimmedAdaptor2d`].
 //!
-//! `myFirstSurf` / `myLastSurf` (`EvalFirstLastSurf`, `cxx:1736-1832`) switch the
-//! evaluation to the surface of the adjacent face when the pcurve reaches the
-//! parameter-space boundary of a B-spline / extrusion / revolution surface. That
-//! is UNPORTED: this port always evaluates on `mySurface`.
+//! `myFirstSurf` / `myLastSurf` (`EvalFirstLastSurf`, `cxx:1736-1832`) plus the
+//! LocatePart stack (`cxx:140-869`, `1833-1924`) switch D1/D2 at the pcurve ends
+//! onto a UTrim/VTrim window of the B-spline / extrusion / revolution /
+//! offset-of-those surface.
 
+mod eval_first_last_surf;
 mod eval_k_part;
 mod intervals;
 
@@ -41,6 +42,7 @@ use crate::surface::Surface;
 
 use eval_k_part::{eval_k_part, KPart};
 
+pub use eval_first_last_surf::eval_first_last_surf;
 pub use intervals::curve_on_surface_intervals;
 
 /// `class Adaptor3d_CurveOnSurface : public Adaptor3d_Curve` (`hxx:29-...`).
@@ -62,11 +64,17 @@ pub struct CurveOnSurface {
     kpart_hypr: Option<GpHypr>,
     /// `Bezier()` / `BSpline()` (`cxx:1458-1520`), plane arm only.
     kpart_poles: Option<Arc<dyn Curve>>,
+    /// `myFirstSurf` from `EvalFirstLastSurf` (`cxx:1778-1783`).
+    first_surf: Option<Arc<dyn Surface>>,
+    /// `myLastSurf` from `EvalFirstLastSurf` (`cxx:1822-1827`).
+    last_surf: Option<Arc<dyn Surface>>,
 }
 
 impl CurveOnSurface {
     /// `Adaptor3d_CurveOnSurface()` followed by
     /// `Load(C, S)` (`cxx:968-972`), which ends in `EvalKPart()` (`cxx:937`).
+    /// When the surface type matches `Load(C)` (`cxx:953-963`), also runs
+    /// `EvalFirstLastSurf` (`cxx:1736-1828`).
     pub fn new(curve: Arc<dyn Curve2d>, surface: Arc<dyn Surface>) -> Self {
         let KPart {
             circ,
@@ -76,6 +84,10 @@ impl CurveOnSurface {
             hypr,
             poles,
         } = eval_k_part(curve.as_ref(), surface.as_ref());
+        let first = curve.first_parameter();
+        let last = curve.last_parameter();
+        let (first_surf, last_surf) =
+            eval_first_last_surf(curve.as_ref(), &surface, first, last);
         Self {
             curve,
             surface,
@@ -85,6 +97,22 @@ impl CurveOnSurface {
             kpart_parab: parab,
             kpart_hypr: hypr,
             kpart_poles: poles,
+            first_surf,
+            last_surf,
+        }
+    }
+
+    /// `EvalD1`/`EvalD2` end-patch pick (`cxx:1208-1222`, `1251-1266`).
+    fn end_surf(&self, u: f64) -> Option<&Arc<dyn Surface>> {
+        let tol = PCONFUSION / 10.0;
+        let fp = self.curve.first_parameter();
+        let lp = self.curve.last_parameter();
+        if (u - fp).abs() < tol {
+            self.first_surf.as_ref()
+        } else if (u - lp).abs() < tol {
+            self.last_surf.as_ref()
+        } else {
+            None
         }
     }
 
@@ -121,9 +149,14 @@ impl Curve for CurveOnSurface {
         self.surface.d0(uv.x(), uv.y())
     }
 
-    /// `EvalD1` (`cxx:1202-1239`): Circle/Line fast paths, else
+    /// `EvalD1` (`cxx:1202-1239`): end-patch arms first, then Circle/Line, else
     /// `D1 = Duv.X() * D1U + Duv.Y() * D1V` (`cxx:1233-1237`).
     fn d1(&self, u: f64) -> (GpPnt, GpVec) {
+        if let Some(surf) = self.end_surf(u) {
+            let (uv, duv) = self.curve.d1(u);
+            let (p, d1u, d1v) = surf.d1(uv.x(), uv.y());
+            return (p, GpVec::zero().set_linear_form_2(duv.x(), &d1u, duv.y(), &d1v));
+        }
         if let Some(ref c) = self.kpart_circ {
             return clib::circle_d1(c, u);
         }
@@ -135,9 +168,30 @@ impl Curve for CurveOnSurface {
         (p, GpVec::zero().set_linear_form_2(duv.x(), &d1u, duv.y(), &d1v))
     }
 
-    /// `EvalD2` (`cxx:1244-1289`): Circle/Line fast paths, else the chain-rule
-    /// body (`cxx:1282-1287`).
+    /// `EvalD2` (`cxx:1244-1289`): end-patch arms first, then Circle/Line, else
+    /// the chain-rule body (`cxx:1282-1287`).
     fn d2(&self, u: f64) -> (GpPnt, GpVec, GpVec) {
+        if let Some(surf) = self.end_surf(u) {
+            let (uv, dw, d2w) = self.curve.d2(u);
+            let (p, d1u, d1v, d2u, d2v, d2uv) = surf.d2(uv.x(), uv.y());
+            let d1 = GpVec::zero().set_linear_form_2(dw.x(), &d1u, dw.y(), &d1v);
+            let d2 = GpVec::zero().set_linear_form_3(
+                d2w.x(),
+                &d1u,
+                d2w.y(),
+                &d1v,
+                2.0 * dw.x() * dw.y(),
+                &d2uv,
+            );
+            let d2 = GpVec::zero().set_linear_form_2plus(
+                dw.x() * dw.x(),
+                &d2u,
+                dw.y() * dw.y(),
+                &d2v,
+                &d2,
+            );
+            return (p, d1, d2);
+        }
         if let Some(ref c) = self.kpart_circ {
             return clib::circle_d2(c, u);
         }

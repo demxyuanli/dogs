@@ -117,6 +117,15 @@ impl Curve for CurveOnSurface {
     }
 
     fn d1(&self, u: f64) -> (GpPnt, GpVec) {
+        // End-patch before Line/Circle (`cxx:1208-1237`).
+        if let Some(surf) = self.end_surf(u) {
+            let (uv, duv) = self.pcurve.d1(u);
+            let (p, su, sv) = surf.d1(uv.x(), uv.y());
+            let tan = su
+                .multiplied_scalar(duv.x())
+                .added(&sv.multiplied_scalar(duv.y()));
+            return (p, tan);
+        }
         if let Some(ref c) = self.kpart_circ {
             return clib::circle_d1(c, u);
         }
@@ -124,8 +133,7 @@ impl Curve for CurveOnSurface {
             return clib::line_d1(l, u);
         }
         let (uv, duv) = self.pcurve.d1(u);
-        let surf = self.end_surf(u).unwrap_or(&self.surface);
-        let (p, su, sv) = surf.d1(uv.x(), uv.y());
+        let (p, su, sv) = self.surface.d1(uv.x(), uv.y());
         let tan = su
             .multiplied_scalar(duv.x())
             .added(&sv.multiplied_scalar(duv.y()));
@@ -133,6 +141,21 @@ impl Curve for CurveOnSurface {
     }
 
     fn d2(&self, u: f64) -> (GpPnt, GpVec, GpVec) {
+        // End-patch before Line/Circle (`cxx:1251-1287`).
+        if let Some(surf) = self.end_surf(u) {
+            let (uv, duv, d2uv) = self.pcurve.d2(u);
+            let (p, su, sv, suu, suv, svv) = surf.d2(uv.x(), uv.y());
+            let d1 = su
+                .multiplied_scalar(duv.x())
+                .added(&sv.multiplied_scalar(duv.y()));
+            let d2 = suu
+                .multiplied_scalar(duv.x() * duv.x())
+                .added(&suv.multiplied_scalar(2.0 * duv.x() * duv.y()))
+                .added(&svv.multiplied_scalar(duv.y() * duv.y()))
+                .added(&su.multiplied_scalar(d2uv.x()))
+                .added(&sv.multiplied_scalar(d2uv.y()));
+            return (p, d1, d2);
+        }
         if let Some(ref c) = self.kpart_circ {
             return clib::circle_d2(c, u);
         }
@@ -140,8 +163,7 @@ impl Curve for CurveOnSurface {
             return clib::line_d2(l, u);
         }
         let (uv, duv, d2uv) = self.pcurve.d2(u);
-        let surf = self.end_surf(u).unwrap_or(&self.surface);
-        let (p, su, sv, suu, suv, svv) = surf.d2(uv.x(), uv.y());
+        let (p, su, sv, suu, suv, svv) = self.surface.d2(uv.x(), uv.y());
         let d1 = su
             .multiplied_scalar(duv.x())
             .added(&sv.multiplied_scalar(duv.y()));
