@@ -2,15 +2,19 @@
 //!
 //! Sources under `TKDESTEP/GeomToStep`.
 
+mod axis1_placement;
 mod axis2_placement3d;
 mod cartesian_point;
 mod cartesian_transformation;
 mod direction;
+mod vector;
 
+pub use axis1_placement::MakeAxis1Placement;
 pub use axis2_placement3d::MakeAxis2Placement3d;
 pub use cartesian_point::MakeCartesianPoint;
 pub use cartesian_transformation::MakeCartesianTransformationOperator;
 pub use direction::MakeDirection;
+pub use vector::MakeVector;
 
 use std::sync::Arc;
 

@@ -5,16 +5,14 @@ use occt_core::gp::{GpAx2, GpAx3, GpTrsf, TrsfForm};
 
 use crate::if_select::graph::EntityId;
 use crate::step::control::write_params::StepDataFactors;
+use crate::step::step_geom::{Axis2Placement3d, CartesianTransformationOperator3d};
+use crate::step::step_model::StepInterfaceModel;
+use crate::step::step_to_geom::{axis2_from_step, trsf_from_step};
 use crate::transfer::process::TransientProcess;
 
 use super::ActorRead;
 
 /// `ComputeTransformation` (`cxx:2408-2490`).
-///
-/// Without typed `StepGeom_Axis2Placement3d` payloads on InterfaceModel, axis
-/// decoding is residual: graph membership checks and unit prepare still run;
-/// identity is returned when axes cannot be rebuilt (`Form() != Identity`
-/// gate matches cxx return).
 pub(crate) fn compute_transformation(
     actor: &ActorRead,
     origin: EntityId,
@@ -91,7 +89,6 @@ pub(crate) fn compute_transformation(
     }
 
     let (Some(ax_orig), Some(ax_targ)) = (the_orig, the_targ) else {
-        // Typed Axis2Placement decode residual — no non-identity Trsf.
         return None;
     };
 
@@ -192,33 +189,54 @@ pub(crate) fn compute_srrwt(
     compute_transformation(actor, a1, a2, r1, r2, tp, factors)
 }
 
-/// StepToGeom::MakeAxis2Placement residual without typed STEP geom payload.
+/// `StepToGeom::MakeAxis2Placement` via typed `StepGeom_Axis2Placement3d`.
 fn axis_from_entity(
     actor: &ActorRead,
     tp: &TransientProcess,
     ent: EntityId,
-    _factors: &StepDataFactors,
+    factors: &StepDataFactors,
 ) -> Option<GpAx2> {
     let ty = actor.type_name(tp, ent).to_ascii_uppercase();
     if !ty.contains("AXIS2_PLACEMENT") {
         return None;
     }
-    // Typed location / direction fields are not on InterfaceModel yet.
-    let _ = tp;
-    None
+    let ax = typed_axis2(actor, tp, ent)?;
+    axis2_from_step(&ax, factors)
 }
 
-/// StepToGeom::MakeTransformation3d residual.
+/// `StepToGeom::MakeTransformation3d` via typed operator payload.
 fn transformation3d_from_entity(
     actor: &ActorRead,
     tp: &TransientProcess,
     ent: EntityId,
-    _factors: &StepDataFactors,
+    factors: &StepDataFactors,
 ) -> Option<GpTrsf> {
     let ty = actor.type_name(tp, ent).to_ascii_uppercase();
     if !ty.contains("CARTESIAN_TRANSFORMATION_OPERATOR") {
         return None;
     }
-    let _ = tp;
-    None
+    let op = typed_cart_op(actor, tp, ent)?;
+    trsf_from_step(&op, factors)
+}
+
+fn typed_axis2(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    ent: EntityId,
+) -> Option<std::sync::Arc<Axis2Placement3d>> {
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
+    step.geom_handle(ent)?.as_axis2_placement3d().cloned()
+}
+
+fn typed_cart_op(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    ent: EntityId,
+) -> Option<std::sync::Arc<CartesianTransformationOperator3d>> {
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
+    step.geom_handle(ent)?
+        .as_cartesian_transformation_operator3d()
+        .cloned()
 }

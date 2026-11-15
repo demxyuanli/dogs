@@ -492,14 +492,40 @@ fn transfer_geometric_item(
     factors: &StepDataFactors,
     _is_manifold: bool,
 ) -> Option<BinderHandle> {
-    // StepToTopoDS translators residual without typed entity payload.
-    // Bind void ShapeBinder with warning so the actor chain stays consistent.
-    let _ = (actor, factors);
+    // `TransferEntity(GeometricRepresentationItem)` (`cxx:1773-1968`):
+    // StepToTopoDS_Builder Init by kind, then ShapeBinder.
     if let Some(existing) = tp.find(ent) {
-        return Some(existing);
+        if existing.has_result() {
+            return Some(existing);
+        }
     }
+
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model
+        .as_any()
+        .downcast_ref::<crate::step::step_model::StepInterfaceModel>()?;
+    let file_id = step.file_id(ent)?;
+    let ty = actor.type_name(tp, ent);
+
+    let mut builder = crate::step::step_to_topo_ds::Builder::new();
+    builder.set_precision(actor.precision());
+    builder.set_max_tol(actor.max_tol());
+    builder.init_geometric_item(file_id, &ty, &step.records, factors);
+
+    if builder.is_done() {
+        if let Some(shape) = builder.value() {
+            let binder = shape_binder(shape.clone());
+            tp.bind(ent, binder.clone());
+            return Some(binder);
+        }
+    }
+
+    // Residual kinds (GeometricSet / Tessellated / FaceBased without Resolver
+    // arm): void ShapeBinder + warning, matching a failed Init.
     let binder = ShapeBinder::new().as_binder_handle();
-    binder.add_warning("GeometricRepresentationItem TransferEntity residual without typed STEP payload");
+    binder.add_warning(
+        "GeometricRepresentationItem TransferEntity: StepToTopoDS_Builder Init not done",
+    );
     tp.bind(ent, binder.clone());
     Some(binder)
 }
