@@ -7,6 +7,7 @@
 //! # Architecture
 //! ```text
 //! step/ iges/ iges_read/   (STEP and IGES readers and writers)
+//! if_select/               (IFSelect selection / work-session foundation)
 //! xmlcaf/ bincaf/ xcaf*/   (XCAF document, OCAF-lite storage and styles)
 //! model/                   (BRepModel document model shared by all formats)
 //! brep_exchange, image_texture, tdata_std_named_data
@@ -18,8 +19,10 @@ pub mod bincaf;
 pub mod brep_assembly;
 pub mod brep_exchange;
 pub mod gltf;
+pub mod if_select;
 pub mod iges;
 pub mod iges_read;
+pub mod iges_select;
 pub mod image_texture;
 pub mod model;
 pub mod rwmesh;

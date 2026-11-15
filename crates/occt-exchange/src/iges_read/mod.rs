@@ -26,7 +26,7 @@ mod iges_graph;
 mod iges_solid_csg;
 mod iges_file_read;
 mod iges_process_shape;
-mod iges_select_work_library;
+pub(crate) mod iges_select_work_library;
 mod iges_surface_params;
 mod iges_to_brep_actor;
 mod iges_to_brep_basic_curve;
