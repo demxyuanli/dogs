@@ -93,6 +93,10 @@ mod construct_styles;
 pub mod construct;
 mod rendering_properties;
 pub mod control;
+pub mod geom_to_step;
+pub mod interface_load;
+pub mod topo_to_step;
+pub use interface_load::load_step_interface_model;
 pub mod edit;
 pub mod dim_tol;
 pub mod ap242;
@@ -106,8 +110,9 @@ pub use read_geometry::*;
 use construct_styles::*;
 pub use rendering_properties::*;
 pub use control::{
-    ActorWrite as StepActorWrite, StepController, StepDataFactors, StepGeomItem, StepModelHandle,
-    StepModelType as StepControlModelType, StepWriteParams, Writer as StepControlWriter,
+    ActorRead as StepActorRead, ActorWrite as StepActorWrite, StepController, StepDataFactors,
+    StepGeomItem, StepModelHandle, StepModelType as StepControlModelType, StepWriteParams,
+    Writer as StepControlWriter,
 };
 pub use edit::{
     new_model as step_edit_new_model, new_select_placed_item, new_select_sdr, new_select_shape_repr,

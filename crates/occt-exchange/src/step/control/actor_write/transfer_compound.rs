@@ -199,13 +199,14 @@ pub(crate) fn transfer_sub_shape(
         let _ = resbind1;
     }
 
-    // Assembly placement (`cxx:1980-2015`).
+    // Assembly placement (`cxx:1980-2015`) via GeomToStep makers.
     let mut mkitem = Assembly::new();
     if (scale - 1.0).abs() < 1.0e-7 || !params.write_scaling_trsf {
-        let ax = Arc::new(StepGeomItem::new("AXIS2_PLACEMENT_3D"));
-        *ax1 = Some(ax.clone());
+        let ax = crate::step::geom_to_step::MakeAxis2Placement3d::default_origin(factors)
+            .value()
+            .unwrap_or_else(|| actor.default_axis());
+        *ax1 = Some(ax);
         mkitem.init_axes(sdr, sdr0, 0, 0);
-        let _ = actor.default_axis();
     } else {
         if params.write_scaling_trsf {
             if let Some(b) = fp.find(start.as_ref()) {
@@ -216,8 +217,14 @@ pub(crate) fn transfer_sub_shape(
         } else if let Some(b) = fp.find(start.as_ref()) {
             b.add_warning("The shape has a scaling factor, skipped");
         }
-        let ax = Arc::new(StepGeomItem::new("CARTESIAN_TRANSFORMATION_OPERATOR_3D"));
-        *ax1 = Some(ax.clone());
+        // Location scale path: identity trsf stand-in until TopLoc scale lands.
+        let trsf = occt_core::gp::GpTrsf::identity();
+        let ax = crate::step::geom_to_step::MakeCartesianTransformationOperator::from_trsf(
+            &trsf, factors,
+        )
+        .value()
+        .unwrap_or_else(|| Arc::new(StepGeomItem::new("CARTESIAN_TRANSFORMATION_OPERATOR_3D")));
+        *ax1 = Some(ax);
         mkitem.init_cartesian(sdr, sdr0, 0);
     }
     mkitem.make_relationship();

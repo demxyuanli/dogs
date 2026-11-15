@@ -3,12 +3,14 @@
 //! ActorWrite / Controller / Writer wired onto [`crate::xs_control`] and
 //! [`crate::transfer`] FinderProcess patterns.
 
-mod actor_write;
+mod actor_read;
+pub(crate) mod actor_write;
 mod controller;
-mod step_model_type;
-mod write_params;
+pub(crate) mod step_model_type;
+pub(crate) mod write_params;
 mod writer;
 
+pub use actor_read::ActorRead;
 pub use actor_write::{ActorWrite, StepGeomItem};
 pub use controller::StepController;
 pub use step_model_type::StepModelType;

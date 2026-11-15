@@ -14,7 +14,7 @@ use crate::transfer_brep::result_from_shape;
 use super::helpers::{
     collect_by_type, collect_by_type_avoiding, direct_children, get_nmssr_for_group, has_geometry,
     is_manifold_shape, make_compound_of, merge_info_for_nm, same_shape, separate_shape_to_solo_vertex,
-    shape_mapper, shells_of_solid, transfer_vertex, transient_result, used_tolerance, StepGeomItem,
+    shape_mapper, shells_of_solid, transient_result, used_tolerance, StepGeomItem,
 };
 use super::ActorWrite;
 use crate::step::control::step_model_type::StepModelType;
@@ -236,14 +236,47 @@ pub(crate) fn transfer_shape(
             };
         }
 
-        let a_shape = x_shape.clone();
-        // XSAlgo_ShapeProcessor residual (`cxx:1150-1166`).
-        let _ = (tol, has_geometry(&a_shape));
+        let mut a_shape = x_shape.clone();
+        // XSAlgo_ShapeProcessor (`cxx:1150-1170`).
+        let mut pmap = std::collections::HashMap::new();
+        crate::xs_algo::ShapeProcessor::set_parameter(
+            "FixShape.Tolerance3d",
+            tol.to_string(),
+            true,
+            &mut pmap,
+        );
+        crate::xs_algo::ShapeProcessor::set_parameter(
+            "FixShape.MaxTolerance3d",
+            params.read_max_precision_val.max(tol).to_string(),
+            true,
+            &mut pmap,
+        );
         if !is_manifold {
-            merge_info_for_nm(fp, None);
+            crate::xs_algo::ShapeProcessor::set_parameter(
+                "FixShape.NonManifold",
+                "1",
+                true,
+                &mut pmap,
+            );
+        }
+        let mut shape_processor = crate::xs_algo::ShapeProcessor::new(pmap);
+        if has_geometry(&a_shape) {
+            a_shape = shape_processor.process_shape(&a_shape, &["FixShape".to_string()]);
+        }
+        if !is_manifold {
+            if let Some(ctx) = shape_processor.get_context() {
+                merge_info_for_nm(fp, Some(ctx as &dyn std::any::Any));
+            }
         }
 
-        let (item, item_tess) = make_topo_ds_to_step(trmode, &a_shape, fp, factors, tol);
+        let (item, item_tess) = make_topo_ds_to_step(
+            trmode,
+            &a_shape,
+            fp,
+            factors,
+            tol,
+            &params,
+        );
 
         if item.is_none() && item_tess.is_none() {
             continue;
@@ -340,88 +373,18 @@ fn make_topo_ds_to_step(
     fp: &FinderProcess,
     factors: &StepDataFactors,
     _tol: f64,
+    params: &crate::step::control::write_params::StepWriteParams,
 ) -> (Option<Arc<StepGeomItem>>, Option<Arc<StepGeomItem>>) {
-    let _ = (fp, factors);
-    match trmode {
-        StepModelType::ManifoldSolidBrep => {
-            // UNPORTED: TopoDSToStep_MakeManifoldSolidBrep / MakeBrepWithVoids
-            // (ActorWrite.cxx:1178-1237). Emit type draft when shape kind matches.
-            match a_shape.shape_type() {
-                ShapeType::Solid => {
-                    let shells = shells_of_solid(a_shape);
-                    if shells.len() > 1 {
-                        // Prefer BrepWithVoids then fall back.
-                        (
-                            Some(Arc::new(StepGeomItem::new("BREP_WITH_VOIDS"))),
-                            None,
-                        )
-                    } else {
-                        (
-                            Some(Arc::new(StepGeomItem::new("MANIFOLD_SOLID_BREP"))),
-                            None,
-                        )
-                    }
-                }
-                ShapeType::Shell => (
-                    Some(Arc::new(StepGeomItem::new("MANIFOLD_SOLID_BREP"))),
-                    None,
-                ),
-                _ => (None, None),
-            }
-        }
-        StepModelType::BrepWithVoids => {
-            if a_shape.shape_type() == ShapeType::Solid {
-                (Some(Arc::new(StepGeomItem::new("BREP_WITH_VOIDS"))), None)
-            } else {
-                (None, None)
-            }
-        }
-        StepModelType::FacetedBrep => {
-            // UNPORTED: TopoDSToStep_FacetedTool::CheckTopoDSShape (cxx:1254-1267).
-            if a_shape.shape_type() == ShapeType::Solid {
-                (Some(Arc::new(StepGeomItem::new("FACETED_BREP"))), None)
-            } else {
-                (None, None)
-            }
-        }
-        StepModelType::FacetedBrepAndBrepWithVoids => {
-            if a_shape.shape_type() == ShapeType::Solid {
-                (
-                    Some(Arc::new(StepGeomItem::new(
-                        "FACETED_BREP_AND_BREP_WITH_VOIDS",
-                    ))),
-                    None,
-                )
-            } else {
-                (None, None)
-            }
-        }
-        StepModelType::ShellBasedSurfaceModel => match a_shape.shape_type() {
-            ShapeType::Solid | ShapeType::Shell | ShapeType::Face => (
-                Some(Arc::new(StepGeomItem::new("SHELL_BASED_SURFACE_MODEL"))),
-                None,
-            ),
-            _ => (None, None),
-        },
-        StepModelType::GeometricCurveSet => {
-            // UNPORTED: TopoDSToStep_MakeGeometricCurveSet (cxx:1360-1365).
-            let mut item = Some(Arc::new(StepGeomItem::new("GEOMETRIC_CURVE_SET")));
-            if a_shape.shape_type() == ShapeType::Compound
-                || a_shape.shape_type() == ShapeType::Vertex
-            {
-                let verts = collect_by_type(a_shape, ShapeType::Vertex);
-                if !verts.is_empty() {
-                    let mut gss = Vec::new();
-                    for v in &verts {
-                        let _ = transfer_vertex(fp, &mut gss, v, factors);
-                    }
-                    item = Some(Arc::new(StepGeomItem::new("GEOMETRIC_CURVE_SET")));
-                }
-            }
-            (item, None)
-        }
-        _ => (None, None),
-    }
+    crate::step::topo_to_step::make_for_mode(
+        trmode,
+        a_shape,
+        fp,
+        factors,
+        params.write_surface_curve_mode,
+        params.write_nonmanifold,
+        0, // WriteTessellated InternalParameters residual
+        params.write_schema,
+    )
 }
 
 fn make_shape_representation(

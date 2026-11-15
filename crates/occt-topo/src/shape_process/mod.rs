@@ -79,6 +79,11 @@ impl ShapeProcessMap {
         self.map.get(&key(s)).map(|(_, new)| new.clone())
     }
 
+    /// Iterate `(original, result)` pairs (`Map` iterator for mergeInfoForNM).
+    pub fn pairs(&self) -> impl Iterator<Item = (&TopoShape, &TopoShape)> {
+        self.map.values().map(|(old, new)| (old, new))
+    }
+
     /// `XSAlgo_ShapeProcessor::MergeShapeTransferInfo`
     /// (`XSAlgo_ShapeProcessor.cxx:133-197`): what the binder bound to
     /// `anOriginalShape` holds after the shape healing, or `None` when the map

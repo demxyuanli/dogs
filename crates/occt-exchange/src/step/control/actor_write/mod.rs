@@ -6,7 +6,7 @@
 //! TransferShape / TransferCompound / TransferSubShape branch structure
 //! follow the cxx.
 
-mod helpers;
+pub(crate) mod helpers;
 mod transfer_compound;
 mod transfer_shape;
 
@@ -152,7 +152,12 @@ impl ActorWrite {
     pub(crate) fn default_axis(&self) -> Arc<GeomItem> {
         let mut slot = self.default_axis.write().unwrap();
         if slot.is_none() {
-            *slot = Some(Arc::new(GeomItem::new("AXIS2_PLACEMENT_3D")));
+            let factors = self.local_factors();
+            *slot = Some(
+                crate::step::geom_to_step::MakeAxis2Placement3d::default_origin(&factors)
+                    .value()
+                    .unwrap_or_else(|| Arc::new(GeomItem::new("AXIS2_PLACEMENT_3D"))),
+            );
         }
         slot.clone().unwrap()
     }
@@ -160,8 +165,9 @@ impl ActorWrite {
     pub(crate) fn ensure_units(&self) {
         let mut model = self.model.write().unwrap();
         if !model.is_initialized_unit() {
-            // XSAlgo_ShapeProcessor::PrepareForTransfer / UnitsMethods residual.
-            model.set_local_length_unit(1.0);
+            crate::xs_algo::ShapeProcessor::prepare_for_transfer();
+            let cascade = crate::xs_algo::get_cascade_length_unit();
+            model.set_local_length_unit(if cascade > 0.0 { cascade } else { 1.0 });
         }
     }
 

@@ -22,11 +22,20 @@ use crate::transfer_brep::result_from_shape;
 
 use super::super::write_params::{StepDataFactors, StepWriteParams};
 
-/// Draft STEP representation item bound into FinderProcess.
+/// STEP representation / topology item bound into FinderProcess.
+///
+/// Carries nested refs and numeric fields so TopoDSToStep makers emit real
+/// geometry trees (CARTESIAN_POINT / DIRECTION / EDGE_CURVE / ...) instead of
+/// bare type-name drafts.
 #[derive(Debug, Clone)]
 pub struct StepGeomItem {
     pub type_name: String,
     pub entity_id: Option<EntityId>,
+    /// Nested STEP items (Init attributes that are entity refs).
+    pub refs: Vec<Arc<StepGeomItem>>,
+    /// Numeric / boolean payload (coords, scale, same_sense as 0/1).
+    pub reals: Vec<f64>,
+    pub name: String,
 }
 
 impl StepGeomItem {
@@ -34,6 +43,9 @@ impl StepGeomItem {
         Self {
             type_name: type_name.into(),
             entity_id: None,
+            refs: Vec::new(),
+            reals: Vec::new(),
+            name: String::new(),
         }
     }
 
@@ -41,7 +53,24 @@ impl StepGeomItem {
         Self {
             type_name: type_name.into(),
             entity_id: Some(id),
+            refs: Vec::new(),
+            reals: Vec::new(),
+            name: String::new(),
         }
+    }
+
+    pub fn with_refs(mut self, refs: Vec<Arc<StepGeomItem>>) -> Self {
+        self.refs = refs;
+        self
+    }
+
+    pub fn with_reals(mut self, reals: Vec<f64>) -> Self {
+        self.reals = reals;
+        self
+    }
+
+    pub fn push_ref(&mut self, r: Arc<StepGeomItem>) {
+        self.refs.push(r);
     }
 
     pub fn as_entity(&self) -> ModelEntity {
@@ -155,9 +184,25 @@ pub fn get_nmssr_for_group(
 
 /// `mergeInfoForNM` (`ActorWrite.cxx:337-370`).
 ///
-/// ShapeProcess_ShapeContext map is UNPORTED; no-op when context absent.
-pub fn merge_info_for_nm(_fp: &FinderProcess, _info: Option<&dyn std::any::Any>) {
-    // UNPORTED: ShapeProcess_ShapeContext face remapping (ActorWrite.cxx:340-369).
+/// Remaps FACE binders from ShapeProcess_ShapeContext::Map originals onto
+/// healed result shapes when a context is supplied.
+pub fn merge_info_for_nm(fp: &FinderProcess, info: Option<&dyn std::any::Any>) {
+    let Some(info) = info else {
+        return;
+    };
+    let Some(ctx) = info.downcast_ref::<occt_topo::shape_process::ShapeProcessShapeContext>() else {
+        return;
+    };
+    for (orig, res) in ctx.map().pairs() {
+        if orig.shape_type() != ShapeType::Face {
+            continue;
+        }
+        let Some(orig_binder) = result_from_shape(fp, orig) else {
+            continue;
+        };
+        let res_mapper = shape_mapper(res.clone());
+        fp.bind(res_mapper, orig_binder);
+    }
 }
 
 /// `separateShapeToSoloVertex` (`ActorWrite.cxx:374-404`).
@@ -183,17 +228,25 @@ pub fn separate_shape_to_solo_vertex(shape: &TopoShape, vertices: &mut Vec<TopoS
 }
 
 /// `transferVertex` (`ActorWrite.cxx:746-776`).
-///
-/// TopoDSToStep_MakeStepVertex is UNPORTED; records a VertexPoint draft.
 pub fn transfer_vertex(
-    _fp: &FinderProcess,
+    fp: &FinderProcess,
     gss: &mut Vec<StepGeomItem>,
-    _shape: &TopoShape,
-    _factors: &StepDataFactors,
+    shape: &TopoShape,
+    factors: &StepDataFactors,
 ) -> bool {
-    // UNPORTED: TopoDSToStep_MakeStepVertex (ActorWrite.cxx:755-773).
-    gss.push(StepGeomItem::new("VERTEX_POINT"));
-    true
+    use occt_topo::shape::Vertex;
+    let Some(v) = Vertex::wrap(shape.clone()) else {
+        return false;
+    };
+    let mut tool = crate::step::topo_to_step::Tool::new(false, 1);
+    let mut mk = crate::step::topo_to_step::MakeStepVertex::new();
+    mk.init(&v, &mut tool, fp, factors, 0);
+    if let Some(item) = mk.value() {
+        gss.push((*item).clone());
+        true
+    } else {
+        false
+    }
 }
 
 pub fn transient_result(item: Arc<dyn std::any::Any + Send + Sync>) -> BinderHandle {

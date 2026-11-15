@@ -1,0 +1,578 @@
+//! `STEPControl_ActorRead::TransferShape` (`STEPControl_ActorRead.cxx:2179-2278`).
+
+use occt_topo::builder::TopoBuilder;
+use occt_topo::shape::TopoShape;
+
+use crate::if_select::graph::EntityId;
+use crate::if_select::interface::Static;
+use crate::transfer::binder::BinderHandle;
+use crate::transfer::process::TransientProcess;
+use crate::transfer_brep::{shape_result_from_binder, ShapeBinder};
+
+use crate::step::control::write_params::StepDataFactors;
+
+use super::ActorRead;
+
+/// `TransferShape` (`cxx:2179-2278`).
+pub(crate) fn transfer_shape(
+    actor: &ActorRead,
+    start: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+    is_manifold: bool,
+    use_trsf: bool,
+) -> Option<BinderHandle> {
+    if start <= 0 {
+        return None;
+    }
+    let ty = actor.type_name(tp, start).to_ascii_uppercase();
+    if ty.is_empty() {
+        return None;
+    }
+
+    let prod_mode = Static::cval("read.step.product.mode").eq_ignore_ascii_case("ON")
+        || Static::ival("read.step.product.mode") != 0;
+
+    // ShapeDefinitionRepresentation when ProductMode != ON (`cxx:2208-2212`).
+    if !prod_mode && ty.contains("SHAPE_DEFINITION_REPRESENTATION") {
+        return old_way(actor, start, tp, factors);
+    }
+
+    if is_product_definition(&ty) {
+        return transfer_product_definition(actor, start, tp, factors, use_trsf);
+    }
+    if ty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+        return transfer_nauo(actor, start, tp, factors);
+    }
+    if ty.contains("SHAPE_REPRESENTATION")
+        && !ty.contains("RELATIONSHIP")
+        && !ty.contains("CONTEXT_DEPENDENT")
+    {
+        return transfer_shape_representation(actor, start, tp, factors, use_trsf);
+    }
+    if ty.contains("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
+        return transfer_cdsr(actor, start, tp, factors);
+    }
+    if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
+        return transfer_srr(actor, start, tp, factors);
+    }
+    if is_geometric_item(&ty) {
+        return transfer_geometric_item(actor, start, tp, factors, is_manifold);
+    }
+    if ty.contains("MAPPED_ITEM") {
+        return transfer_mapped_item(actor, start, tp, factors);
+    }
+    if ty.contains("FACE_SURFACE") || ty.contains("ADVANCED_FACE") {
+        return transfer_face_surface(actor, start, tp, factors);
+    }
+
+    None
+}
+
+fn is_product_definition(ty: &str) -> bool {
+    ty == "PRODUCT_DEFINITION"
+        || (ty.starts_with("PRODUCT_DEFINITION")
+            && !ty.contains("SHAPE")
+            && !ty.contains("RELATIONSHIP")
+            && !ty.contains("CONTEXT"))
+}
+
+fn is_geometric_item(ty: &str) -> bool {
+    const KINDS: &[&str] = &[
+        "FACETED_BREP",
+        "BREP_WITH_VOIDS",
+        "MANIFOLD_SOLID_BREP",
+        "SHELL_BASED_SURFACE_MODEL",
+        "FACETED_BREP_AND_BREP_WITH_VOIDS",
+        "GEOMETRIC_SET",
+        "GEOMETRIC_CURVE_SET",
+        "EDGE_BASED_WIREFRAME_MODEL",
+        "FACE_BASED_SURFACE_MODEL",
+        "TESSELLATED_",
+    ];
+    KINDS.iter().any(|k| ty.contains(k))
+}
+
+fn shape_binder(shape: TopoShape) -> BinderHandle {
+    ShapeBinder::with_shape(shape).as_binder_handle()
+}
+
+/// ProductDefinition TransferEntity (`cxx:617-855`) — graph sharings walk.
+fn transfer_product_definition(
+    actor: &ActorRead,
+    pd: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+    use_trsf: bool,
+) -> Option<BinderHandle> {
+    let graph = tp.graph()?;
+    let mut list_sdr: Vec<EntityId> = Vec::new();
+    let mut list_nauo: Vec<EntityId> = Vec::new();
+    let mut list_aspect: Vec<EntityId> = Vec::new();
+
+    let mut sharings = graph.sharings(pd);
+    sharings.start();
+    while sharings.more() {
+        let sub = sharings.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("PRODUCT_DEFINITION_SHAPE") {
+            collect_sdr_from_pds(actor, tp, sub, &mut list_sdr, &mut list_nauo, &mut list_aspect);
+        } else if ty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+            list_nauo.push(sub);
+        }
+        sharings.next();
+    }
+
+    let read_sa = Static::ival("read.step.shape.aspect") != 0
+        || Static::cval("read.step.shape.aspect").eq_ignore_ascii_case("ON");
+    if !read_sa {
+        list_aspect.clear();
+    }
+    let nb_not_aspect = list_sdr.len();
+    list_sdr.extend(list_aspect);
+
+    let read_assembly = match Static::cval("read.step.assembly.level").to_ascii_lowercase().as_str()
+    {
+        "assembly" => 3,
+        "structure" => 2,
+        "shape" => 4,
+        _ => Static::ival("read.step.assembly.level").max(1),
+    };
+    if read_assembly == 3 || (read_assembly == 2 && !list_nauo.is_empty()) {
+        list_sdr.clear();
+    } else if read_assembly == 4 {
+        list_nauo.clear();
+    }
+
+    if list_sdr.is_empty() && list_nauo.is_empty() {
+        return None;
+    }
+
+    let bld = TopoBuilder::new();
+    let mut compound = bld.make_compound_of(&[]).0;
+    let mut result1: Option<TopoShape> = None;
+    let mut nb_components = 0i32;
+
+    for nauo in &list_nauo {
+        let binder = if tp.find(*nauo).is_none() {
+            transfer_nauo(actor, *nauo, tp, factors)
+        } else {
+            tp.find(*nauo)
+        };
+        if let Some(sh) = shape_result_from_binder(binder.as_deref()) {
+            result1 = Some(sh.clone());
+            bld.add(&mut compound, &sh);
+            nb_components += 1;
+        }
+    }
+
+    let read_srr = Static::cval("read.step.shape.relationship").eq_ignore_ascii_case("ON")
+        || Static::ival("read.step.shape.relationship") != 0;
+
+    for (i, sdr) in list_sdr.iter().enumerate() {
+        let rep = used_representation(actor, tp, *sdr);
+        let Some(rep) = rep else {
+            continue;
+        };
+        let use_this_trsf = use_trsf && i < nb_not_aspect;
+        let binder = if tp.find(rep).is_none() {
+            transfer_shape_representation(actor, rep, tp, factors, use_this_trsf)
+        } else {
+            tp.find(rep)
+        };
+        if i >= nb_not_aspect {
+            // Aspect already bound — skip hybrid SA path when bound (`cxx:791-794`).
+            if binder.as_ref().is_some_and(|b| b.has_result()) {
+                continue;
+            }
+        }
+        if let Some(sh) = shape_result_from_binder(binder.as_deref()) {
+            result1 = Some(sh.clone());
+            bld.add(&mut compound, &sh);
+        }
+        if read_srr && i < nb_not_aspect {
+            if let Some(new_r) =
+                transfer_related_srr(actor, tp, rep, use_this_trsf, factors, &mut compound)
+            {
+                result1 = Some(new_r);
+            }
+        }
+    }
+
+    let children = occt_topo::topo_tools::children_keep_orientation(&compound);
+    let shbinder = if (children.len() as i32 - nb_components) == 1 && nb_components == 0 {
+        shape_binder(result1.unwrap_or(compound))
+    } else {
+        shape_binder(compound)
+    };
+    tp.bind(pd, shbinder.clone());
+    Some(shbinder)
+}
+
+fn collect_sdr_from_pds(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    pds: EntityId,
+    list_sdr: &mut Vec<EntityId>,
+    list_nauo: &mut Vec<EntityId>,
+    list_aspect: &mut Vec<EntityId>,
+) {
+    let Some(graph) = tp.graph() else {
+        return;
+    };
+    let ics = match Static::cval("read.step.shape.repr").to_ascii_lowercase().as_str() {
+        "all" => 1,
+        "abrepsolid" => 2,
+        "manifoldsurface" => 3,
+        "geometricallyboundedsurface" => 4,
+        "facetedbrep" => 5,
+        "edgebasedwireframe" => 6,
+        "geometricallyboundedwireframe" => 7,
+        _ => Static::ival("read.step.shape.repr").max(1),
+    };
+    let mut delta = 100i32;
+    let nb0 = list_sdr.len();
+
+    let mut sharings = graph.sharings(pds);
+    sharings.start();
+    while sharings.more() {
+        let sub = sharings.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("SHAPE_DEFINITION_REPRESENTATION") {
+            if ics == 1 {
+                list_sdr.push(sub);
+            } else {
+                let rep = used_representation(actor, tp, sub).unwrap_or(sub);
+                let i_diff = (find_shape_repr_type(actor, tp, rep) - ics).abs();
+                if i_diff < delta {
+                    list_sdr.truncate(nb0);
+                    delta = i_diff;
+                }
+                if i_diff <= delta {
+                    list_sdr.push(sub);
+                }
+            }
+        } else if ty.contains("SHAPE_ASPECT") {
+            // getListSDR residual — collect SDR via property_definition sharings.
+            collect_aspect_sdr(actor, tp, sub, list_aspect);
+        } else if ty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+            list_nauo.push(sub);
+        }
+        sharings.next();
+    }
+}
+
+fn collect_aspect_sdr(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    sa: EntityId,
+    list: &mut Vec<EntityId>,
+) {
+    let ty = actor.type_name(tp, sa).to_ascii_uppercase();
+    if ty.contains("DATUM_FEATURE") {
+        return;
+    }
+    let Some(graph) = tp.graph() else {
+        return;
+    };
+    let mut sharings = graph.sharings(sa);
+    sharings.start();
+    while sharings.more() {
+        let sub = sharings.value();
+        let sty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if sty.contains("GEOMETRIC_TOLERANCE") {
+            return;
+        }
+        sharings.next();
+    }
+    let mut sharings = graph.sharings(sa);
+    sharings.start();
+    while sharings.more() {
+        let prop = sharings.value();
+        let pty = actor.type_name(tp, prop).to_ascii_uppercase();
+        if !pty.contains("PROPERTY_DEFINITION") {
+            sharings.next();
+            continue;
+        }
+        if let Some(g2) = tp.graph() {
+            let mut s2 = g2.sharings(prop);
+            s2.start();
+            while s2.more() {
+                let sdr = s2.value();
+                if actor
+                    .type_name(tp, sdr)
+                    .to_ascii_uppercase()
+                    .contains("SHAPE_DEFINITION_REPRESENTATION")
+                {
+                    list.push(sdr);
+                }
+                s2.next();
+            }
+        }
+        sharings.next();
+    }
+}
+
+fn find_shape_repr_type(actor: &ActorRead, tp: &TransientProcess, start: EntityId) -> i32 {
+    let ty = actor.type_name(tp, start).to_ascii_uppercase();
+    if ty.contains("ADVANCED_BREP_SHAPE_REPRESENTATION") {
+        2
+    } else if ty.contains("MANIFOLD_SURFACE_SHAPE_REPRESENTATION") {
+        3
+    } else if ty.contains("GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION") {
+        4
+    } else if ty.contains("FACETED_BREP_SHAPE_REPRESENTATION") {
+        5
+    } else if ty.contains("EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION") {
+        6
+    } else if ty.contains("GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION") {
+        7
+    } else {
+        8
+    }
+}
+
+fn used_representation(actor: &ActorRead, tp: &TransientProcess, sdr: EntityId) -> Option<EntityId> {
+    let graph = tp.graph()?;
+    let mut shareds = graph.shareds(sdr);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("SHAPE_REPRESENTATION") || ty.contains("REPRESENTATION") {
+            return Some(sub);
+        }
+        shareds.next();
+    }
+    None
+}
+
+fn transfer_nauo(
+    actor: &ActorRead,
+    nauo: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    // Find related ProductDefinition via shareds and transfer it.
+    let graph = tp.graph()?;
+    let mut shareds = graph.shareds(nauo);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if is_product_definition(&ty) {
+            let binder = if tp.find(sub).is_none() {
+                transfer_product_definition(actor, sub, tp, factors, false)
+            } else {
+                tp.find(sub)
+            };
+            if let Some(b) = binder {
+                tp.bind(nauo, b.clone());
+                return Some(b);
+            }
+        }
+        shareds.next();
+    }
+    None
+}
+
+fn transfer_shape_representation(
+    actor: &ActorRead,
+    sr: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+    use_trsf: bool,
+) -> Option<BinderHandle> {
+    let mut local = *factors;
+    actor.prepare_units(Some(sr), tp, &mut local);
+
+    let graph = tp.graph()?;
+    let bld = TopoBuilder::new();
+    let mut parts: Vec<TopoShape> = Vec::new();
+    let mut shareds = graph.shareds(sr);
+    shareds.start();
+    while shareds.more() {
+        let item = shareds.value();
+        let ty = actor.type_name(tp, item).to_ascii_uppercase();
+        if ty.contains("AXIS2_PLACEMENT") {
+            shareds.next();
+            continue;
+        }
+        let binder = if tp.find(item).is_none() {
+            actor.transfer_shape(item, tp, &local, true, use_trsf)
+        } else {
+            tp.find(item)
+        };
+        if let Some(sh) = shape_result_from_binder(binder.as_deref()) {
+            parts.push(sh);
+        }
+        shareds.next();
+    }
+
+    let shape = if parts.is_empty() {
+        return None;
+    } else if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        bld.make_compound_of(&parts).0
+    };
+    let binder = shape_binder(shape);
+    tp.bind(sr, binder.clone());
+    Some(binder)
+}
+
+fn transfer_cdsr(
+    actor: &ActorRead,
+    cdsr: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    // ContextDependentShapeRepresentation: transfer related representation + SRR.
+    let graph = tp.graph()?;
+    let mut shareds = graph.shareds(cdsr);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
+            return transfer_srr(actor, sub, tp, factors);
+        }
+        if ty.contains("SHAPE_REPRESENTATION") {
+            return transfer_shape_representation(actor, sub, tp, factors, false);
+        }
+        shareds.next();
+    }
+    None
+}
+
+fn transfer_srr(
+    actor: &ActorRead,
+    srr: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    let trsf = actor.compute_srrwt(srr, tp, factors);
+    let graph = tp.graph()?;
+    let mut reps: Vec<EntityId> = Vec::new();
+    let mut shareds = graph.shareds(srr);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("SHAPE_REPRESENTATION") || ty.contains("REPRESENTATION") {
+            reps.push(sub);
+        }
+        shareds.next();
+    }
+    let mut shape: Option<TopoShape> = None;
+    for rep in reps {
+        if let Some(b) = transfer_shape_representation(actor, rep, tp, factors, false) {
+            if let Some(sh) = shape_result_from_binder(Some(b.as_ref())) {
+                shape = Some(sh);
+            }
+        }
+    }
+    let mut shape = shape?;
+    if let Some(t) = trsf {
+        if t.form() != occt_core::gp::TrsfForm::Identity {
+            if let Ok(copy) = occt_topo::shape_ops::transformed_copy(&shape, &t) {
+                shape = copy;
+            }
+        }
+    }
+    let binder = shape_binder(shape);
+    tp.bind(srr, binder.clone());
+    Some(binder)
+}
+
+fn transfer_geometric_item(
+    actor: &ActorRead,
+    ent: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+    _is_manifold: bool,
+) -> Option<BinderHandle> {
+    // StepToTopoDS translators residual without typed entity payload.
+    // Bind void ShapeBinder with warning so the actor chain stays consistent.
+    let _ = (actor, factors);
+    if let Some(existing) = tp.find(ent) {
+        return Some(existing);
+    }
+    let binder = ShapeBinder::new().as_binder_handle();
+    binder.add_warning("GeometricRepresentationItem TransferEntity residual without typed STEP payload");
+    tp.bind(ent, binder.clone());
+    Some(binder)
+}
+
+fn transfer_mapped_item(
+    actor: &ActorRead,
+    ent: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    // MappedItem: transfer mapped representation from shareds.
+    let graph = tp.graph()?;
+    let mut shareds = graph.shareds(ent);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("REPRESENTATION_MAP") || ty.contains("SHAPE_REPRESENTATION") {
+            if let Some(b) = transfer_shape_representation(actor, sub, tp, factors, false) {
+                tp.bind(ent, b.clone());
+                return Some(b);
+            }
+        }
+        shareds.next();
+    }
+    None
+}
+
+fn transfer_face_surface(
+    actor: &ActorRead,
+    ent: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    transfer_geometric_item(actor, ent, tp, factors, true)
+}
+
+fn transfer_related_srr(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    rep: EntityId,
+    _use_trsf: bool,
+    factors: &StepDataFactors,
+    compound: &mut TopoShape,
+) -> Option<TopoShape> {
+    let graph = tp.graph()?;
+    let bld = TopoBuilder::new();
+    let mut last: Option<TopoShape> = None;
+    let mut sharings = graph.sharings(rep);
+    sharings.start();
+    while sharings.more() {
+        let sub = sharings.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
+            if let Some(b) = transfer_srr(actor, sub, tp, factors) {
+                if let Some(sh) = shape_result_from_binder(Some(b.as_ref())) {
+                    bld.add(compound, &sh);
+                    last = Some(sh);
+                }
+            }
+        }
+        sharings.next();
+    }
+    last
+}
+
+fn old_way(
+    actor: &ActorRead,
+    start: EntityId,
+    tp: &TransientProcess,
+    factors: &StepDataFactors,
+) -> Option<BinderHandle> {
+    // OldWay SDR path (`cxx:1636+`) — transfer UsedRepresentation.
+    let rep = used_representation(actor, tp, start)?;
+    transfer_shape_representation(actor, rep, tp, factors, false)
+}

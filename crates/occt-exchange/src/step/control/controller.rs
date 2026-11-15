@@ -8,6 +8,9 @@ use crate::if_select::model::{EmptyModel, InterfaceModel, NamedProtocol, Protoco
 use crate::transfer::actor::{ActorOfFinderProcess, ActorOfTransientProcess};
 use crate::xs_control::{Controller, ControllerBase, SessionNamedItem, XsWorkSession};
 
+use crate::step_select::StepSelectWorkLibrary;
+
+use super::actor_read::ActorRead;
 use super::actor_write::ActorWrite;
 use super::step_model_type::StepModelType;
 
@@ -23,10 +26,10 @@ impl StepController {
         Static::init_standards();
         init_step_statics();
 
-        base.library = None::<Arc<dyn WorkLibrary>>; // StepSelect_WorkLibrary residual
+        base.library = Some(Arc::new(StepSelectWorkLibrary::new(true)) as Arc<dyn WorkLibrary>);
         base.protocol = Some(Arc::new(NamedProtocol::new("step")) as Arc<dyn Protocol>);
         base.adaptor_write = Some(ActorWrite::new().as_arc());
-        base.adaptor_read = None; // STEPControl_ActorRead residual
+        base.adaptor_read = Some(ActorRead::new(None).as_arc());
 
         base.set_mode_write(0, 4);
         base.set_mode_write_help(0, "AsIs");
