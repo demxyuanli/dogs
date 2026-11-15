@@ -402,9 +402,10 @@ pub fn perform_free_wire(
     }
 
     // `cxx:386-392` `FixDegenerated`, `cxx:400-406` `FixNotchedEdges`,
-    // `cxx:412-424` `FixTails`, `cxx:428-443` `FixSelfIntersection` and
+    // `cxx:414-420` `FixTails`, `cxx:428-443` `FixSelfIntersection` and
     // `cxx:448-452` `FixLacking` all return false on a null face; their guards
-    // are cited in the doc comment above.
+    // are cited in the doc comment above. `FixTails` itself is ported in
+    // `wire_fix/notched/tails.rs` for face-ready callers.
 
     // `cxx:462-470`: the per-edge `FixVertexTolerance(edge, Face())` that runs
     // unconditionally ("TEMPORARILY without special mode").

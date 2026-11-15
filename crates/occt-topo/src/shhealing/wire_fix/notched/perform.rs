@@ -1,5 +1,6 @@
 use super::super::*;
 use super::statics::*;
+use super::fix_tails;
 
 
 /// First wire round of `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:365-480`).
@@ -7,18 +8,11 @@ use super::statics::*;
 /// `FixLackingMode` and `FixSelfIntersectionMode` are forced off for this
 /// round (`cxx:369-374`) and restored only for the post-seam round.
 ///
-/// `FixTails` (`ShapeFix_Wire.cxx:414`) makes no change on this path. The gate
-/// is `myFixTailMode != 0`; the IGES DE default is
-/// `DEIGES_Parameters.cxx:69` `FixTailMode = FixMode::FixOrNot = -1`, so the
-/// call IS made, but `FixTails` opens with
-/// `if (myMaxTailWidth < 0 || !IsReady()) return false;`
-/// (`ShapeFix_Wire.cxx:4317-4320`) and `myMaxTailWidth` is
-/// `ctx->RealVal("MaxTailWidth", -1)` (`ShapeProcess_OperLibrary.cxx:861`) from
-/// `DE_ShapeFixParameters.hxx:79` `MaxTailWidth = FixMode::FixOrNot = -1`. The
-/// STEP DE default is `FixTailMode = FixMode::NotFix = 0`
-/// (`DE_ShapeFixParameters.hxx:77`, `DESTEP_Parameters.cxx:92-95`), so STEP
-/// does not even call. Either way the pass is behaviourally absent, which is
-/// why `FixTails` is intentionally not ported.
+/// `FixTails` (`ShapeFix_Wire.cxx:414-420`) is gated by `myFixTailMode != 0`.
+/// STEP keeps `FixTailMode = 0` (`DE_ShapeFixParameters.hxx:77`); IGES keeps
+/// `-1` but `MaxTailWidth = -1`, so the body returns false at
+/// `ShapeFix_Wire.cxx:4317`. The algorithm is ported in `tails.rs` and runs
+/// when a caller sets a non-zero mode and a non-negative width.
 ///
 /// The singularity sub-branch (`ShapeFix_Wire.cxx:673-863`) runs here, after
 /// `FixAddPCurve` reports `DONE2`. The STEP path `check_pcurves_and_shift`
@@ -236,6 +230,18 @@ pub fn perform_wire_first_round(
         status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
     }
+    // `ShapeFix_Wire::Perform` (`cxx:414-420`): FixTails, then FixShifted.
+    if modes.fix_tail_mode != 0
+        && fix_tails(
+            wire,
+            modes.max_tail_angle_sine,
+            modes.max_tail_width,
+            SHAPE_FIX_MAX_TOLERANCE,
+        )
+    {
+        status.fixed = true;
+        let _ = fix_shifted_wire(wire, face);
+    }
     // `ShapeFix_Wire::Perform` (`ShapeFix_Wire.cxx:462-470`): face overload,
     // not `CheckVertexTolerance(edge)` with `checkAll=true`.
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
@@ -266,11 +272,11 @@ pub struct WireSecondRoundStatus {
 /// `cxx:513-520` forces `FixSmall`, `FixConnected`, `FixEdgeCurves`, and
 /// `FixDegenerated` off, then calls `ShapeFix_Wire::Perform`. With those
 /// modes off, `Perform` (`ShapeFix_Wire.cxx:297-482`) still runs FixReorder,
-/// FixNotchedEdges (`FixTailMode` is 0, `cxx:400`), FixSelfIntersection
-/// (`myClosedMode` is true, `cxx:171` and `cxx:428`) followed by another
-/// `FixReorder` (`cxx:441`), FixLacking (`cxx:448`), and
-/// `FixVertexTolerance(edge, face)` (`cxx:462-470`).
-/// `FixTails` stays off.
+/// FixNotchedEdges (`FixTailMode` is 0 on STEP, `cxx:400`), FixTails when
+/// `FixTailMode != 0` (`cxx:414`), FixSelfIntersection (`myClosedMode` is
+/// true, `cxx:171` and `cxx:428`) followed by another `FixReorder`
+/// (`cxx:441`), FixLacking (`cxx:448`), and `FixVertexTolerance(edge, face)`
+/// (`cxx:462-470`).
 pub fn perform_wire_second_round(
     wire: &mut Wire,
     face: &Face,
@@ -282,6 +288,17 @@ pub fn perform_wire_second_round(
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
         && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, SHAPE_FIX_MAX_TOLERANCE)
+    {
+        status.fixed = true;
+        let _ = fix_shifted_wire(wire, face);
+    }
+    if modes.fix_tail_mode != 0
+        && fix_tails(
+            wire,
+            modes.max_tail_angle_sine,
+            modes.max_tail_width,
+            SHAPE_FIX_MAX_TOLERANCE,
+        )
     {
         status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
@@ -394,6 +411,16 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
         && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, precision)
+    {
+        fixed = true;
+    }
+    if modes.fix_tail_mode != 0
+        && fix_tails(
+            wire,
+            modes.max_tail_angle_sine,
+            modes.max_tail_width,
+            precision.max(SHAPE_FIX_MAX_TOLERANCE),
+        )
     {
         fixed = true;
     }

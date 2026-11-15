@@ -149,14 +149,19 @@ pub fn check_pcurves_and_shift(wire: &mut Wire, face: &Face, preci: f64, modes: 
     {
         let _ = fix_shifted_wire(wire, face);
     }
-    // `ShapeFix_Wire::Perform` (`cxx:412`): FixTails under
-    // `myFixTailMode != 0`. The STEP DE default is
-    // `DE_ShapeFixParameters.hxx:77` `FixTailMode = FixMode::NotFix = 0`
-    // (`DESTEP_Parameters.cxx:92-95`), so OCCT skips this pass in the STEP
-    // read-in and porting it here would deviate. Intentionally absent. (The
-    // IGES DE default is `-1`, so IGES does call `FixTails`, but its body
-    // returns false at `ShapeFix_Wire.cxx:4317` because `MaxTailWidth` is `-1`;
-    // see `perform_wire_first_round` below.)
+    // `ShapeFix_Wire::Perform` (`cxx:414-420`): FixTails under
+    // `myFixTailMode != 0`. STEP keeps mode 0; IGES keeps `-1` with
+    // `MaxTailWidth = -1` so the body returns false. Algorithm in `tails.rs`.
+    if modes.fix_tail_mode != 0
+        && super::fix_tails(
+            wire,
+            modes.max_tail_angle_sine,
+            modes.max_tail_width,
+            SHAPE_FIX_MAX_TOLERANCE,
+        )
+    {
+        let _ = fix_shifted_wire(wire, face);
+    }
     // `ShapeFix_Wire::Perform` (`cxx:428-443`): FixSelfIntersection under
     // `NeedFix(myFixSelfIntersectionMode, myClosedMode)`; `FixSelfIntersectionMode`
     // is "-1" (`STEPControl_Controller.cxx:238`), so with `myClosedMode = true`
