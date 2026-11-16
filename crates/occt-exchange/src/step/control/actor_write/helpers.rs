@@ -36,6 +36,9 @@ pub struct StepGeomItem {
     /// Numeric / boolean payload (coords, scale, same_sense as 0/1).
     pub reals: Vec<f64>,
     pub name: String,
+    /// OwnParams text when known (`Part` / `ContextTool` drafts). `#N` inside
+    /// are remapped via [`ModelEntity::shared`] at WriteFile time.
+    pub args: Vec<String>,
 }
 
 impl StepGeomItem {
@@ -46,6 +49,7 @@ impl StepGeomItem {
             refs: Vec::new(),
             reals: Vec::new(),
             name: String::new(),
+            args: Vec::new(),
         }
     }
 
@@ -56,6 +60,7 @@ impl StepGeomItem {
             refs: Vec::new(),
             reals: Vec::new(),
             name: String::new(),
+            args: Vec::new(),
         }
     }
 
@@ -66,6 +71,11 @@ impl StepGeomItem {
 
     pub fn with_reals(mut self, reals: Vec<f64>) -> Self {
         self.reals = reals;
+        self
+    }
+
+    pub fn with_args(mut self, args: Vec<String>) -> Self {
+        self.args = args;
         self
     }
 
@@ -256,17 +266,493 @@ pub fn transient_result(item: Arc<dyn std::any::Any + Send + Sync>) -> BinderHan
 }
 
 pub fn typed_geom_item(binder: &BinderHandle) -> Option<StepGeomItem> {
+    geom_item_arc(binder).map(|a| (*a).clone())
+}
+
+/// Binder result as shared `StepGeomItem` (preserves Arc identity for dedup).
+pub fn geom_item_arc(binder: &BinderHandle) -> Option<Arc<StepGeomItem>> {
     let simple = binder
         .as_any()
         .downcast_ref::<SimpleBinderOfTransient>()?;
     let res = simple.result()?;
-    if let Some(item) = res.downcast_ref::<StepGeomItem>() {
-        return Some(item.clone());
+    if let Ok(item) = Arc::downcast::<StepGeomItem>(res.clone()) {
+        return Some(item);
     }
     if let Some(ent) = res.downcast_ref::<ModelEntity>() {
-        return Some(StepGeomItem::new(ent.type_name.clone()));
+        return Some(Arc::new(StepGeomItem::new(ent.type_name.clone())));
     }
     None
+}
+
+/// Parse `#N` / `(#N)` entity pointers out of a STEP draft argument.
+pub fn extract_hash_refs(arg: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let bytes = arg.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i > start {
+                if let Ok(n) = std::str::from_utf8(&bytes[start..i])
+                    .unwrap_or("")
+                    .parse::<usize>()
+                {
+                    out.push(n);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Build `StepGeomItem` graphs from draft rows. Local `#N` (1-based index into
+/// `drafts`) become `refs`; ids in `external` remap out-of-band entities
+/// (APPLICATION_CONTEXT, ShapeRepresentation).
+pub fn draft_pairs_to_geom_items(
+    drafts: &[(String, Vec<String>)],
+    external: &std::collections::HashMap<usize, Arc<StepGeomItem>>,
+) -> Vec<Arc<StepGeomItem>> {
+    let mut by_id: std::collections::HashMap<usize, Arc<StepGeomItem>> =
+        std::collections::HashMap::new();
+    let mut items = Vec::with_capacity(drafts.len());
+    for (i, (type_name, args)) in drafts.iter().enumerate() {
+        let id = i + 1;
+        let mut refs = Vec::new();
+        for arg in args {
+            for n in extract_hash_refs(arg) {
+                if let Some(r) = by_id.get(&n) {
+                    refs.push(r.clone());
+                } else if let Some(r) = external.get(&n) {
+                    refs.push(r.clone());
+                } else {
+                    refs.push(Arc::new(StepGeomItem::with_id("EXTERNAL_REF", n as i32)));
+                }
+            }
+        }
+        let item = Arc::new(
+            StepGeomItem::new(type_name.clone())
+                .with_refs(refs)
+                .with_args(args.clone()),
+        );
+        by_id.insert(id, item.clone());
+        items.push(item);
+    }
+    items
+}
+
+pub fn part_drafts_to_geom_items(
+    drafts: &[crate::step::construct::PartDraft],
+    external: &std::collections::HashMap<usize, Arc<StepGeomItem>>,
+) -> Vec<Arc<StepGeomItem>> {
+    let pairs: Vec<(String, Vec<String>)> = drafts
+        .iter()
+        .map(|d| (d.type_name.clone(), d.args.clone()))
+        .collect();
+    draft_pairs_to_geom_items(&pairs, external)
+}
+
+/// Depth-first AddWithRefs with Arc-pointer dedup so shared children
+/// (APPLICATION_CONTEXT, Product, ...) are added once.
+pub fn add_geom_item_with_refs(
+    model: &crate::if_select::interface::SharedModelTable,
+    item: &Arc<StepGeomItem>,
+    seen: &mut std::collections::HashMap<*const StepGeomItem, i32>,
+) -> i32 {
+    let key = Arc::as_ptr(item);
+    if let Some(&n) = seen.get(&key) {
+        return n;
+    }
+    let shared: Vec<i32> = item
+        .refs
+        .iter()
+        .map(|r| add_geom_item_with_refs(model, r, seen))
+        .collect();
+    let mut ent = item.as_entity();
+    ent.shared = shared;
+    let n = model.add_entity(ent);
+    seen.insert(key, n);
+    n
+}
+
+/// Walk a binder next-chain and AddWithRefs every `StepGeomItem` result.
+pub fn commit_binder_chain_to_model(
+    model: &crate::if_select::interface::SharedModelTable,
+    binder: &BinderHandle,
+) {
+    let mut seen = std::collections::HashMap::new();
+    let mut cur = Some(binder.clone());
+    while let Some(b) = cur {
+        if let Some(item) = geom_item_arc(&b) {
+            let _ = add_geom_item_with_refs(model, &item, &mut seen);
+        }
+        cur = b.next_result();
+    }
+}
+
+/// Remap `#N` in draft args to model entity numbers in `shared` order
+/// (same order as [`extract_hash_refs`] walked when building refs).
+pub fn remap_draft_args(args: &[String], shared: &[i32]) -> String {
+    let mut si = 0usize;
+    let mut out = Vec::with_capacity(args.len());
+    for arg in args {
+        out.push(remap_one_arg(arg, shared, &mut si));
+    }
+    out.join(",")
+}
+
+fn remap_one_arg(arg: &str, shared: &[i32], si: &mut usize) -> String {
+    let bytes = arg.as_bytes();
+    let mut i = 0;
+    let mut s = String::with_capacity(arg.len());
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i > start {
+                if let Some(&n) = shared.get(*si) {
+                    s.push('#');
+                    s.push_str(&n.to_string());
+                    *si += 1;
+                } else {
+                    s.push('#');
+                    s.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or("0"));
+                }
+            } else {
+                s.push('#');
+            }
+        } else {
+            s.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    s
+}
+
+fn format_step_real(v: f64) -> String {
+    if v == 0.0 {
+        return "0.".into();
+    }
+    let mut s = format!("{v}");
+    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push('.');
+    }
+    s
+}
+
+/// Trailing attribute is STEP LOGICAL (same_sense / orientation).
+fn trailing_logical_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "EDGE_CURVE"
+            | "ORIENTED_EDGE"
+            | "SEAM_CURVE"
+            | "ADVANCED_FACE"
+            | "FACE_SURFACE"
+            | "FACE_BOUND"
+            | "FACE_OUTER_BOUND"
+            | "EDGE_LOOP"
+            | "VERTEX_LOOP"
+            | "POLY_LOOP"
+    )
+}
+
+fn format_logical(r: f64) -> String {
+    if r > 0.5 {
+        ".T.".into()
+    } else {
+        ".F.".into()
+    }
+}
+
+/// Physical-file DATA line for one model entity (`StepData` OwnParams stand-in).
+///
+/// Layouts mirror `WriteCtx` / `format.rs` emit strings (VERTEX_POINT, EDGE_*,
+/// FACE_*, shells, ShapeRepresentation, analytic geom).
+pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> String {
+    let ty = item.type_name.as_str();
+    // Complex SELECT / AND instances (rational B-spline surface, unit context).
+    if ty == "COMPLEX_INSTANCE" {
+        let body = remap_draft_args(&item.args, shared);
+        return format!("#{id}={body};\n");
+    }
+    if !item.args.is_empty() {
+        let body = remap_draft_args(&item.args, shared);
+        return format!("#{id}={ty}({body});\n");
+    }
+    if shared.is_empty() && item.reals.is_empty() && item.name.is_empty() {
+        return format!("#{id}={ty}(*);\n");
+    }
+    let name = if item.name.is_empty() {
+        "''".to_string()
+    } else {
+        format!("'{}'", item.name.replace('\'', "''"))
+    };
+    let list_refs = |ids: &[i32]| {
+        format!(
+            "({})",
+            ids.iter()
+                .map(|s| format!("#{s}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let trailing = |reals: &[f64], as_logical: bool| -> Vec<String> {
+        let n = reals.len();
+        reals
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                if as_logical && i + 1 == n {
+                    format_logical(r)
+                } else {
+                    format_step_real(r)
+                }
+            })
+            .collect()
+    };
+    let mut parts: Vec<String> = Vec::new();
+    match ty {
+        "CARTESIAN_POINT" | "DIRECTION" => {
+            parts.push(name);
+            if !item.reals.is_empty() {
+                let coords = item
+                    .reals
+                    .iter()
+                    .map(|r| format_step_real(*r))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                parts.push(format!("({coords})"));
+            } else {
+                parts.push("()".into());
+            }
+        }
+        // RWOrientedEdge: name, *, *, edge_element, orientation
+        "ORIENTED_EDGE" => {
+            parts.push(name);
+            parts.push("*".into());
+            parts.push("*".into());
+            if let Some(&e) = shared.first() {
+                parts.push(format!("#{e}"));
+            }
+            parts.extend(trailing(&item.reals, true));
+        }
+        // name + SET/LIST of entities
+        "EDGE_LOOP"
+        | "VERTEX_LOOP"
+        | "POLY_LOOP"
+        | "CLOSED_SHELL"
+        | "OPEN_SHELL"
+        | "SHELL_BASED_SURFACE_MODEL"
+        | "GEOMETRIC_CURVE_SET"
+        | "GEOMETRIC_SET"
+        | "TESSELLATED_GEOMETRIC_SET"
+        | "TESSELLATED_SHELL"
+        | "TESSELLATED_STRUCTURED_ITEM_LIST" => {
+            parts.push(name);
+            parts.push(list_refs(shared));
+            parts.extend(trailing(&item.reals, false));
+        }
+        // ADVANCED_FACE / FACE_SURFACE: name, (bounds), face_geometry, same_sense
+        "ADVANCED_FACE" | "FACE_SURFACE" => {
+            parts.push(name);
+            if shared.is_empty() {
+                parts.push("()".into());
+            } else if shared.len() == 1 {
+                parts.push("()".into());
+                parts.push(format!("#{}", shared[0]));
+            } else {
+                let (bounds, surf) = shared.split_at(shared.len() - 1);
+                parts.push(list_refs(bounds));
+                parts.push(format!("#{}", surf[0]));
+            }
+            parts.extend(trailing(&item.reals, true));
+        }
+        // BREP_WITH_VOIDS: name, outer, (voids)
+        "BREP_WITH_VOIDS" | "FACETED_BREP_AND_BREP_WITH_VOIDS" => {
+            parts.push(name);
+            if shared.is_empty() {
+                parts.push("$".into());
+                parts.push("()".into());
+            } else {
+                parts.push(format!("#{}", shared[0]));
+                parts.push(list_refs(&shared[1..]));
+            }
+            parts.extend(trailing(&item.reals, false));
+        }
+        // ShapeRepresentationRelationship: name, description, rep_1, rep_2
+        "SHAPE_REPRESENTATION_RELATIONSHIP" => {
+            parts.push(name);
+            parts.push("''".into());
+            for &s in shared {
+                parts.push(format!("#{s}"));
+            }
+        }
+        // ShapeRepresentation*: name, (items), context_of_items
+        _ if is_shape_representation_type(ty) => {
+            parts.push(name);
+            if shared.is_empty() {
+                parts.push("()".into());
+            } else if shared.len() == 1 {
+                parts.push("()".into());
+                parts.push(format!("#{}", shared[0]));
+            } else {
+                let (items, ctx) = shared.split_at(shared.len() - 1);
+                parts.push(list_refs(items));
+                parts.push(format!("#{}", ctx[0]));
+            }
+            parts.extend(trailing(&item.reals, false));
+        }
+        _ => {
+            parts.push(name);
+            for &s in shared {
+                parts.push(format!("#{s}"));
+            }
+            parts.extend(trailing(
+                &item.reals,
+                trailing_logical_type(ty),
+            ));
+        }
+    }
+    format!("#{id}={ty}({});\n", parts.join(","))
+}
+
+/// `WriteCtx` SI scaffolding + OCCT-style unit-bearing geom context complex.
+///
+/// Refs of the returned context are length/angle `SI_UNIT` entities (each
+/// holding a `DIMENSIONAL_EXPONENTS` child), so `AddWithRefs` pulls the full
+/// unit graph. OwnParams body matches
+/// `GEOMETRIC_REPRESENTATION_CONTEXT` ∧ `GLOBAL_UNIT_ASSIGNED_CONTEXT`.
+pub fn make_geom_rep_context_with_units() -> Arc<StepGeomItem> {
+    let len_dim = Arc::new(
+        StepGeomItem::new("DIMENSIONAL_EXPONENTS")
+            .with_args(vec!["1.,0.,0.,0.,0.,0.,0.".into()]),
+    );
+    let ang_dim = Arc::new(
+        StepGeomItem::new("DIMENSIONAL_EXPONENTS")
+            .with_args(vec!["0.,0.,0.,1.,0.,0.,0.".into()]),
+    );
+    // WriteCtx `emit_si_units`: SI_UNIT(#dim,*,.METRE./.RADIAN.)
+    let mut len_unit = StepGeomItem::new("SI_UNIT");
+    len_unit.refs = vec![len_dim];
+    len_unit.args = vec!["#1".into(), "*".into(), ".METRE.".into()];
+    let len_unit = Arc::new(len_unit);
+    let mut ang_unit = StepGeomItem::new("SI_UNIT");
+    ang_unit.refs = vec![ang_dim];
+    ang_unit.args = vec!["#1".into(), "*".into(), ".RADIAN.".into()];
+    let ang_unit = Arc::new(ang_unit);
+
+    let body = "(GEOMETRIC_REPRESENTATION_CONTEXT('','',3) \
+                GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2)) \
+                REPRESENTATION_CONTEXT('',''))"
+        .to_string();
+    let mut ctx = StepGeomItem::new("COMPLEX_INSTANCE");
+    ctx.refs = vec![len_unit, ang_unit];
+    ctx.args = vec![body];
+    Arc::new(ctx)
+}
+
+/// True for ShapeRepresentation subtypes (not Relationship).
+pub fn is_shape_representation_type(ty: &str) -> bool {
+    let u = ty.to_ascii_uppercase();
+    u.contains("SHAPE_REPRESENTATION") && !u.contains("RELATIONSHIP")
+}
+
+/// Append representation context as the last shared ref (`ContextOfItems`).
+pub fn shape_rep_with_context(
+    mut shape_rep: StepGeomItem,
+    items: Vec<Arc<StepGeomItem>>,
+    context: Arc<StepGeomItem>,
+) -> Arc<StepGeomItem> {
+    shape_rep.refs = items;
+    shape_rep.push_ref(context);
+    Arc::new(shape_rep)
+}
+
+/// `ITEM_DEFINED_TRANSFORMATION` OwnParams (`MakeRelationship` axis-pair arm).
+pub fn make_item_defined_transform(
+    ax0: Arc<StepGeomItem>,
+    ax_loc: Arc<StepGeomItem>,
+) -> Arc<StepGeomItem> {
+    let mut idt = StepGeomItem::new("ITEM_DEFINED_TRANSFORMATION");
+    idt.args = vec!["''".into(), "''".into(), "#1".into(), "#2".into()];
+    idt.refs = vec![ax0, ax_loc];
+    Arc::new(idt)
+}
+
+/// `STEPConstruct_Assembly::MakeRelationship` OwnParams graph (`cxx:85-143`).
+///
+/// CDSR → complex SRRWT → (child SR, parent SR, IDT|CTO) and PDS → NAUO →
+/// (relating PD, related PD). `AddWithRefs` / WriteFile emit the full chain.
+pub fn make_assembly_cdsr_ownparams(
+    child_name: &str,
+    child_sr: Arc<StepGeomItem>,
+    parent_sr: Arc<StepGeomItem>,
+    transform: Arc<StepGeomItem>,
+    relating_pd: Arc<StepGeomItem>,
+    related_pd: Arc<StepGeomItem>,
+) -> Arc<StepGeomItem> {
+    let kn = child_name.replace('\'', "''");
+    let mut nauo = StepGeomItem::new("NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+    nauo.args = vec![
+        format!("'{kn}'"),
+        format!("'{kn}'"),
+        "''".into(),
+        "#1".into(),
+        "#2".into(),
+        "$".into(),
+    ];
+    nauo.refs = vec![relating_pd, related_pd];
+    let nauo = Arc::new(nauo);
+
+    let mut pds = StepGeomItem::new("PRODUCT_DEFINITION_SHAPE");
+    pds.args = vec!["''".into(), "''".into(), "#1".into()];
+    pds.refs = vec![nauo];
+    let pds = Arc::new(pds);
+
+    // Draft refs: #1=child SR, #2=parent SR, #3=transform operator.
+    let srr_body = crate::step::construct::format_srrwt_complex(1, 2, 3);
+    let mut srr = StepGeomItem::new("COMPLEX_INSTANCE");
+    srr.args = vec![srr_body];
+    srr.refs = vec![child_sr, parent_sr, transform];
+    let srr = Arc::new(srr);
+
+    let mut cdsr = StepGeomItem::new("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
+    cdsr.args = vec!["#1".into(), "#2".into()];
+    cdsr.refs = vec![srr, pds];
+    Arc::new(cdsr)
+}
+
+/// First ShapeRepresentation-like item on a binder next-chain.
+pub fn shape_representation_from_binder(binder: &BinderHandle) -> Option<Arc<StepGeomItem>> {
+    let mut cur = Some(binder.clone());
+    let mut first = None;
+    while let Some(b) = cur {
+        if let Some(item) = geom_item_arc(&b) {
+            if first.is_none() {
+                first = Some(item.clone());
+            }
+            let u = item.type_name.to_ascii_uppercase();
+            if u.contains("SHAPE_REPRESENTATION")
+                || u.contains("BREP")
+                || u.contains("SURFACE_MODEL")
+                || u.contains("WIREFRAME")
+                || u.contains("GEOMETRICALLY_BOUNDED")
+            {
+                return Some(item);
+            }
+        }
+        cur = b.next_result();
+    }
+    first
 }
 
 pub fn shape_mapper(shape: TopoShape) -> FinderHandle {

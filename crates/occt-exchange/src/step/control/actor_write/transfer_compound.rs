@@ -11,8 +11,10 @@ use crate::transfer::finder::{FinderHandle, ShapeMapper};
 use crate::transfer::process::FinderProcess;
 
 use super::helpers::{
-    direct_children, is_manifold_shape, make_compound_of, shape_mapper, shells_of_solid,
-    transient_result, used_tolerance, StepGeomItem,
+    direct_children, is_manifold_shape, make_assembly_cdsr_ownparams, make_compound_of,
+    make_item_defined_transform, part_drafts_to_geom_items, shape_mapper,
+    shape_rep_with_context, shape_representation_from_binder, shells_of_solid, transient_result,
+    used_tolerance, StepGeomItem,
 };
 use super::ActorWrite;
 use crate::step::control::write_params::StepDataFactors;
@@ -66,12 +68,10 @@ pub(crate) fn transfer_compound(
         rep_item_seq.push(make_compound_of(&free_vertices));
     }
 
-    let shape_rep = Arc::new(StepGeomItem::new("SHAPE_REPRESENTATION"));
     let binder = transient_result(Arc::new(StepGeomItem::with_id(
         "SHAPE_DEFINITION_REPRESENTATION",
         sdr0 as i32,
     )));
-    binder.add_next_result(transient_result(shape_rep.clone()));
 
     let mut item_seq: Vec<Arc<StepGeomItem>> = Vec::new();
     item_seq.push(actor.default_axis());
@@ -112,7 +112,14 @@ pub(crate) fn transfer_compound(
     }
 
     let _tol = used_tolerance(&params, actor.tolerance(), &the_shape);
-    let _ = (item_seq, factors);
+    let _ = factors;
+    // `ShapeRepresentation::SetItems` + ContextOfItems (`ActorWrite.cxx:1729-1890`).
+    let shape_rep = shape_rep_with_context(
+        StepGeomItem::new("SHAPE_REPRESENTATION"),
+        item_seq,
+        actor.geom_rep_context(),
+    );
+    binder.add_next_result(transient_result(shape_rep));
     Some(binder)
 }
 
@@ -139,8 +146,8 @@ pub(crate) fn transfer_sub_shape(
     if actor.group_mode() > 0 {
         let loc = shape.location();
         is_shape_located = !loc.is_identity();
-        // Transformation scale — TopLoc_Location / gp_Trsf residual.
-        scale = 1.0;
+        // `gp_Trsf::ScaleFactor` of the location (`ActorWrite.cxx` TransferSubShape).
+        scale = loc.transformation().scale_factor();
         let ident = occt_core::toploc::TopLocLocation::identity();
         sh0 = shape.located(&ident);
         mapper = shape_mapper(sh0.clone());
@@ -200,13 +207,23 @@ pub(crate) fn transfer_sub_shape(
     }
 
     // Assembly placement (`cxx:1980-2015`) via GeomToStep makers.
+    let ax0 = actor.default_axis();
     let mut mkitem = Assembly::new();
-    if (scale - 1.0).abs() < 1.0e-7 || !params.write_scaling_trsf {
-        let ax = crate::step::geom_to_step::MakeAxis2Placement3d::default_origin(factors)
-            .value()
-            .unwrap_or_else(|| actor.default_axis());
-        *ax1 = Some(ax);
+    let transform = if (scale - 1.0).abs() < 1.0e-7 || !params.write_scaling_trsf {
+        // Axis-pair arm: Ax0 = default; AxLoc from location when placed.
+        let ax_loc = if is_shape_located {
+            let trsf = shape.location().transformation();
+            crate::step::geom_to_step::MakeAxis2Placement3d::from_trsf(&trsf, factors)
+                .value()
+                .unwrap_or_else(|| ax0.clone())
+        } else {
+            crate::step::geom_to_step::MakeAxis2Placement3d::default_origin(factors)
+                .value()
+                .unwrap_or_else(|| ax0.clone())
+        };
+        *ax1 = Some(ax_loc.clone());
         mkitem.init_axes(sdr, sdr0, 0, 0);
+        make_item_defined_transform(ax0.clone(), ax_loc)
     } else {
         if params.write_scaling_trsf {
             if let Some(b) = fp.find(start.as_ref()) {
@@ -217,30 +234,72 @@ pub(crate) fn transfer_sub_shape(
         } else if let Some(b) = fp.find(start.as_ref()) {
             b.add_warning("The shape has a scaling factor, skipped");
         }
-        // Location scale path: identity trsf stand-in until TopLoc scale lands.
-        let trsf = occt_core::gp::GpTrsf::identity();
-        let ax = crate::step::geom_to_step::MakeCartesianTransformationOperator::from_trsf(
+        // Scaled placement: CTO from the location transform (`cxx` TransferSubShape).
+        let trsf = shape.location().transformation();
+        let cto = crate::step::geom_to_step::MakeCartesianTransformationOperator::from_trsf(
             &trsf, factors,
         )
         .value()
         .unwrap_or_else(|| Arc::new(StepGeomItem::new("CARTESIAN_TRANSFORMATION_OPERATOR_3D")));
-        *ax1 = Some(ax);
+        *ax1 = Some(cto.clone());
         mkitem.init_cartesian(sdr, sdr0, 0);
-    }
+        cto
+    };
     mkitem.make_relationship();
+
+    // OwnParams CDSR/IDT|CTO/SRRWT/NAUO/PDS (`MakeRelationship` cxx:85-143).
+    let child_sr = resbind
+        .as_ref()
+        .and_then(|b| shape_representation_from_binder(b))
+        .unwrap_or_else(|| {
+            shape_rep_with_context(
+                StepGeomItem::new("SHAPE_REPRESENTATION"),
+                vec![ax0.clone()],
+                actor.geom_rep_context(),
+            )
+        });
+    let parent_sr = shape_rep_with_context(
+        StepGeomItem::new("SHAPE_REPRESENTATION"),
+        vec![ax0.clone()],
+        actor.geom_rep_context(),
+    );
+    let mut external = std::collections::HashMap::new();
+    external.insert(0usize, child_sr.clone());
+    let part_items = part_drafts_to_geom_items(&part.drafts, &external);
+    let related_pd = part_items
+        .iter()
+        .find(|i| i.type_name == "PRODUCT_DEFINITION")
+        .cloned()
+        .unwrap_or_else(|| Arc::new(StepGeomItem::new("PRODUCT_DEFINITION")));
+    let relating_pd = Arc::new(
+        StepGeomItem::new("PRODUCT_DEFINITION").with_args(vec![
+            "'design'".into(),
+            "''".into(),
+            "$".into(),
+            "$".into(),
+        ]),
+    );
+    let child_name = actor.context.read().unwrap().get_product_name();
+    let cdsr = make_assembly_cdsr_ownparams(
+        &child_name,
+        child_sr,
+        parent_sr,
+        transform,
+        relating_pd,
+        related_pd,
+    );
 
     // Roots for assembly link + part (`cxx:2018-2041`).
     let mut roots: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
-    if let Some(val) = mkitem.item_value() {
-        roots.push(Arc::new(StepGeomItem::new(val.type_name.clone())));
-    }
+    roots.push(cdsr as Arc<dyn std::any::Any + Send + Sync>);
+    let _ = mkitem.item_value(); // keep MakeRelationship draft for nauo_id side effects
     if !iasdr {
         resprod.add_next_result(transient_result(Arc::new(StepGeomItem::with_id(
             "SHAPE_DEFINITION_REPRESENTATION",
             sdr as i32,
         ))));
-        for d in &part.drafts {
-            roots.push(Arc::new(StepGeomItem::new(d.type_name.clone())));
+        for item in &part_items {
+            roots.push(item.clone() as Arc<dyn std::any::Any + Send + Sync>);
         }
     }
     for r in &roots {
