@@ -3,9 +3,22 @@
 use super::super::prelude::*;
 use super::*;
 
+use crate::if_select::interface::Static;
+use crate::step::dim_tol::parse_util::collect_refs_in_args;
+
 /// `read.encoderegularity.angle` (`Interface_StaticStandards.cxx:51`, the
 /// `XSTEP` default `0.01`).
 const ENCODE_REGULARITY_ANGLE: f64 = 0.01;
+
+/// One `NbRootsForTransfer` entry (`STEPControl_Reader.cxx:327-468`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferRoot {
+    /// `ProductDefinition` root (`cxx:363-468`).
+    ProductDefinition(usize),
+    /// Orphan `ManifoldSolidBrep` / `ShellBasedSurfaceModel` when
+    /// `ReadAllShapes == 1` (`cxx:341-361`).
+    OrphanShape(usize),
+}
 
 /// `XSControl_Reader::Shape(num)` -> `XSControl_TransferReader::ShapeResult`
 /// (`XSControl_TransferReader.cxx:447-452`): `ShapeFix::EncodeRegularity(sh,
@@ -61,7 +74,7 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
     // product's named `SHAPE_REPRESENTATION`) a second node of its own: it would
     // claim the shared faces of the product's node and carry neither its name nor
     // its styles.
-    let roots = root_product_definitions(&records);
+    let roots = roots_for_transfer(&records);
     if occt_topo::debug_flags::zzstep_dbg() {
         eprintln!(
             "DBG records={} roots={} rep_ids={}",
@@ -77,72 +90,92 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
     // transfer processor's bindings).
     let assembly_index = super::read_assembly::AssemblyIndex::new(&records);
     if !roots.is_empty() {
-        for pd in roots {
-            // `TransferEntity(PD)`'s assembly arm (`cxx:713-758`): the product's
-            // shape is the composition of its `NEXT_ASSEMBLY_USAGE_OCCURRENCE`
-            // components, and `STEPCAFControl_Reader` gives each component that
-            // owns geometry its own document label (`cxx:540-557`). Emitting the
-            // per-product nodes keeps the group names an assembly file carries.
-            if assembly_index.has_sub_assemblies(pd) {
-                let mut nodes = Vec::new();
-                super::read_assembly::collect_product_nodes(
-                    &resolver,
-                    &assembly_index,
-                    &records,
-                    &composer,
-                    pd,
-                    None,
-                    &mut nodes,
-                    0,
-                );
-                for node in nodes {
+        for root in roots {
+            match root {
+                TransferRoot::OrphanShape(id) => {
+                    // `TransferEntity(ManifoldSolidBrep|ShellBasedSurfaceModel)`
+                    // when ReadAllShapes appended the orphan (`cxx:341-361`).
+                    match resolver.resolve_shape(id) {
+                        Ok(s) => {
+                            rep_index.insert(id, model.add("", shape_result(s)));
+                        }
+                        Err(e) => resolver.warn(format!("shape #{id}: {e}")),
+                    }
+                }
+                TransferRoot::ProductDefinition(pd) => {
+                    // `TransferEntity(PD)`'s assembly arm (`cxx:713-758`): the product's
+                    // shape is the composition of its `NEXT_ASSEMBLY_USAGE_OCCURRENCE`
+                    // components, and `STEPCAFControl_Reader` gives each component that
+                    // owns geometry its own document label (`cxx:540-557`). Emitting the
+                    // per-product nodes keeps the group names an assembly file carries.
+                    if assembly_index.has_sub_assemblies(pd) {
+                        let mut nodes = Vec::new();
+                        super::read_assembly::collect_product_nodes(
+                            &resolver,
+                            &assembly_index,
+                            &records,
+                            &composer,
+                            pd,
+                            None,
+                            &mut nodes,
+                            0,
+                        );
+                        for node in nodes {
+                            let name = names
+                                .rep_name
+                                .get(&node.rep)
+                                .filter(|n| !n.is_empty())
+                                .cloned()
+                                .or_else(|| {
+                                    names
+                                        .def_name
+                                        .get(&node.pd)
+                                        .filter(|n| !n.is_empty())
+                                        .cloned()
+                                })
+                                .unwrap_or_else(|| composer.name(node.rep));
+                            if occt_topo::debug_flags::zzstep_dbg() {
+                                let n = occt_topo::topo_tools::faces_of(&node.shape).len();
+                                let b = occt_topo::brep_bnd_lib::shape_bnd_box(&node.shape).get();
+                                eprintln!(
+                                    "DBG pd={} rep={} faces={n} name={name} bbox={b:?}",
+                                    node.pd, node.rep
+                                );
+                            }
+                            let index = model.add(&name, shape_result(node.shape));
+                            rep_index.insert(node.rep, index);
+                            rep_index.insert(node.pd, index);
+                        }
+                        continue;
+                    }
+                    // The product's own representation: `GetLabelFromPD`'s
+                    // PDS -> SDR -> `used_representation` chain
+                    // (`STEPCAFControl_Reader.cxx:1552-1770`).
+                    let Some(rep) = product_representation(&records, pd) else {
+                        // A product with neither a representation nor sub-assemblies
+                        // carries no shape at all (`STEPControl_ActorRead.cxx:713-716`).
+                        continue;
+                    };
+                    // `TransferEntity(PD)` with one SDR and no NAUO binds the
+                    // representation's own shape as it is (`cxx:842-848`).
+                    let Some(shape) = composer.rep_shape(rep) else {
+                        continue;
+                    };
+                    if occt_topo::debug_flags::zzstep_dbg() {
+                        let n = occt_topo::topo_tools::faces_of(&shape).len();
+                        eprintln!("DBG pd={pd} rep={rep} faces={n}");
+                    }
                     let name = names
                         .rep_name
-                        .get(&node.rep)
+                        .get(&rep)
                         .filter(|n| !n.is_empty())
                         .cloned()
-                        .or_else(|| {
-                            names.def_name.get(&node.pd).filter(|n| !n.is_empty()).cloned()
-                        })
-                        .unwrap_or_else(|| composer.name(node.rep));
-                    if occt_topo::debug_flags::zzstep_dbg() {
-                        let n = occt_topo::topo_tools::faces_of(&node.shape).len();
-                        let b = occt_topo::brep_bnd_lib::shape_bnd_box(&node.shape).get();
-                        eprintln!(
-                            "DBG pd={} rep={} faces={n} name={name} bbox={b:?}",
-                            node.pd, node.rep
-                        );
-                    }
-                    let index = model.add(&name, shape_result(node.shape));
-                    rep_index.insert(node.rep, index);
-                    rep_index.insert(node.pd, index);
+                        .unwrap_or_else(|| composer.name(rep));
+                    let index = model.add(&name, shape_result(shape));
+                    rep_index.insert(rep, index);
+                    rep_index.insert(pd, index);
                 }
-                continue;
             }
-            // The product's own representation: `GetLabelFromPD`'s
-            // PDS -> SDR -> `used_representation` chain
-            // (`STEPCAFControl_Reader.cxx:1552-1770`).
-            let Some(rep) = product_representation(&records, pd) else {
-                // A product with neither a representation nor sub-assemblies
-                // carries no shape at all (`STEPControl_ActorRead.cxx:713-716`).
-                continue;
-            };
-            // `TransferEntity(PD)` with one SDR and no NAUO binds the
-            // representation's own shape as it is (`cxx:842-848`).
-            let Some(shape) = composer.rep_shape(rep) else { continue };
-            if occt_topo::debug_flags::zzstep_dbg() {
-                let n = occt_topo::topo_tools::faces_of(&shape).len();
-                eprintln!("DBG pd={pd} rep={rep} faces={n}");
-            }
-            let name = names
-                .rep_name
-                .get(&rep)
-                .filter(|n| !n.is_empty())
-                .cloned()
-                .unwrap_or_else(|| composer.name(rep));
-            let index = model.add(&name, shape_result(shape));
-            rep_index.insert(rep, index);
-            rep_index.insert(pd, index);
         }
     } else if !rep_ids.is_empty() {
         // Fallback for a file without a product layer: keep one node per
@@ -185,32 +218,181 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
     Ok((model, warnings))
 }
 
-/// `STEPControl_Reader::NbRootsForTransfer` (`cxx:327-458`): every
-/// `PRODUCT_DEFINITION` that no `NEXT_ASSEMBLY_USAGE_OCCURRENCE` uses as its
-/// `related_product_definition`, in entity order.
-///
-/// **UNPORTED**: the `ReadAllShapes` special case for unshared
-/// `MANIFOLD_SOLID_BREP` / `SHELL_BASED_SURFACE_MODEL` (`cxx:341-363`), gated by
-/// `InternalParameters.ReadAllShapes == 1`, and the
-/// `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` /
-/// `DOCUMENT_PRODUCT_EQUIVALENCE` exclusion (`cxx:365-404`).
-fn root_product_definitions(records: &HashMap<usize, Record>) -> Vec<usize> {
-    let mut related: HashSet<usize> = HashSet::new();
+/// `STEPControl_Reader::NbRootsForTransfer` (`cxx:327-468`): entity-order walk
+/// collecting orphan shapes when `read.step.all.shapes == 1` and product
+/// definitions that are not NAUO-related / PDWAD-excluded / context-filtered.
+fn roots_for_transfer(records: &HashMap<usize, Record>) -> Vec<TransferRoot> {
+    // Ensure the static exists even when StepController was never constructed.
+    let _ = Static::init("read.step.all.shapes", crate::if_select::interface::StaticKind::Integer, "0");
+    let read_all = Static::ival("read.step.all.shapes") == 1;
+
+    // Reverse sharing map: entity id -> ids that reference it (`Graph::Sharings`).
+    let mut sharings: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (&id, rec) in records {
+        let mut refs = collect_refs_in_args(&rec.args);
+        for (_, margs) in &rec.members {
+            refs.extend(collect_refs_in_args(margs));
+        }
+        for r in refs {
+            sharings.entry(r).or_default().push(id);
+        }
+    }
+
+    let mut related_via_nauo: HashSet<usize> = HashSet::new();
     for (_, rec) in records {
         if rec.type_name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
             if let Some(red) = rec.args.get(4).and_then(|a| parse_ref(a)) {
-                related.insert(red);
+                related_via_nauo.insert(red);
             }
         }
     }
-    let mut roots: Vec<usize> = records
-        .iter()
-        .filter(|(_, r)| r.type_name == "PRODUCT_DEFINITION")
-        .map(|(id, _)| *id)
-        .filter(|id| !related.contains(id))
-        .collect();
-    roots.sort_unstable();
+
+    let prod_ctx = Static::cval("read.step.product.context").to_ascii_lowercase();
+    let prod_ctx_mode = match prod_ctx.as_str() {
+        "all" | "" => 1,
+        "design" => 2,
+        "enduser" | "end user" => 3,
+        _ => Static::ival("read.step.product.context").max(1),
+    };
+    let prod_ctx_str = Static::cval("read.step.product.context");
+
+    let mut ids: Vec<usize> = records.keys().copied().collect();
+    ids.sort_unstable();
+    let mut roots = Vec::new();
+
+    for id in ids {
+        let Some(rec) = records.get(&id) else {
+            continue;
+        };
+        let ty = rec.type_name.as_str();
+
+        // `cxx:341-361`: ReadAllShapes orphan MSB / SBSM.
+        if read_all
+            && (ty == "MANIFOLD_SOLID_BREP" || ty == "SHELL_BASED_SURFACE_MODEL")
+            && !sharings.contains_key(&id)
+        {
+            roots.push(TransferRoot::OrphanShape(id));
+        }
+
+        let is_pd = ty == "PRODUCT_DEFINITION"
+            || ty == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS";
+        if !is_pd {
+            continue;
+        }
+
+        // `cxx:365-402`: exclude PDWAD linked through PDF to DocumentProductEquivalence.
+        if ty == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+            && pdwad_excluded_by_document_equivalence(records, &sharings, id, rec)
+        {
+            continue;
+        }
+
+        // `cxx:406-421`: NAUO RelatedProductDefinition drops the PD from roots.
+        if related_via_nauo.contains(&id) {
+            continue;
+        }
+
+        // `cxx:424-448`: ProductContext filter when mode > 1.
+        if prod_ctx_mode > 1 && !product_context_matches(records, id, &prod_ctx_str) {
+            continue;
+        }
+
+        roots.push(TransferRoot::ProductDefinition(id));
+    }
     roots
+}
+
+/// `cxx:365-402`: PDWAD whose formation is shared by a
+/// `DOCUMENT_PRODUCT_EQUIVALENCE` is not a transfer root.
+fn pdwad_excluded_by_document_equivalence(
+    records: &HashMap<usize, Record>,
+    sharings: &HashMap<usize, Vec<usize>>,
+    _pdwad: usize,
+    rec: &Record,
+) -> bool {
+    // OCCT walks `Graph::Shareds(PDWAD)` for PDF; record args carry the same refs.
+    let mut pdf_ids: Vec<usize> = collect_refs_in_args(&rec.args)
+        .into_iter()
+        .filter(|&r| {
+            records
+                .get(&r)
+                .map(|x| x.type_name == "PRODUCT_DEFINITION_FORMATION")
+                .unwrap_or(false)
+        })
+        .collect();
+    for (_, margs) in &rec.members {
+        for r in collect_refs_in_args(margs) {
+            if records
+                .get(&r)
+                .map(|x| x.type_name == "PRODUCT_DEFINITION_FORMATION")
+                .unwrap_or(false)
+            {
+                pdf_ids.push(r);
+            }
+        }
+    }
+    pdf_ids.sort_unstable();
+    pdf_ids.dedup();
+    for pdf in pdf_ids {
+        if let Some(refs) = sharings.get(&pdf) {
+            for &sid in refs {
+                if records
+                    .get(&sid)
+                    .map(|x| x.type_name == "DOCUMENT_PRODUCT_EQUIVALENCE")
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `cxx:424-448`: when `ReadProductContext > 1`, keep PD only if a shared
+/// `PRODUCT_DEFINITION_CONTEXT` life-cycle / name matches the static string.
+fn product_context_matches(
+    records: &HashMap<usize, Record>,
+    pd: usize,
+    want: &str,
+) -> bool {
+    let want_l = want.to_ascii_lowercase();
+    let Some(rec) = records.get(&pd) else {
+        return true;
+    };
+    let mut refs = collect_refs_in_args(&rec.args);
+    for (_, margs) in &rec.members {
+        refs.extend(collect_refs_in_args(margs));
+    }
+    let mut saw_pdc = false;
+    let mut matched = false;
+    for r in refs {
+        let Some(pdc) = records.get(&r) else {
+            continue;
+        };
+        if pdc.type_name != "PRODUCT_DEFINITION_CONTEXT"
+            && !pdc.type_name.contains("PRODUCT_DEFINITION_CONTEXT")
+        {
+            continue;
+        }
+        saw_pdc = true;
+        // Typical args: name / life_cycle_stage as quoted strings (`cxx:441-443`).
+        for a in &pdc.args {
+            let s = a.trim().trim_matches('\'').to_ascii_lowercase();
+            if !s.is_empty() && s == want_l {
+                matched = true;
+                break;
+            }
+        }
+        if matched {
+            break;
+        }
+    }
+    // OCCT: mismatched PDC clears IsRoot; no PDC leaves IsRoot unchanged.
+    if !saw_pdc {
+        return true;
+    }
+    matched
 }
 
 /// The representation a product definition owns:

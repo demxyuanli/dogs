@@ -13,11 +13,11 @@ use super::*;
 /// Both return "no transformation" when the result is the identity
 /// (`cxx:2527`, `cxx:2489`).
 ///
-/// **UNPORTED**: the `PrepareUnits(Rep2)` / restore pair (`cxx:2517-2526`) and
-/// the `PrepareUnits(OrigContext/TargContext)` calls of `ComputeTransformation`
-/// (`cxx:2467-2482`) — the per-representation unit context; the port uses the
-/// file's global factors. Also UNPORTED: the axis-ownership / swapped-axis
-/// warnings of `cxx:2440-2464`.
+/// ActorRead's `ComputeSRRWT` / `ComputeTransformation` (`actor_read/transform.rs`)
+/// already run the `PrepareUnits(Rep2)` / restore pair and axis-ownership /
+/// swapped-axis warnings (`cxx:2440-2482`, `:2517-2526`). This Resolver helper
+/// still uses the file's global factors only (no per-representation
+/// `mySRContext` switch) when assembly composition calls it.
 pub(super) fn compute_srrwt(
     resolver: &Resolver,
     records: &HashMap<usize, Record>,

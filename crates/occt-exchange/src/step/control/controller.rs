@@ -167,6 +167,9 @@ fn init_step_statics() {
     let _ = Static::init("write.step.nonmanifold", StaticKind::Integer, "0");
     let _ = Static::init("read.step.nonmanifold", StaticKind::Integer, "0");
     let _ = Static::init("write.step.vertex.mode", StaticKind::Integer, "0");
+    // `DESTEP_Parameters::ReadAllShapes` / `read.step.all.shapes` (`== 1` enables
+    // orphan MSB/SBSM roots in `NbRootsForTransfer`, `STEPControl_Reader.cxx:341`).
+    let _ = Static::init("read.step.all.shapes", StaticKind::Integer, "0");
     let _ = StepModelType::AsIs; // keep type linked
 }
 
