@@ -422,14 +422,100 @@ impl WriteCtx {
                 }
             }
             SurfKind::Other => {
-                // `GeomToStep_MakeSurface.cxx:78-84`: an unrecognised surface
-                // leaves `done = false`; the caller then builds the
-                // `ADVANCED_FACE` with the surface attribute unset. The port
-                // writes its plane placeholder instead, and never resamples the
-                // surface (a fit is not in OCCT's writer).
+                // `GeomToStep_MakeSurface.cxx` swept / offset arms before
+                // `done = false` (`cxx` revolution / extrusion / offset).
+                if let Some(id) = self.emit_swept_or_offset_surface(surf.as_ref()) {
+                    return id;
+                }
+                // Unrecognised surface: OCCT leaves the face geometry unset;
+                // this writer keeps the plane placeholder (prior port behaviour).
                 self.emit_plane_fallback()
             }
         }
+    }
+
+    /// `SURFACE_OF_REVOLUTION` / `SURFACE_OF_LINEAR_EXTRUSION` / `OFFSET_SURFACE`
+    /// (`GeomToStep_MakeSurface` swept arms).
+    pub(crate) fn emit_swept_or_offset_surface(
+        &mut self,
+        surf: &dyn occt_geom::Surface,
+    ) -> Option<usize> {
+        if surf.is_surface_of_revolution() {
+            if let (Some(basis), Some(axis)) =
+                (surf.revolution_basis_curve(), surf.revolution_axis())
+            {
+                let curve_id = self.emit_curve_entity(basis.as_ref())?;
+                let ax1 = self.emit_ax1(&axis);
+                return Some(self.w.emit(format!(
+                    "SURFACE_OF_REVOLUTION('',#{curve_id},#{ax1})"
+                )));
+            }
+        }
+        if surf.is_surface_of_linear_extrusion() {
+            if let (Some(basis), Some(dir)) =
+                (surf.extrusion_basis_curve(), surf.extrusion_direction())
+            {
+                let curve_id = self.emit_curve_entity(basis.as_ref())?;
+                let did = self.w.add_direction(&dir);
+                return Some(self.w.emit(format!(
+                    "SURFACE_OF_LINEAR_EXTRUSION('',#{curve_id},#{did})"
+                )));
+            }
+        }
+        if let (Some(basis), Some(dist)) =
+            (surf.offset_basis_surface(), surf.offset_distance())
+        {
+            // Recurse through the same emitter used for face surfaces.
+            let basis_id = {
+                // Inline elementary / swept dispatch without a Face handle.
+                if let Some(pln) = basis.gp_pln() {
+                    let ax = self.emit_ax3(&pln.position());
+                    self.w.emit(format!("PLANE('',#{ax})"))
+                } else if let Some(cyl) = basis.gp_cylinder() {
+                    let ax = self.emit_ax3(&cyl.position());
+                    self.w.emit(format!(
+                        "CYLINDRICAL_SURFACE('',#{ax},{})",
+                        step_real(cyl.radius())
+                    ))
+                } else if let Some(cone) = basis.gp_cone() {
+                    let ax = self.emit_ax3(&cone.position());
+                    self.w.emit(format!(
+                        "CONICAL_SURFACE('',#{ax},{},{})",
+                        step_real(cone.radius()),
+                        step_real(cone.semi_angle())
+                    ))
+                } else if let Some(sph) = basis.gp_sphere() {
+                    let ax = self.emit_ax3(sph.position());
+                    self.w.emit(format!(
+                        "SPHERICAL_SURFACE('',#{ax},{})",
+                        step_real(sph.radius())
+                    ))
+                } else if let Some(tor) = basis.gp_torus() {
+                    let ax = self.emit_ax3(tor.position());
+                    self.w.emit(format!(
+                        "TOROIDAL_SURFACE('',#{ax},{},{})",
+                        step_real(tor.major_radius()),
+                        step_real(tor.minor_radius())
+                    ))
+                } else if let Some(id) = self.emit_swept_or_offset_surface(basis.as_ref()) {
+                    id
+                } else {
+                    return None;
+                }
+            };
+            return Some(self.w.emit(format!(
+                "OFFSET_SURFACE('',#{basis_id},{})",
+                step_real(dist)
+            )));
+        }
+        None
+    }
+
+    /// `AXIS1_PLACEMENT` (`GeomToStep_MakeAxis1Placement`).
+    pub(crate) fn emit_ax1(&mut self, ax1: &occt_core::gp::GpAx1) -> usize {
+        let loc = self.w.add_cartesian_point(&ax1.location());
+        let dir = self.w.add_direction(ax1.direction());
+        self.w.emit(format!("AXIS1_PLACEMENT('',#{loc},#{dir})"))
     }
 
     pub(crate) fn emit_ax2(&mut self, ax2: &GpAx2) -> usize {
