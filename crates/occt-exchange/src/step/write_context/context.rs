@@ -360,78 +360,50 @@ impl WriteCtx {
                 }
             }
         }
-        match surface_kind(surf.as_ref()) {
-            SurfKind::Plane => {
-                // `GeomToStep_MakePlane` / `MakeSurface` (`cxx`): write the
-                // `Geom_Plane` Ax3 (`gp_Pln::Position`), not a UV-sampled
-                // `face_plane` origin (infinite UV clamps invent corners).
-                let pln = surf
-                    .gp_pln()
-                    .unwrap_or_else(|| GpPln::new(GpAx3::standard()));
-                let ax = self.emit_ax3(&pln.position());
-                self.w.emit(format!("PLANE('',#{ax})"))
-            }
-            SurfKind::Sphere => {
-                // `GeomToStep_MakeSphericalSurface` / `MakeSurface::from_sphere`.
-                if let Some(sph) = surf.gp_sphere() {
-                    let ax = self.emit_ax3(sph.position());
-                    self.w.emit(format!(
-                        "SPHERICAL_SURFACE('',#{ax},{})",
-                        step_real(sph.radius())
-                    ))
-                } else {
-                    self.emit_plane_fallback()
-                }
-            }
-            SurfKind::Cylinder => {
-                // `GeomToStep_MakeCylindricalSurface` / `MakeSurface::from_cylinder`.
-                if let Some(cyl) = surf.gp_cylinder() {
-                    let ax = self.emit_ax3(&cyl.position());
-                    self.w.emit(format!(
-                        "CYLINDRICAL_SURFACE('',#{ax},{})",
-                        step_real(cyl.radius())
-                    ))
-                } else {
-                    self.emit_plane_fallback()
-                }
-            }
-            SurfKind::Cone => {
-                // `GeomToStep_MakeConicalSurface` / `MakeSurface::from_cone`.
-                if let Some(cone) = surf.gp_cone() {
-                    let ax = self.emit_ax3(&cone.position());
-                    self.w.emit(format!(
-                        "CONICAL_SURFACE('',#{ax},{},{})",
-                        step_real(cone.radius()),
-                        step_real(cone.semi_angle())
-                    ))
-                } else {
-                    self.emit_plane_fallback()
-                }
-            }
-            SurfKind::Torus => {
-                // `GeomToStep_MakeToroidalSurface` / `MakeSurface::from_torus`.
-                if let Some(tor) = surf.gp_torus() {
-                    let ax = self.emit_ax3(tor.position());
-                    self.w.emit(format!(
-                        "TOROIDAL_SURFACE('',#{ax},{},{})",
-                        step_real(tor.major_radius()),
-                        step_real(tor.minor_radius())
-                    ))
-                } else {
-                    self.emit_plane_fallback()
-                }
-            }
-            SurfKind::Other => {
-                // `GeomToStep_MakeSurface.cxx` swept / offset arms before
-                // `done = false` (`cxx` revolution / extrusion / offset).
-                if let Some(id) = self.emit_swept_or_offset_surface(surf.as_ref()) {
-                    return id;
-                }
-                // Unrecognised surface: OCCT leaves the face geometry unset;
-                // this writer keeps the plane placeholder (prior port behaviour).
-                self.emit_plane_fallback()
-            }
+        // `GeomToStep_MakeSurface.cxx` / `MakeSurface::from_surface`: elementary
+        // via `gp_*` type queries (not `surface_kind` sampling — a line of
+        // revolution samples as Cylinder and would never reach the swept arm),
+        // then swept / offset IsKind arms, matching ActorWrite order.
+        if let Some(pln) = surf.gp_pln() {
+            let ax = self.emit_ax3(&pln.position());
+            return self.w.emit(format!("PLANE('',#{ax})"));
         }
+        if let Some(cyl) = surf.gp_cylinder() {
+            let ax = self.emit_ax3(&cyl.position());
+            return self.w.emit(format!(
+                "CYLINDRICAL_SURFACE('',#{ax},{})",
+                step_real(cyl.radius())
+            ));
+        }
+        if let Some(cone) = surf.gp_cone() {
+            let ax = self.emit_ax3(&cone.position());
+            return self.w.emit(format!(
+                "CONICAL_SURFACE('',#{ax},{},{})",
+                step_real(cone.radius()),
+                step_real(cone.semi_angle())
+            ));
+        }
+        if let Some(sph) = surf.gp_sphere() {
+            let ax = self.emit_ax3(sph.position());
+            return self.w.emit(format!(
+                "SPHERICAL_SURFACE('',#{ax},{})",
+                step_real(sph.radius())
+            ));
+        }
+        if let Some(tor) = surf.gp_torus() {
+            let ax = self.emit_ax3(tor.position());
+            return self.w.emit(format!(
+                "TOROIDAL_SURFACE('',#{ax},{},{})",
+                step_real(tor.major_radius()),
+                step_real(tor.minor_radius())
+            ));
+        }
+        if let Some(id) = self.emit_swept_or_offset_surface(surf.as_ref()) {
+            return id;
+        }
+        // Unrecognised surface: OCCT leaves the face geometry unset;
+        // this writer keeps the plane placeholder (prior port behaviour).
+        self.emit_plane_fallback()
     }
 
     /// `SURFACE_OF_REVOLUTION` / `SURFACE_OF_LINEAR_EXTRUSION` / `OFFSET_SURFACE`
