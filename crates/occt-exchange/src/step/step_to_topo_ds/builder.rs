@@ -15,6 +15,7 @@ use occt_topo::shape::{Edge, Face, TopoShape};
 use crate::step::control::write_params::StepDataFactors;
 use crate::step::step_geom::decode_step_geom_handles;
 use crate::step::step_to_geom::{make_curve, make_surface, CurveInput, SurfaceInput};
+use super::NmTool;
 use crate::step::transfer::{parse_ref_list, Record, Resolver};
 use crate::transfer_brep::ShapeBinder;
 
@@ -36,6 +37,10 @@ pub struct Builder {
     precision: f64,
     max_tol: f64,
     warnings: Vec<String>,
+    /// Shared `NMTool` when ActorRead calls `Init(ShellBasedSurfaceModel, ...,
+    /// myNMTool, ...)` (`Builder.cxx:386-388`, `ActorRead.cxx:1837-1843`).
+    /// Absent for Init arms that construct a local `dummyNMTool`.
+    nm_tool: Option<NmTool>,
 }
 
 impl Builder {
@@ -47,6 +52,7 @@ impl Builder {
             precision: 1.0e-7,
             max_tol: 1.0,
             warnings: Vec::new(),
+            nm_tool: None,
         }
     }
 
@@ -56,6 +62,17 @@ impl Builder {
 
     pub fn set_max_tol(&mut self, t: f64) {
         self.max_tol = t;
+    }
+
+    /// Seed shared `NMTool` for `Init(ShellBasedSurfaceModel, ..., NMTool, ...)`.
+    pub fn set_nm_tool(&mut self, nm: NmTool) {
+        self.nm_tool = Some(nm);
+    }
+
+    /// Recover `NMTool` after Init so ActorRead keeps RI / I-DEAS binds
+    /// (`NMTool&` by-ref in `Builder.cxx:386`).
+    pub fn take_nm_tool(&mut self) -> Option<NmTool> {
+        self.nm_tool.take()
     }
 
     pub fn is_done(&self) -> bool {
@@ -104,6 +121,18 @@ impl Builder {
             resolver.precision = self.precision;
         }
         let _ = self.max_tol;
+        // `Builder.cxx:424/438`: TranslateShell.Init(..., NMTool, ...) uses the
+        // same NMTool reference ActorRead passed into Init(SBSM).
+        if let Some(nm) = &self.nm_tool {
+            *resolver.nm_tool.borrow_mut() = nm.clone();
+        }
+    }
+
+    /// Write Resolver NM mutations back when Actor shared `myNMTool`.
+    fn sync_nm_tool_from_resolver(&mut self, resolver: &Resolver<'_>) {
+        if self.nm_tool.is_some() {
+            self.nm_tool = Some(resolver.nm_tool.borrow().clone());
+        }
     }
 
     /// `Init` for a geometric representation item identified by file entity id
@@ -163,6 +192,8 @@ impl Builder {
                 self.error = BuilderError::BuilderOther;
             }
         }
+        // SBSM Init keeps ActorRead.myNMTool up to date (`Builder.cxx:386` NMTool&).
+        self.sync_nm_tool_from_resolver(&resolver);
     }
 
     /// `Init(GeometricSet)` (`cxx:702-897`): compound of mapped elements.
