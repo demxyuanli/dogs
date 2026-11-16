@@ -352,11 +352,17 @@ impl WriteCtx {
         }
         match surface_kind(surf.as_ref()) {
             SurfKind::Plane => {
-                let pln = face_plane(f).unwrap_or_else(|| GpPln::new(GpAx3::standard()));
+                // `GeomToStep_MakePlane` / `MakeSurface` (`cxx`): write the
+                // `Geom_Plane` Ax3 (`gp_Pln::Position`), not a UV-sampled
+                // `face_plane` origin (infinite UV clamps invent corners).
+                let pln = surf
+                    .gp_pln()
+                    .unwrap_or_else(|| GpPln::new(GpAx3::standard()));
+                let pos = pln.position();
                 let ax = self.w.add_axis2_placement_3d(
-                    &pln.location(),
-                    &pln.axis().direction(),
-                    &pln.x_axis().direction(),
+                    &pos.location(),
+                    &pos.direction(),
+                    pos.x_direction(),
                 );
                 self.w.emit(format!("PLANE('',#{ax})"))
             }
