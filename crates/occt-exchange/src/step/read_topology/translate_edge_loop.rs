@@ -11,12 +11,47 @@ impl<'a> Resolver<'a> {
         // connected.
         self.bind_edge_loop_vertices(&items);
         let mut edges = Vec::with_capacity(items.len());
+        // `cxx:219` starts `done = true`; a failed edge with unequal vertices
+        // leaves `done = false` (`cxx:806-810`) and the wire is rejected at
+        // `cxx:832-835`. Equal start/end recovers `done = true` and skips
+        // (`cxx:817-826`) — sphere poles / cone apex with null EdgeGeometry.
+        let mut done = true;
         for &it in &items {
-            let s = self.resolve_shape(it)?;
-            if !s.is_edge() {
-                return Err(format!("#{it}: expected EDGE in EDGE_LOOP"));
+            match self.resolve_shape(it) {
+                Ok(s) if s.is_edge() => {
+                    if done {
+                        // `cxx:813-815`: Add only while still done.
+                        edges.push(Edge(s));
+                    } else if self.oriented_edge_equal_vertices(it) {
+                        // `cxx:817-826` recovery path when a later OE shares
+                        // equal vertices after an earlier hard fail.
+                        done = true;
+                        self.warn(
+                            "FAIL: Edge with equal vertices failed, scipped".into(),
+                        );
+                    }
+                }
+                Ok(_) => {
+                    return Err(format!("#{it}: expected EDGE in EDGE_LOOP"));
+                }
+                Err(_) => {
+                    // `cxx:806-810`: TranslateEdge !IsDone / null edge.
+                    self.warn("FAIL: an Edge not mapped".into());
+                    done = false;
+                    if self.oriented_edge_equal_vertices(it) {
+                        // `cxx:822-825`.
+                        done = true;
+                        self.warn(
+                            "FAIL: Edge with equal vertices failed, scipped".into(),
+                        );
+                    }
+                }
             }
-            edges.push(Edge(s));
+        }
+        if !done {
+            // `cxx:832-835`.
+            self.warn("FAIL:At least one edge failed : wire not done".into());
+            return Err("At least one edge failed : wire not done".into());
         }
         // Keep EDGE_LOOP order for seam SelectForwardSeam (`TranslateEdgeLoop`
         // iterates OrientedEdges in list order; last UpdateEdge wins). Reorder
@@ -25,6 +60,21 @@ impl<'a> Resolver<'a> {
         // `StepToTopoDS_TranslateEdgeLoop.cxx:837`: `W.Closed(BRep_Tool::IsClosed(W))`.
         wire.set_closed(occt_topo::brep_tool::BRepTool::is_closed(&wire));
         Ok(wire)
+    }
+
+    /// `Vs1 == Vs2` on the `EDGE_CURVE` reached from an `ORIENTED_EDGE`
+    /// (`TranslateEdgeLoop.cxx:819-822`).
+    fn oriented_edge_equal_vertices(&self, oe_id: usize) -> bool {
+        let Some((ec_id, _)) = self.oriented_edge_parts(oe_id) else {
+            return false;
+        };
+        let Ok(ec) = self.record(ec_id) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (parse_ref(&ec.args[1]), parse_ref(&ec.args[2])) else {
+            return false;
+        };
+        a == b
     }
 
     /// The `EDGE_CURVE` record an `ORIENTED_EDGE` reaches — following a nested

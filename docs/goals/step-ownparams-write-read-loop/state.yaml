@@ -1,0 +1,247 @@
+# GoalBuddy v2 state.yaml
+version: 2
+
+goal:
+  title: "STEP OwnParams write+read closed loop"
+  slug: "step-ownparams-write-read-loop"
+  kind: specific
+  tranche: "Close ActorWrite↔WriteCtx OwnParams write gaps, then prove write→read roundtrip on existing parity examples through soft wall 2026-11-17 08:00 Asia/Shanghai or full oracle, whichever first."
+  status: active
+  oracle:
+    signal: "occt-exchange cargo check 0 error; actor_writectx assembly/box/elementary parity PASS; write→read roundtrip OwnParams/solid semantics for closed classes; no regression on cone SEAM/EDGE_CURVE."
+    cadence: "narrow check + affected parity example after each Worker package; full oracle set at T999 or soft wall."
+    final_proof: "T999 Judge receipt mapping oracle items, with full_outcome_complete true, or soft-wall incomplete tranche receipt naming next Worker."
+  intake:
+    original_request: "能不能开始一个大的任务，实现完整的闭环，至少任务持续到明天早上8点也行 (chose option 2 write+read)"
+    interpreted_outcome: "Overnight closed loop: STEP OwnParams write alignment then write→read roundtrip proof until oracle or 2026-11-17 08:00 +08."
+    input_shape: specific
+    audience: "project owner (OCCT to Rust STEP exchange port)"
+    authority: approved
+    proof_type: metric
+    completion_proof: "Write-side parity examples PASS; write→read roundtrip for tranche classes; cargo check 0 error; T999 full_outcome_complete or soft-wall receipt."
+    likely_misfire: "String-only OwnParams compare without read path; heuristics/area ratios; new #[test]; stop after write emit; edit unrelated dirty files."
+    blind_spots_considered:
+      - "Swept/offset may lack dedicated fixture; Scout must find smallest same-branch proof."
+      - "Soft wall is pause, not success."
+      - "Unrelated dirty worktree possible; stage only package paths."
+      - "No push; local commit per verified package."
+      - "Code ASCII English only."
+    existing_plan_facts:
+      - "Recent commits: assembly OwnParams, box FACE/EDGE/AXIS, elementary gp_*, cone VReverse/EDGE_CURVE/SEAM, WriteCtx swept/offset emit."
+      - "Examples: actor_writectx_assembly_parity, actor_writectx_box_parity, actor_writectx_elementary_parity."
+      - "OCCT port gates: compile, .cxx control flow, existing baselines, stop when met, no new #[test]."
+      - "Soft wall: 2026-11-17 08:00 Asia/Shanghai."
+    goal_oracle: "cargo check occt-exchange; existing actor_writectx_* parity; write→read roundtrip; no cone/SEAM regression."
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+  goal_pressure_requires_oracle: true
+  no_completion_on_weak_proof: true
+  soft_wall:
+    at: "2026-11-17T08:00:00+08:00"
+    behavior: "pause with incomplete tranche receipt; do not set full_outcome_complete true"
+  slice_policy:
+    max_consecutive_tiny_tasks: 2
+    prefer_vertical_slices: true
+    judge_picks_largest_safe_slice: true
+    worker_completes_whole_slice: true
+
+agents:
+  scout: bundled_not_installed
+  worker: bundled_not_installed
+  judge: bundled_not_installed
+
+visual_board:
+  selected: local
+  local:
+    status: live
+    url: "http://goalbuddy.localhost:41737/step-ownparams-write-read-loop/"
+    command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/step-ownparams-write-read-loop"
+
+active_task: T007
+
+packages: []
+
+tasks:
+  - id: T001
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: high
+    objective: "Map ActorWrite↔WriteCtx OwnParams write gaps vs OCCT .cxx and list existing parity examples / missing swept-offset proof paths."
+    inputs:
+      - "crates/occt-exchange (STEP write WriteCtx / ActorWrite / OwnParams)"
+      - "existing examples actor_writectx_*_parity"
+      - "OCCT STEP write .cxx referenced by current write path"
+      - "docs/goals/step-ownparams-write-read-loop/goal.md"
+    constraints:
+      - "Read-only. Do not edit product code."
+      - "Do not invent new tests; only inventory existing examples and cxx gaps."
+      - "Cite physical file:line and OCCT cxx file:line."
+    expected_output:
+      - "Gap table: entity class, cxx branch, Rust location, status faithful|gap|unported"
+      - "Parity example inventory and what each already proves"
+      - "Largest candidate vertical slices for Judge"
+      - "Side findings only"
+    receipt:
+      result: done
+      executed_by: "goal-scout 5f239b88-2584-4c32-8569-62e1bae9f852"
+      summary: "WriteCtx+ActorWrite emit revolution/extrusion/offset; no swept/offset parity fixture. Shared OCCT gaps: extrusion DIRECTION vs VECTOR; OFFSET missing self_intersect. Elementary/box/assembly write-only OwnParams parity exist."
+      gap_highlights:
+        - "SURFACE_OF_LINEAR_EXTRUSION: gap (DIRECTION vs VECTOR) both writers"
+        - "OFFSET_SURFACE: gap (omit self_intersect) both writers"
+        - "SURFACE_OF_REVOLUTION: faithful schema; proof gap"
+        - "Bounded BSpline: WriteCtx.splines gate vs ActorWrite always"
+        - "RECTANGULAR_TRIMMED_SURFACE / SEAM_CURVE OwnParams / edge-without-3d BSpline fit: unported"
+      largest_slices:
+        - "1. VECTOR + OFFSET self_intersect both writers + swept/offset OwnParams proof"
+        - "2. Extend elementary for write→read"
+        - "3. BoundedSurface dispatch align"
+        - "4. Assembly write→read on actor_writectx_assembly_parity"
+
+  - id: T002
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: high
+    objective: "Map STEP read / assembly readback hooks usable for write→read OwnParams or solid-semantics roundtrip without new #[test]."
+    inputs:
+      - "STEP read_step / assembly read paths"
+      - "T001 gap table"
+      - "existing parity examples"
+    constraints:
+      - "Read-only."
+      - "Prefer extending existing examples over new binaries."
+      - "Roundtrip proof must not rely on StubBopBuilder or fake inputs."
+    expected_output:
+      - "Roundtrip path table: write API → file → read API → compare signal"
+      - "Which classes already have roundtrip vs write-only"
+      - "Blocked classes (missing cxx / missing read)"
+    receipt:
+      result: done
+      executed_by: "goal-scout 9c3317dd-1337-47cd-accf-bb2ed4b8674b"
+      summary: "assembly_placement_parity already write→read. actor_writectx_* write-only. Extrusion write DIRECTION blocks read VECTOR. Recommend extend elementary parity with write_shape_step→read_step SurfaceKind/axis/radius."
+      already_roundtrip:
+        - "examples/assembly_placement_parity.rs"
+        - "step/tests.rs box/sphere/cylinder (#[test] only — extend examples instead)"
+      blocked:
+        - "SURFACE_OF_LINEAR_EXTRUSION write DIRECTION vs read VECTOR"
+        - "OFFSET/swept solids: no example fixture"
+      recommended_first_roundtrip: "extend actor_writectx_elementary_parity with read_step solid-semantics"
+
+  - id: T003
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "From T001+T002, choose the largest safe first Worker vertical slice toward write+read closed loop."
+    expected_output:
+      - "Decision"
+      - "Exact Worker objective for T004"
+      - "allowed_files"
+      - "verify"
+      - "stop_if"
+      - "full_outcome_complete: false unless oracle already true"
+    receipt:
+      result: done
+      executed_by: "goal-judge 8591fe99-bb4f-4a07-991d-837472fda59d"
+      decision: approved
+      full_outcome_complete: false
+      rationale: "Elementary-roundtrip-first over VECTOR-first: option-2 needs proven write→read now; elementary faithful+fixture-ready. VECTOR deferred to next package."
+      worker_objective: "Extend actor_writectx_elementary_parity for OwnParams parity + write_shape_step→read_step SurfaceKind/axis/radius/cone positive semi_angle."
+      next_after_t004: "VECTOR DIRECTION→VECTOR both writers; then swept/offset fixture Scout/Judge"
+
+  - id: T004
+    type: worker
+    assignee: Worker
+    status: blocked
+    reasoning_hint: high
+    objective: "Extend actor_writectx_elementary_parity so cylinder/sphere/cone/torus keep ActorWrite↔WriteCtx OwnParams parity and also prove write_shape_step→read_step SurfaceKind/axis/radius/(cone) positive semi_angle solid-semantics roundtrip without new #[test]."
+    allowed_files:
+      - "crates/occt-exchange/examples/actor_writectx_elementary_parity.rs"
+    verify:
+      - "rtk cargo check --manifest-path crates/occt-exchange/Cargo.toml --offline"
+      - "rtk cargo run --manifest-path crates/occt-exchange/Cargo.toml --offline --example actor_writectx_elementary_parity"
+    stop_if:
+      - "Need product edits outside allowed_files (queue follow-on Worker with cxx cites)"
+      - "Behavior ambiguous vs OCCT .cxx / would invent heuristics or new #[test]"
+      - "Same verify failure twice without new cxx-backed diagnosis"
+      - "Cone SEAM/EDGE_CURVE or prior elementary OwnParams regression"
+      - "Soft wall 2026-11-17 08:00 Asia/Shanghai reached"
+    receipt:
+      result: blocked
+      executed_by: "goal-worker 0b68dad2-347e-4e2e-91e9-ccc1dcf9f23f"
+      summary: "OwnParams PASS×4; cyl+torus roundtrip PASS; sphere+cone model.len=0 on EDGE_CURVE '$'. Partial example edits on disk. Needs translate_edge/loop/face product fix."
+      changed_files:
+        - "crates/occt-exchange/examples/actor_writectx_elementary_parity.rs"
+
+  - id: T006
+    type: judge
+    assignee: Judge
+    status: done
+    objective: "Unblock T004: choose Worker for null EDGE_CURVE TranslateEdge/EdgeLoop/Face recovery + finish elementary roundtrip."
+    receipt:
+      result: done
+      executed_by: "goal-judge 830d2e29-4b4f-47ff-a15b-4ed4a19e5d17"
+      decision: approved
+      full_outcome_complete: false
+      rationale: "Port cxx TranslateEdge Other + EdgeLoop equal-vertex skip + Face EdgeLoop continue; finish elementary example."
+
+  - id: T007
+    type: worker
+    assignee: Worker
+    status: active
+    reasoning_hint: high
+    objective: "Port OCCT null EDGE_CURVE EdgeGeometry handling (TranslateEdge Other; EdgeLoop equal-vertex skip cxx:815-836; Face EdgeLoop fail continue cxx:749-761) and finish actor_writectx_elementary_parity write→read for all four solids."
+    allowed_files:
+      - "crates/occt-exchange/src/step/read_topology/translate_edge.rs"
+      - "crates/occt-exchange/src/step/read_topology/translate_edge_loop.rs"
+      - "crates/occt-exchange/src/step/read_topology/translate_face.rs"
+      - "crates/occt-exchange/examples/actor_writectx_elementary_parity.rs"
+    verify:
+      - "rtk cargo check --manifest-path crates/occt-exchange/Cargo.toml --offline"
+      - "rtk cargo run --manifest-path crates/occt-exchange/Cargo.toml --offline --example actor_writectx_elementary_parity"
+    stop_if:
+      - "Need edits outside allowed_files"
+      - "Would invent heuristics / new #[test] instead of cxx branches"
+      - "Same verify failure twice without new cxx-backed diagnosis"
+      - "Cylinder/torus roundtrip or prior elementary OwnParams / cone SEAM regression"
+      - "Soft wall 2026-11-17 08:00 Asia/Shanghai reached"
+    receipt: null
+
+  - id: T005
+    type: pm
+    assignee: PM
+    status: queued
+    objective: "After each verified Worker package: local commit package paths only, update board, queue next Scout/Judge/Worker until oracle or soft wall; never push."
+    constraints:
+      - "Commit only when package gates green."
+      - "No push."
+      - "Do not mark goal done without T999."
+    expected_output:
+      - "Package entries in packages[]"
+      - "Next active_task"
+    receipt: null
+
+  - id: T999
+    type: judge
+    assignee: Judge
+    status: queued
+    reasoning_hint: high
+    objective: "Audit Goal Oracle: write parity + write→read roundtrip + no regression; set full_outcome_complete true only if all oracle items proven; if soft wall hit, record incomplete tranche and next Worker."
+    expected_output:
+      - "Oracle item map"
+      - "full_outcome_complete true|false"
+      - "soft_wall_hit true|false"
+      - "next_task_if_incomplete"
+    receipt: null

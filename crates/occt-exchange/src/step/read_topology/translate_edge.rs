@@ -36,11 +36,14 @@ impl<'a> Resolver<'a> {
 
         let start_ref = parse_ref(&rec.args[1]).ok_or("EDGE_CURVE: bad start ref")?;
         let end_ref = parse_ref(&rec.args[2]).ok_or("EDGE_CURVE: bad end ref")?;
-        // `cxx:275-280`: null EdgeGeometry -> AddFail + TranslateEdgeOther.
+        // `cxx:275-280`: null EdgeGeometry -> AddFail + TranslateEdgeOther
+        // (done=false / non-mapped). Do not invent geometry; callers
+        // (`TranslateEdgeLoop` equal-vertex skip, `TranslateFace` continue)
+        // recover so FixPeriodicDegenerated / FixMissingSeam can rebuild.
         let curve_ref = match parse_ref(&rec.args[3]) {
             Some(r) => r,
             None => {
-                self.warn(" Geom Curve in EdgeCurve is equal to 0".into());
+                self.warn("FAIL: Geom Curve in EdgeCurve is equal to 0".into());
                 return Err("EDGE_CURVE: Geom Curve in EdgeCurve is equal to 0".into());
             }
         };
@@ -118,6 +121,8 @@ impl<'a> Resolver<'a> {
                 v1.set_tolerance(t1);
                 v2.set_tolerance(t2);
 
+                // `TP->AddFail` / `TP->AddWarning` (`TranslateEdge.cxx:68-117`).
+                let mut fail = |msg: String| self.warn(format!("FAIL:{msg}"));
                 let mut warn = |msg: String| self.warn(msg);
                 let mut bind_vend = |vend: usize, shape: &TopoShape| {
                     self.vertex_bind.borrow_mut().insert(vend, shape.clone());
@@ -131,6 +136,7 @@ impl<'a> Resolver<'a> {
                     last,
                     last_ref,
                     &mut bind_vend,
+                    &mut fail,
                     &mut warn,
                 ) {
                     MakeFromCurve3dEdge::Edge(e) => e,

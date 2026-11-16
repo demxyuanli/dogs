@@ -128,18 +128,31 @@ impl<'a> Resolver<'a> {
                 }
                 continue;
             }
-            let mut s = self.resolve_shape(b)?;
-            if !s.is_wire() {
-                return Err(format!("#{b}: expected wire in face bounds"));
+            // `cxx:692-742`: EdgeLoop arm — fail is AddFail + continue so the
+            // face stays live for FixPeriodicDegenerated / FixMissingSeam
+            // (sphere poles / cone apex after null-geometry edges were skipped).
+            match self.resolve_shape(b) {
+                Ok(mut s) if s.is_wire() => {
+                    wire_bound_oris.push(s.orientation());
+                    // Bound orientation is already on the wire from
+                    // `resolve_outer_bound`. A reversed `Face_Surface` (or
+                    // negative-major torus) flips it again so the stored wire
+                    // matches CAS.CADE (`cxx:714-723`).
+                    if !same_sense_val {
+                        s.reverse();
+                    }
+                    wires.push(Wire(s));
+                }
+                Ok(_) | Err(_) => {
+                    // `cxx:733`: AddFail; `cxx:741`: continue.
+                    self.warn("FAIL: EdgeLoop not mapped to TopoDS".into());
+                    // `cxx:737-740`: OuterBound missing is still only a warning.
+                    if self.bound_is_face_outer_bound(b) {
+                        self.warn("No Outer Bound : Face not done".into());
+                    }
+                    continue;
+                }
             }
-            wire_bound_oris.push(s.orientation());
-            // Bound orientation is already on the wire from `resolve_outer_bound`.
-            // A reversed `Face_Surface` (or negative-major torus) flips it again
-            // so the stored wire matches CAS.CADE (`cxx:714-723`).
-            if !same_sense_val {
-                s.reverse();
-            }
-            wires.push(Wire(s));
         }
         // Kept for `TranslateEdgeLoop` MakePCurve / mode arms (`cxx:261-267`,
         // `:576`) after `make_face` takes ownership of `surface`.
@@ -168,10 +181,9 @@ impl<'a> Resolver<'a> {
         // `ShapeFix_Face::Perform`'s face mode set (`ShapeFix_Face.hxx:285-295`).
         let face_modes =
             occt_topo::shhealing::ShapeFixFaceModes::from_parameters(&self.shape_fix_parameters);
-        // `aSavPreci = Precision()` (`ShapeFix_Face.cxx:363`) survives until
-        // `cxx:700-701`; `wire_preci` is the value the first and second wire
-        // rounds actually run at (`cxx:386-397`).
-        let mut wire_preci = self.shape_fix_parameters.tolerance_3d;
+        // `aSavPreci = Precision()` (`ShapeFix_Face.cxx:363`) — Actor / file
+        // uncertainty (`self.precision`), not the DE bag's default 1e-6.
+        let mut wire_preci = self.precision;
         // Associate each wire edge's SURFACE_CURVE pcurve with this face's
         // surface (`BRep_Builder::UpdateEdge(edge, pcurve, face, tol)`).
         let face_ori = face.0.orientation();
@@ -227,8 +239,14 @@ impl<'a> Resolver<'a> {
             // points disagree with the 3D curve beyond the read precision; the
             // dropped pcurve is re-projected by `ShapeFix_Edge::FixAddPCurve`
             // in the `ShapeFix` pass below (OCCT's `XSAlgo` pipeline).
+            // `CheckPCurves` (`cxx:105-177`): `sbwd->IsSeam(i)` per edge.
             for e in &loop_edges {
-                occt_topo::shhealing::xsalgo_check_pcurve(e, &face, self.precision);
+                let seam = loop_edges
+                    .iter()
+                    .filter(|o| o.0.shape_addr() == e.0.shape_addr())
+                    .count()
+                    >= 2;
+                occt_topo::shhealing::xsalgo_check_pcurve_seam(e, &face, self.precision, seam);
             }
             // `ShapeFix_Face::Perform`'s first wire round
             // (`ShapeFix_Face.cxx:363-480`). `aSavPreci = Precision()`
@@ -510,6 +528,13 @@ impl<'a> Resolver<'a> {
             }
             _ => true,
         }
+    }
+
+    /// `aFaceBound->IsKind(STANDARD_TYPE(StepShape_FaceOuterBound))` (`cxx:737`).
+    fn bound_is_face_outer_bound(&self, bound_id: usize) -> bool {
+        self.record(bound_id)
+            .map(|r| r.type_name == "FACE_OUTER_BOUND")
+            .unwrap_or(false)
     }
 }
 
