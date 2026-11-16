@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use crate::step::construct::unit_context::UnitContext;
 use crate::step::dim_tol::parse_util::{opt_ref, req_str, type_upper};
 use crate::step::transfer::Record;
 
@@ -31,8 +32,13 @@ pub struct ValidationProp {
     pub name: String,
     pub description: Option<String>,
     pub kind: ValidationPropKind,
+    /// Raw measure value before unit scale (inventory only).
     pub real_value: Option<f64>,
+    /// `MeasureRepresentationItem` entity id for `GetPropReal` scaling.
+    pub measure_item: Option<usize>,
     pub point: Option<(f64, f64, f64)>,
+    /// Representation context id for centroid length scaling (`GetPropPnt`).
+    pub context: Option<usize>,
     pub of_shape: Option<usize>,
 }
 
@@ -106,7 +112,9 @@ impl ValidationProps {
                 description: desc,
                 kind,
                 real_value: None,
+                measure_item: None,
                 point: None,
+                context: None,
                 of_shape,
             };
             // Follow sharings via records that reference this PD.
@@ -116,20 +124,89 @@ impl ValidationProps {
         !self.props.is_empty()
     }
 
-    /// `GetPropReal` (`cxx`) — first matching real for kind.
-    pub fn get_prop_real(&self, kind: ValidationPropKind) -> Option<f64> {
-        self.props
-            .iter()
-            .find(|p| p.kind == kind)
-            .and_then(|p| p.real_value)
+    /// Inventory helper: first matching kind, scaled via `GetPropReal` when a
+    /// measure item was captured (`cxx:687-761`).
+    pub fn get_prop_real(
+        &self,
+        records: &HashMap<usize, Record>,
+        kind: ValidationPropKind,
+        local_length: f64,
+    ) -> Option<(f64, bool)> {
+        let prop = self.props.iter().find(|p| p.kind == kind)?;
+        if let Some(item) = prop.measure_item {
+            return Self::get_prop_real_item(records, item, local_length);
+        }
+        let val = prop.real_value?;
+        let is_area = kind == ValidationPropKind::Area;
+        Some((val, is_area))
     }
 
-    /// `GetPropPnt` (`cxx`) — centroid point.
-    pub fn get_prop_pnt(&self) -> Option<(f64, f64, f64)> {
-        self.props
+    /// `GetPropReal` (`cxx:687-761`) — scale area/volume measure by unit factors.
+    pub fn get_prop_real_item(
+        records: &HashMap<usize, Record>,
+        item_id: usize,
+        local_length: f64,
+    ) -> Option<(f64, bool)> {
+        let item = records.get(&item_id)?;
+        if !type_upper(&item.type_name).contains("MEASURE_REPRESENTATION_ITEM")
+            && !item
+                .members
+                .iter()
+                .any(|(t, _)| type_upper(t).contains("MEASURE_REPRESENTATION_ITEM"))
+        {
+            return None;
+        }
+        let (raw, measure_name, unit_id) = measure_with_unit_parts(item)?;
+        let scale = unit_scale_factor(records, unit_id, local_length);
+        let val = raw * scale;
+        let name = measure_name.to_ascii_uppercase();
+        if name.contains("AREA_MEASURE") {
+            Some((val, true))
+        } else if name.contains("VOLUME_MEASURE") {
+            Some((val, false))
+        } else {
+            // OCCT returns false for unrecognized measure names (`cxx:752-758`).
+            None
+        }
+    }
+
+    /// Inventory centroid; scales with context length factor when available
+    /// (`GetPropPnt` `cxx:765-819`).
+    pub fn get_prop_pnt(
+        &self,
+        records: &HashMap<usize, Record>,
+        local_length: f64,
+    ) -> Option<(f64, f64, f64)> {
+        let prop = self
+            .props
             .iter()
-            .find(|p| p.kind == ValidationPropKind::Centroid)
-            .and_then(|p| p.point)
+            .find(|p| p.kind == ValidationPropKind::Centroid)?;
+        let (x, y, z) = prop.point?;
+        if let Some(ctx) = prop.context {
+            return Self::get_prop_pnt_item(records, x, y, z, Some(ctx), local_length);
+        }
+        Some((x, y, z))
+    }
+
+    /// `GetPropPnt` length scaling via GUAC on the representation context
+    /// (`cxx:789-815`).
+    pub fn get_prop_pnt_item(
+        records: &HashMap<usize, Record>,
+        x: f64,
+        y: f64,
+        z: f64,
+        context_id: Option<usize>,
+        local_length: f64,
+    ) -> Option<(f64, f64, f64)> {
+        let mut pos = (x, y, z);
+        if let Some(cid) = context_id {
+            let mut unit = UnitContext::default();
+            if unit.compute_factors_context(records, cid, local_length) == 0 && unit.has_length() {
+                let lf = unit.length_factor();
+                pos = (pos.0 * lf, pos.1 * lf, pos.2 * lf);
+            }
+        }
+        Some(pos)
     }
 
     /// `FindTarget` (`cxx:93-369`) — record-graph stand-in.
@@ -483,12 +560,25 @@ fn scrape_repr_items(records: &HashMap<usize, Record>, repr: usize, prop: &mut V
     let Some(rec) = records.get(&repr) else {
         return;
     };
+    // Representation context is typically arg[2] (`cxx:789` Context).
+    if prop.context.is_none() {
+        prop.context = opt_ref(rec.args.get(2).map(String::as_str));
+    }
     let items = crate::step::dim_tol::parse_util::ref_or_list(rec.args.get(1).map(String::as_str));
     for item in items {
         if let Some(irec) = records.get(&item) {
+            let ity = type_upper(&irec.type_name);
+            if ity.contains("MEASURE_REPRESENTATION_ITEM")
+                || irec
+                    .members
+                    .iter()
+                    .any(|(t, _)| type_upper(t).contains("MEASURE_REPRESENTATION_ITEM"))
+            {
+                prop.measure_item = Some(item);
+            }
             scrape_measure_literal(irec, prop);
             // Cartesian point for centroid.
-            if type_upper(&irec.type_name).contains("CARTESIAN_POINT") {
+            if ity.contains("CARTESIAN_POINT") {
                 let coords: Vec<f64> = irec
                     .args
                     .iter()
@@ -517,6 +607,151 @@ fn scrape_repr_items(records: &HashMap<usize, Record>, repr: usize, prop: &mut V
             }
         }
     }
+}
+
+/// Parse MRI measure value / name / unit ref for `GetPropReal`.
+fn measure_with_unit_parts(item: &Record) -> Option<(f64, String, usize)> {
+    // MEASURE_REPRESENTATION_ITEM ( name, MEASURE_WITH_UNIT(...), unit ) or
+    // MEASURE_REPRESENTATION_ITEM ( name, VALUE_MEASURE(v), #unit ).
+    for a in &item.args {
+        if let Some(v) = measure_paren_value(a) {
+            let name = measure_paren_name(a).unwrap_or_default();
+            let unit = item
+                .args
+                .iter()
+                .rev()
+                .find_map(|x| opt_ref(Some(x.as_str())))
+                .or_else(|| {
+                    item.members
+                        .iter()
+                        .flat_map(|(_, m)| m.iter())
+                        .rev()
+                        .find_map(|x| opt_ref(Some(x.as_str())))
+                })?;
+            return Some((v, name, unit));
+        }
+    }
+    for (_, margs) in &item.members {
+        for a in margs {
+            if let Some(v) = measure_paren_value(a) {
+                let name = measure_paren_name(a).unwrap_or_default();
+                let unit = margs
+                    .iter()
+                    .rev()
+                    .find_map(|x| opt_ref(Some(x.as_str())))
+                    .or_else(|| {
+                        item.args
+                            .iter()
+                            .rev()
+                            .find_map(|x| opt_ref(Some(x.as_str())))
+                    })?;
+                return Some((v, name, unit));
+            }
+        }
+    }
+    None
+}
+
+fn measure_paren_name(arg: &str) -> Option<String> {
+    let open = arg.find('(')?;
+    Some(arg[..open].trim().trim_matches('\'').to_string())
+}
+
+/// Unit scale for `GetPropReal` (`cxx:706-740`).
+fn unit_scale_factor(
+    records: &HashMap<usize, Record>,
+    unit_id: usize,
+    local_length: f64,
+) -> f64 {
+    let Some(unit) = records.get(&unit_id) else {
+        return 1.0;
+    };
+    let ty = type_upper(&unit.type_name);
+    // DerivedUnit: product of lengthFactor^exponent (`cxx:707-722`).
+    if ty.contains("DERIVED_UNIT")
+        || unit
+            .members
+            .iter()
+            .any(|(t, _)| type_upper(t).contains("DERIVED_UNIT"))
+    {
+        let mut scale = 1.0;
+        for (nu, exp) in derived_unit_elements(records, unit) {
+            let mut ctx = UnitContext::default();
+            if ctx.compute_factors_named_unit(records, nu, local_length) == 0 && ctx.has_length() {
+                scale *= ctx.length_factor().powf(exp);
+            }
+        }
+        return scale;
+    }
+    // NamedUnit: AreaFactor / VolumeFactor (`cxx:726-738`).
+    let mut ctx = UnitContext::default();
+    if ctx.compute_factors_named_unit(records, unit_id, local_length) != 0 {
+        return 1.0;
+    }
+    if ctx.has_area() {
+        return ctx.area_factor();
+    }
+    if ctx.has_volume() {
+        return ctx.volume_factor();
+    }
+    1.0
+}
+
+fn derived_unit_elements(
+    records: &HashMap<usize, Record>,
+    unit: &Record,
+) -> Vec<(usize, f64)> {
+    let mut out = Vec::new();
+    // DERIVED_UNIT ( (#due1,#due2,...) ) or args listing element refs.
+    let mut due_refs: Vec<usize> = Vec::new();
+    for a in &unit.args {
+        due_refs.extend(crate::step::dim_tol::parse_util::ref_or_list(Some(a.as_str())));
+    }
+    for (_, margs) in &unit.members {
+        for a in margs {
+            due_refs.extend(crate::step::dim_tol::parse_util::ref_or_list(Some(a.as_str())));
+        }
+    }
+    due_refs.sort_unstable();
+    due_refs.dedup();
+    for due_id in due_refs {
+        let Some(due) = records.get(&due_id) else {
+            continue;
+        };
+        if !type_upper(&due.type_name).contains("DERIVED_UNIT_ELEMENT")
+            && !due
+                .members
+                .iter()
+                .any(|(t, _)| type_upper(t).contains("DERIVED_UNIT_ELEMENT"))
+        {
+            continue;
+        }
+        let nu = due
+            .args
+            .iter()
+            .find_map(|a| opt_ref(Some(a.as_str())))
+            .or_else(|| {
+                due.members
+                    .iter()
+                    .flat_map(|(_, m)| m.iter())
+                    .find_map(|a| opt_ref(Some(a.as_str())))
+            });
+        let exp = due
+            .args
+            .iter()
+            .find_map(|a| a.trim().trim_end_matches('.').parse::<f64>().ok())
+            .or_else(|| {
+                due.members
+                    .iter()
+                    .flat_map(|(_, m)| m.iter())
+                    .find_map(|a| a.trim().trim_end_matches('.').parse::<f64>().ok())
+            })
+            .unwrap_or(1.0);
+        if let Some(nu) = nu {
+            out.push((nu, exp));
+        }
+    }
+    out
 }
 
 fn scrape_measure_literal(rec: &Record, prop: &mut ValidationProp) {
