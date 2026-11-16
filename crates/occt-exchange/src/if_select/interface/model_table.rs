@@ -794,3 +794,129 @@ impl InterfaceModel for ModelTable {
         self
     }
 }
+
+fn intern_type_name(s: &str) -> &'static str {
+    Box::leak(s.to_owned().into_boxed_str())
+}
+
+/// Growable model behind `Arc<dyn InterfaceModel>` for write-session
+/// `AddWithRefs` (`Interface_InterfaceModel::AddWithRefs`). Interior
+/// mutability so `FinderProcess` can hold the same handle ActorWrite fills.
+#[derive(Default)]
+pub struct SharedModelTable {
+    inner: Mutex<ModelTable>,
+    /// Interned type names (`&'static`) so `InterfaceModel::type_name` can
+    /// return `&str` without holding the entity lock (IGES + STEP write).
+    type_names: Mutex<Vec<&'static str>>,
+}
+
+impl std::fmt::Debug for SharedModelTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nb = self
+            .inner
+            .lock()
+            .map(|m| m.nb_entities())
+            .unwrap_or(0);
+        f.debug_struct("SharedModelTable")
+            .field("nb_entities", &nb)
+            .finish()
+    }
+}
+
+impl SharedModelTable {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(ModelTable::new()),
+            type_names: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn as_arc(self) -> Arc<dyn InterfaceModel> {
+        Arc::new(self)
+    }
+
+    fn record_type_name(&self, num: i32, name: &'static str) {
+        if num <= 0 {
+            return;
+        }
+        if let Ok(mut names) = self.type_names.lock() {
+            let idx = (num as usize) - 1;
+            if names.len() <= idx {
+                names.resize(idx + 1, "");
+            }
+            names[idx] = name;
+        }
+    }
+
+    /// `AddEntity` (`cxx:586-605`).
+    pub fn add_entity(&self, ent: ModelEntity) -> i32 {
+        let name = intern_type_name(&ent.type_name);
+        let num = self
+            .inner
+            .lock()
+            .map(|mut m| m.add_entity(ent))
+            .unwrap_or(0);
+        self.record_type_name(num, name);
+        num
+    }
+
+    /// `AddWithRefs` (`cxx:652-692`).
+    pub fn add_with_refs(&self, ent: ModelEntity, level: i32, listall: bool) {
+        let Ok(mut m) = self.inner.lock() else {
+            return;
+        };
+        let before = m.nb_entities();
+        m.add_with_refs(ent, level, listall);
+        let after = m.nb_entities();
+        let mut added = Vec::new();
+        for n in (before + 1)..=after {
+            if let Some(e) = m.value(n) {
+                added.push((n, intern_type_name(&e.type_name)));
+            }
+        }
+        drop(m);
+        for (n, name) in added {
+            self.record_type_name(n, name);
+        }
+    }
+
+    pub fn nb_entities(&self) -> i32 {
+        self.inner
+            .lock()
+            .map(|m| m.nb_entities())
+            .unwrap_or(0)
+    }
+
+    /// Snapshot of entity `num` (1-based) for WriteFile / dump.
+    pub fn entity_snapshot(&self, num: i32) -> Option<(String, Vec<i32>, EntityHandle)> {
+        let m = self.inner.lock().ok()?;
+        let e = m.value(num)?;
+        Some((e.type_name.clone(), e.shared.clone(), e.handle.clone()))
+    }
+}
+
+impl InterfaceModel for SharedModelTable {
+    fn nb_entities(&self) -> i32 {
+        SharedModelTable::nb_entities(self)
+    }
+
+    fn type_name(&self, num: i32) -> &str {
+        self.type_names
+            .lock()
+            .ok()
+            .and_then(|v| v.get((num as usize).checked_sub(1)?).copied())
+            .unwrap_or("")
+    }
+
+    fn fill_shared(&self, num: i32) -> Vec<i32> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|m| m.value(num).map(|e| e.shared.clone()))
+            .unwrap_or_default()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}

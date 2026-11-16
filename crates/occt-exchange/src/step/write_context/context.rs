@@ -22,6 +22,9 @@ pub(crate) struct WriteCtx {
     /// When true, non-analytic curves/surfaces are written as B-splines
     /// (sampled + fitted) instead of the tangent-line / plane fallbacks.
     pub(crate) splines: bool,
+    /// `write.step.scaling.trsf` / `TransferSubShape` (`ActorWrite.cxx`): when
+    /// false, scaled placements stay on the IDT axis-pair arm.
+    pub(crate) write_scaling_trsf: bool,
 }
 
 impl WriteCtx {
@@ -60,6 +63,7 @@ impl WriteCtx {
             def_ctx,
             apd_emitted: false,
             splines: false,
+            write_scaling_trsf: false,
         }
     }
 
@@ -556,7 +560,8 @@ impl WriteCtx {
     ///
     /// Emits NAUO + PDS(NAUO) + (IDT axis-pair | CTO) + complex SRRWT + CDSR.
     /// `Rep1` = child SR, `Rep2` = parent SR. `placement` mirrors
-    /// `TransferSubShape`: `None`/scale≈1 → IDT(Ax0, AxLoc); scale≠1 → CTO.
+    /// `TransferSubShape` (`cxx:1980-2015`): scale≈1 or `!write_scaling_trsf`
+    /// → IDT(Ax0, AxLoc); else → CTO.
     pub(crate) fn emit_assembly_placement_link(
         &mut self,
         child_name: &str,
@@ -576,7 +581,9 @@ impl WriteCtx {
             .emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
         let ax0 = self.emit_default_axis();
         let transform = match placement {
-            Some(t) if (t.scale_factor() - 1.0).abs() >= 1.0e-7 => {
+            Some(t)
+                if (t.scale_factor() - 1.0).abs() >= 1.0e-7 && self.write_scaling_trsf =>
+            {
                 self.emit_cartesian_trsf_operator(t)
             }
             Some(t) => {

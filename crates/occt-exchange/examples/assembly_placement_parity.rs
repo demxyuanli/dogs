@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use occt_core::gp::{GpPnt, GpTrsf, GpVec};
 use occt_exchange::step::{
-    read_step_assembly, write_step_assembly, AssemblyOccurrence, StepAssembly,
+    read_step_assembly, write_step_assembly_with_scaling_trsf, AssemblyOccurrence, StepAssembly,
 };
 use occt_topo::primitives::BRepPrimBox;
 
@@ -33,7 +33,7 @@ fn main() {
             ],
         )],
     };
-    let out = write_step_assembly(&asm).expect("assembly write");
+    let out = write_step_assembly_with_scaling_trsf(&asm).expect("assembly write");
     let flat: String = out.chars().filter(|c| *c != '\n' && *c != '\r').collect();
 
     let mut bad = 0usize;

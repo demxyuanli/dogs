@@ -11,6 +11,7 @@ mod options;
 mod options_write;
 mod surface_params;
 
+pub(crate) use bspline_convert::bounded_bspline_surface;
 pub(crate) use context::WriteCtx;
 pub use api::*;
 pub use assembly::*;

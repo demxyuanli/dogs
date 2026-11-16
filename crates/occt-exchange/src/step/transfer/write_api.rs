@@ -7,10 +7,16 @@ use super::super::*;
 /// `ContextTool::AddAPD`. Each NAUO edge also emits the
 /// `STEPConstruct_Assembly::MakeRelationship` placement graph
 /// (PDS + IDT|CTO + complex SRRWT + CDSR) using the child
-/// [`AssemblyOccurrence::trsf`].
-pub(in crate::step) fn write_assembly_inner(a: &StepAssembly, splines: bool) -> Result<String, String> {
+/// [`AssemblyOccurrence::trsf`]. `write_scaling_trsf` mirrors
+/// `TransferSubShape` (`ActorWrite.cxx`).
+pub(in crate::step) fn write_assembly_inner(
+    a: &StepAssembly,
+    splines: bool,
+    write_scaling_trsf: bool,
+) -> Result<String, String> {
     let mut ctx = WriteCtx::new();
     ctx.splines = splines;
+    ctx.write_scaling_trsf = write_scaling_trsf;
     let mut defs: HashMap<String, usize> = HashMap::new();
     let mut reps: HashMap<String, usize> = HashMap::new();
 

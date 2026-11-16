@@ -91,7 +91,10 @@ impl WorkLibrary for StepSelectWorkLibrary {
         }
     }
 
-    /// `WriteFile` (`cxx:82-150`) — skeletal STEP emit from InterfaceModel types.
+    /// `WriteFile` (`cxx:82-150`) — STEP physical file from InterfaceModel.
+    ///
+    /// Prefer [`SharedModelTable`] + [`StepGeomItem`] OwnParams (draft args /
+    /// refs / reals); fall back to type-name stubs for empty payloads.
     fn write_file(&self, ctx: &mut ContextWrite) -> bool {
         let Some(model) = ctx.model() else {
             return false;
@@ -105,18 +108,18 @@ impl WorkLibrary for StepSelectWorkLibrary {
             return false;
         }
 
-        let path = Path::new(ctx.file_name());
+        let file_name = ctx.file_name().to_string();
+        let path = Path::new(&file_name);
         let mut stream = match fs::File::create(path) {
             Ok(f) => f,
             Err(_) => {
                 ctx.add_fail("Step File could not be created");
-                println!(" Step File could not be created : {}", ctx.file_name());
+                println!(" Step File could not be created : {file_name}");
                 return false;
             }
         };
         println!(
-            " Step File Name : {} ({} ents) ",
-            ctx.file_name(),
+            " Step File Name : {file_name} ({} ents) ",
             model.nb_entities()
         );
 
@@ -134,13 +137,53 @@ impl WorkLibrary for StepSelectWorkLibrary {
         }
 
         print!(" Write ");
-        let mut body = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n");
+        let file_stem = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session.stp");
+        let mut body = String::new();
+        body.push_str("ISO-10303-21;\nHEADER;\n");
+        body.push_str("FILE_DESCRIPTION(('STEP AP214'),'2;1');\n");
+        body.push_str(&format!(
+            "FILE_NAME('{file_stem}','',(''),(''),'Open CASCADE STEP translator','','');\n"
+        ));
+        body.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n");
+        body.push_str("ENDSEC;\nDATA;\n");
+
+        let table = model
+            .as_any()
+            .downcast_ref::<crate::if_select::interface::SharedModelTable>();
         for i in 1..=model.nb_entities() {
+            if let Some(table) = table {
+                if let Some((ty, shared, handle)) = table.entity_snapshot(i) {
+                    if let Some(item) = handle.downcast_ref::<crate::step::control::actor_write::StepGeomItem>()
+                    {
+                        body.push_str(&crate::step::control::actor_write::helpers::format_step_geom_entity(
+                            i, item, &shared,
+                        ));
+                        continue;
+                    }
+                    if !ty.is_empty() {
+                        body.push_str(&format!("#{i}={ty}(*);\n"));
+                    }
+                    continue;
+                }
+            }
             let ty = model.type_name(i);
             if ty.is_empty() {
                 continue;
             }
-            body.push_str(&format!("#{i}={ty}(*);\n"));
+            let shared = model.fill_shared(i);
+            if shared.is_empty() {
+                body.push_str(&format!("#{i}={ty}(*);\n"));
+            } else {
+                let refs = shared
+                    .iter()
+                    .map(|s| format!("#{s}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                body.push_str(&format!("#{i}={ty}('',{refs});\n"));
+            }
         }
         body.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         let mut is_good = stream.write_all(body.as_bytes()).is_ok();

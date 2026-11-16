@@ -74,7 +74,7 @@ pub struct StepAssembly {
 /// Every name in `children` (both parents and children) must be either the
 /// assembly `name` or a key of `products`; unknown names return an error.
 pub fn write_step_assembly(a: &StepAssembly) -> Result<String, String> {
-    write_assembly_inner(a, false)
+    write_assembly_inner(a, false, false)
 }
 
 /// Serialize an assembly with B-spline output for non-analytic part geometry.
@@ -84,5 +84,11 @@ pub fn write_step_assembly(a: &StepAssembly) -> Result<String, String> {
 /// otherwise non-analytic) round-trip through `B_SPLINE_SURFACE_WITH_KNOTS` /
 /// `B_SPLINE_CURVE_WITH_KNOTS`.
 pub fn write_step_assembly_with_splines(a: &StepAssembly) -> Result<String, String> {
-    write_assembly_inner(a, true)
+    write_assembly_inner(a, true, false)
+}
+
+/// Serialize an assembly with `write.step.scaling.trsf` enabled
+/// (`TransferSubShape` CTO arm for non-unit scale placements).
+pub fn write_step_assembly_with_scaling_trsf(a: &StepAssembly) -> Result<String, String> {
+    write_assembly_inner(a, false, true)
 }

@@ -2,7 +2,8 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::if_select::model::{EmptyModel, InterfaceModel, NamedProtocol, Protocol};
+use crate::if_select::interface::SharedModelTable;
+use crate::if_select::model::{InterfaceModel, NamedProtocol, Protocol};
 use crate::if_select::selection::{SelectModelEntities, SelectModelRoots, SelectSignature};
 use crate::if_select::signature::{SignType, Signature};
 
@@ -16,7 +17,7 @@ pub fn protocol() -> Arc<dyn Protocol> {
 
 /// `STEPEdit::NewModel` (`cxx:39-44`).
 pub fn new_model() -> Arc<dyn InterfaceModel> {
-    Arc::new(EmptyModel)
+    SharedModelTable::new().as_arc()
 }
 
 /// `STEPEdit::SignType` (`cxx:46-58`).

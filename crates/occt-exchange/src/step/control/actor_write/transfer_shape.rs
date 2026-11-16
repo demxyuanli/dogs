@@ -14,7 +14,8 @@ use crate::transfer_brep::result_from_shape;
 use super::helpers::{
     collect_by_type, collect_by_type_avoiding, direct_children, get_nmssr_for_group, has_geometry,
     is_manifold_shape, make_compound_of, merge_info_for_nm, same_shape, separate_shape_to_solo_vertex,
-    shape_mapper, shells_of_solid, transient_result, used_tolerance, StepGeomItem,
+    shape_mapper, shape_rep_with_context, shells_of_solid, transient_result, used_tolerance,
+    StepGeomItem,
 };
 use super::ActorWrite;
 use crate::step::control::step_model_type::StepModelType;
@@ -302,21 +303,27 @@ pub(crate) fn transfer_shape(
     let (shape_rep, existing_nm) =
         make_shape_representation(actor, mymode, trmode, nbs, is_manifold, shape_group, fp);
     use_existing_nmssr = existing_nm;
-    let Some(shape_rep) = shape_rep else {
+    let Some(mut shape_rep) = shape_rep else {
         return None;
     };
+
+    // `ShapeRepresentation::SetItems` + ContextOfItems (`ActorWrite.cxx` TransferShape).
+    if !use_existing_nmssr {
+        shape_rep = shape_rep_with_context(
+            (*shape_rep).clone(),
+            item_seq.clone(),
+            actor.geom_rep_context(),
+        );
+    }
 
     // AP203 multi-item ShapeRepresentationRelationship path (`cxx:1564-1626`).
     let mut seq_bind_relation: Vec<BinderHandle> = Vec::new();
     if params.write_schema == 3 && nbs > 1 {
-        // Simplified: one SRR per non-axis item.
         for it in item_seq.iter().skip(1) {
-            let srr = StepGeomItem::new("SHAPE_REPRESENTATION_RELATIONSHIP");
+            let srr = StepGeomItem::new("SHAPE_REPRESENTATION_RELATIONSHIP")
+                .with_refs(vec![shape_rep.clone(), it.clone()]);
             seq_bind_relation.push(transient_result(Arc::new(srr)));
-            let _ = it;
         }
-    } else if !use_existing_nmssr {
-        let _ = &shape_rep;
     }
 
     if !use_existing_nmssr {

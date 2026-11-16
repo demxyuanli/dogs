@@ -4,23 +4,27 @@ use super::super::*;
 use super::context::WriteCtx;
 
 /// `STEPControl_Writer::InitializeMissingParameters` (`STEPControl_Writer.cxx`,
-/// OCCT 8.0.1 #1334): fill default shape-fix / ShapeProcess flags when empty.
-///
-/// This write path has no XSAlgo session, so the ShapeProcess flag pair
-/// (`SplitCommonVertex`, `DirectFaces`) is UNPORTED here. Shape-fix defaults
-/// match `ShapeFixParameters::default()` (= DESTEP defaults when no map is set).
-fn initialize_missing_parameters(_ctx: &mut WriteCtx) {
-    let _defaults = occt_topo::shhealing::ShapeFixParameters::default();
-    let _ = _defaults;
+/// OCCT 8.0.1 #1334): default ShapeProcess ops when the writer has no session
+/// flags — `SplitCommonVertex` then `DirectFaces` (same pair ActorWrite seeds).
+fn write_preheal(shape: &TopoShape) -> TopoShape {
+    let defaults = occt_topo::shhealing::ShapeFixParameters::default();
+    let mut proc = crate::xs_algo::ShapeProcessor::from_shape_fix(&defaults);
+    proc.process_shape(
+        shape,
+        &[
+            "SplitCommonVertex".to_string(),
+            "DirectFaces".to_string(),
+        ],
+    )
 }
 
 /// Serialize the whole model to a STEP physical file.
 pub fn write_step(model: &BRepModel) -> String {
     let mut ctx = WriteCtx::new();
     // `STEPControl_Writer::Transfer` calls `InitializeMissingParameters` first.
-    initialize_missing_parameters(&mut ctx);
     for ms in &model.shapes {
-        ctx.write_shape_named(&ms.name, &ms.shape);
+        let healed = write_preheal(&ms.shape);
+        ctx.write_shape_named(&ms.name, &healed);
     }
     ctx.finish()
 }

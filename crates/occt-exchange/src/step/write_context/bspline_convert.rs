@@ -51,7 +51,7 @@ fn exact_bspline_of(s: &dyn Surface) -> Option<GeomBSplineSurface> {
 /// `RECTANGULAR_TRIMMED_SURFACE` entity (`cxx:82-88`); only the basis surface is
 /// written, as `iges/emit_curve.rs` does for the same class. The trim itself is carried by
 /// the `ADVANCED_FACE` bounds.
-pub(super) fn bounded_bspline_surface(s: &dyn Surface) -> Option<GeomBSplineSurface> {
+pub(crate) fn bounded_bspline_surface(s: &dyn Surface) -> Option<GeomBSplineSurface> {
     let mut bs = exact_bspline_of(s)?;
     if bs.u_periodic() {
         let (knots, map) = occt_core::bspl::unperiodize_direction(

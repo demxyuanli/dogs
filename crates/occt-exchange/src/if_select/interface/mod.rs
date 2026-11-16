@@ -53,7 +53,7 @@ pub use general_module_ext::{
 };
 pub use int_list::IntList;
 pub use line_buffer::LineBuffer;
-pub use model_table::{DataState, ModelEntity, ModelTable};
+pub use model_table::{DataState, ModelEntity, ModelTable, SharedModelTable};
 pub use msg::Msg;
 pub use param_set::ParamSet;
 pub use report_entity::ReportEntity;

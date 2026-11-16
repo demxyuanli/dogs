@@ -227,13 +227,20 @@ macro_rules! impl_binder_core {
 
 fn add_next_result_chain(me: &dyn Binder, next: BinderHandle) {
     // `AddResult` (`Binder.cxx:75-104`): append at end; skip if already in chain.
+    // Guard against a cyclic next-list (assembly TransferSubShape can form one
+    // when a prior bind is re-linked), which would spin forever here.
     let mut thenextr = me.next_result();
     if thenextr.is_none() {
         me.set_next_result(Some(next));
         return;
     }
     let mut the_binder = thenextr.take().unwrap();
+    let mut seen: Vec<BinderHandle> = Vec::new();
     loop {
+        if seen.iter().any(|s| Arc::ptr_eq(s, &the_binder)) {
+            return;
+        }
+        seen.push(the_binder.clone());
         if Arc::ptr_eq(&the_binder, &next) {
             return;
         }

@@ -97,7 +97,12 @@ pub(crate) fn transfer_compound(
         }
         // Copy binder results onto upper binder (`cxx:1857-1866`).
         let mut cur = bnd;
+        let mut seen: Vec<BinderHandle> = Vec::new();
         while let Some(b) = cur {
+            if seen.iter().any(|s| Arc::ptr_eq(s, &b)) {
+                break;
+            }
+            seen.push(b.clone());
             if let Some(simple) = b.as_any().downcast_ref::<SimpleBinderOfTransient>() {
                 if let Some(res) = simple.result() {
                     binder.add_next_result(transient_result(res));
