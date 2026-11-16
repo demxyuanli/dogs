@@ -5,8 +5,9 @@ use super::super::*;
 ///
 /// Product / ShapeRep / SDR / PRPC / APD follow `STEPConstruct_Part` +
 /// `ContextTool::AddAPD`. Each NAUO edge also emits the
-/// `STEPConstruct_Assembly::MakeRelationship` identity placement graph
-/// (PDS + IDT + complex SRRWT + CDSR).
+/// `STEPConstruct_Assembly::MakeRelationship` placement graph
+/// (PDS + IDT|CTO + complex SRRWT + CDSR) using the child
+/// [`AssemblyOccurrence::trsf`].
 pub(in crate::step) fn write_assembly_inner(a: &StepAssembly, splines: bool) -> Result<String, String> {
     let mut ctx = WriteCtx::new();
     ctx.splines = splines;
@@ -46,14 +47,23 @@ pub(in crate::step) fn write_assembly_inner(a: &StepAssembly, splines: bool) -> 
             .ok_or_else(|| format!("write_step_assembly: missing ShapeRep for '{parent}'"))?;
         for kid in kids {
             let kdef = defs
-                .get(kid)
+                .get(&kid.name)
                 .copied()
-                .ok_or_else(|| format!("write_step_assembly: unknown child '{kid}'"))?;
+                .ok_or_else(|| format!("write_step_assembly: unknown child '{}'", kid.name))?;
             let child_rep = reps
-                .get(kid)
+                .get(&kid.name)
                 .copied()
-                .ok_or_else(|| format!("write_step_assembly: missing ShapeRep for '{kid}'"))?;
-            ctx.emit_assembly_placement_link(kid, pdef, kdef, parent_rep, child_rep);
+                .ok_or_else(|| {
+                    format!("write_step_assembly: missing ShapeRep for '{}'", kid.name)
+                })?;
+            ctx.emit_assembly_placement_link(
+                &kid.name,
+                pdef,
+                kdef,
+                parent_rep,
+                child_rep,
+                kid.trsf.as_ref(),
+            );
         }
     }
     ctx.emit_apd();

@@ -147,16 +147,19 @@ pub fn read_step_assembly(content: &str) -> Result<StepAssembly, String> {
     }
 
     // Assembly tree from NEXT_ASSEMBLY_USAGE_OCCURRENCE records.
-    let mut children: Vec<(String, Vec<String>)> = Vec::new();
+    // Placement transforms are not reconstructed here (NAUO names only);
+    // `AssemblyOccurrence::trsf` stays `None` (identity) on read-back.
+    let mut children: Vec<(String, Vec<crate::step::AssemblyOccurrence>)> = Vec::new();
     let mut has_parent: HashSet<String> = HashSet::new();
     for (_, rec) in &records {
         if rec.type_name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
             if let (Some(rel), Some(red)) = (parse_ref(&rec.args[3]), parse_ref(&rec.args[4])) {
                 if let (Some(pn), Some(cn)) = (def_name.get(&rel), def_name.get(&red)) {
+                    let occ = crate::step::AssemblyOccurrence::new(cn.clone());
                     if let Some(entry) = children.iter_mut().find(|(p, _)| p == pn) {
-                        entry.1.push(cn.clone());
+                        entry.1.push(occ);
                     } else {
-                        children.push((pn.clone(), vec![cn.clone()]));
+                        children.push((pn.clone(), vec![occ]));
                     }
                     has_parent.insert(cn.clone());
                 }

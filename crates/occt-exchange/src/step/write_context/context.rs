@@ -499,11 +499,64 @@ impl WriteCtx {
         ))
     }
 
-    /// `STEPConstruct_Assembly::MakeRelationship` (`cxx:85-143`) identity placement.
+    /// Axis2 from `gp_Trsf` (`GeomToStep_MakeAxis2Placement3d::from_trsf`).
+    pub(crate) fn emit_axis_from_trsf(&mut self, t: &occt_core::gp::GpTrsf) -> usize {
+        let mut a = GpAx2::standard();
+        a.transform(t);
+        self.emit_ax2(&a)
+    }
+
+    /// `GeomToStep_MakeCartesianTransformationOperator` (`cxx:24-49`) into WriteCtx ids.
+    pub(crate) fn emit_cartesian_trsf_operator(
+        &mut self,
+        the_trsf: &occt_core::gp::GpTrsf,
+    ) -> usize {
+        let mut an_inv = the_trsf.clone();
+        let _ = an_inv.invert();
+        let a_scale = an_inv.scale_factor();
+        let an_inv_mat = an_inv.h_vectorial_part();
+        let a_mat = the_trsf.h_vectorial_part();
+        // `aTranslation = anInvTrsf.TranslationPart().Multiplied(aMat); Reverse`
+        let mut a_translation = a_mat.multiplied(&an_inv.translation_part());
+        a_translation = occt_core::gp::GpXyz::new(
+            -a_translation.x(),
+            -a_translation.y(),
+            -a_translation.z(),
+        );
+        let d1 = self.w.emit(format!(
+            "DIRECTION('',({},{},{}))",
+            step_real(an_inv_mat.row(1).x()),
+            step_real(an_inv_mat.row(1).y()),
+            step_real(an_inv_mat.row(1).z())
+        ));
+        let d2 = self.w.emit(format!(
+            "DIRECTION('',({},{},{}))",
+            step_real(an_inv_mat.row(2).x()),
+            step_real(an_inv_mat.row(2).y()),
+            step_real(an_inv_mat.row(2).z())
+        ));
+        let d3 = self.w.emit(format!(
+            "DIRECTION('',({},{},{}))",
+            step_real(an_inv_mat.row(3).x()),
+            step_real(an_inv_mat.row(3).y()),
+            step_real(an_inv_mat.row(3).z())
+        ));
+        let loc = self.w.add_cartesian_point(&GpPnt::new(
+            a_translation.x(),
+            a_translation.y(),
+            a_translation.z(),
+        ));
+        self.w.emit(format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#{d1},#{d2},#{d3},#{loc},{})",
+            step_real(a_scale)
+        ))
+    }
+
+    /// `STEPConstruct_Assembly::MakeRelationship` (`cxx:85-143`) placement link.
     ///
-    /// Emits NAUO + PDS(NAUO) + ITEM_DEFINED_TRANSFORMATION(Ax0,AxLoc) + complex SRRWT
-    /// + CDSR. `Rep1` = child SR, `Rep2` = parent SR; Ax0=AxLoc = shared default
-    /// axis (identity transform).
+    /// Emits NAUO + PDS(NAUO) + (IDT axis-pair | CTO) + complex SRRWT + CDSR.
+    /// `Rep1` = child SR, `Rep2` = parent SR. `placement` mirrors
+    /// `TransferSubShape`: `None`/scale≈1 → IDT(Ax0, AxLoc); scale≠1 → CTO.
     pub(crate) fn emit_assembly_placement_link(
         &mut self,
         child_name: &str,
@@ -511,6 +564,7 @@ impl WriteCtx {
         related_pd: usize,
         parent_rep: usize,
         child_rep: usize,
+        placement: Option<&occt_core::gp::GpTrsf>,
     ) -> usize {
         let kn = esc_str(child_name);
         let nauo = self.w.emit(format!(
@@ -520,14 +574,24 @@ impl WriteCtx {
         let pds = self
             .w
             .emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
-        let ax = self.emit_default_axis();
-        let idt = self
-            .w
-            .emit(format!("ITEM_DEFINED_TRANSFORMATION('','',#{ax},#{ax})"));
+        let ax0 = self.emit_default_axis();
+        let transform = match placement {
+            Some(t) if (t.scale_factor() - 1.0).abs() >= 1.0e-7 => {
+                self.emit_cartesian_trsf_operator(t)
+            }
+            Some(t) => {
+                let ax_loc = self.emit_axis_from_trsf(t);
+                self.w
+                    .emit(format!("ITEM_DEFINED_TRANSFORMATION('','',#{ax0},#{ax_loc})"))
+            }
+            None => self
+                .w
+                .emit(format!("ITEM_DEFINED_TRANSFORMATION('','',#{ax0},#{ax0})")),
+        };
         let srr_body = crate::step::construct::format_srrwt_complex(
             child_rep as i32,
             parent_rep as i32,
-            idt as i32,
+            transform as i32,
         );
         let srr = self.w.emit(srr_body);
         self.w

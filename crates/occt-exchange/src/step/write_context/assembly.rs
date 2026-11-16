@@ -1,7 +1,7 @@
 use super::super::prelude::*;
 use super::super::*;
 
-
+use occt_core::gp::GpTrsf;
 
 /// Write a shape to a STEP file on disk, using the spline-capable writer.
 pub fn write_step_file_with_splines(path: &str, shape: &TopoShape) -> std::io::Result<()> {
@@ -15,6 +15,47 @@ pub fn write_step_assembly_file(path: &str, a: &StepAssembly) -> std::io::Result
     std::fs::write(path, content)
 }
 
+/// One child occurrence under a parent in [`StepAssembly::children`].
+///
+/// `trsf` is the placement relative to the parent (`gp_Trsf`); `None` means
+/// identity (`ITEM_DEFINED_TRANSFORMATION` with Ax0 = AxLoc). Non-unit scale
+/// selects `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (`TransferSubShape` arm).
+#[derive(Debug, Clone)]
+pub struct AssemblyOccurrence {
+    pub name: String,
+    pub trsf: Option<GpTrsf>,
+}
+
+impl AssemblyOccurrence {
+    /// Identity placement (name only).
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            trsf: None,
+        }
+    }
+
+    /// Named occurrence with an explicit placement transform.
+    pub fn placed(name: impl Into<String>, trsf: GpTrsf) -> Self {
+        Self {
+            name: name.into(),
+            trsf: Some(trsf),
+        }
+    }
+}
+
+impl From<&str> for AssemblyOccurrence {
+    fn from(s: &str) -> Self {
+        Self::new(s)
+    }
+}
+
+impl From<String> for AssemblyOccurrence {
+    fn from(s: String) -> Self {
+        Self::new(s)
+    }
+}
+
 /// A lightweight assembly description: named parts plus a parent→children tree.
 ///
 /// The top-level `name` is emitted as the assembly's own product definition,
@@ -23,7 +64,7 @@ pub fn write_step_assembly_file(path: &str, a: &StepAssembly) -> std::io::Result
 pub struct StepAssembly {
     pub name: String,
     pub products: Vec<(String, TopoShape)>,
-    pub children: Vec<(String, Vec<String>)>,
+    pub children: Vec<(String, Vec<AssemblyOccurrence>)>,
 }
 
 /// Serialize an assembly: a `PRODUCT` / `PRODUCT_DEFINITION` pair per part

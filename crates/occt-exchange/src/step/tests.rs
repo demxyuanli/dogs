@@ -530,7 +530,7 @@ ENDSEC;\nEND-ISO-10303-21;";
         let flat: Vec<(String, String)> = got
             .children
             .iter()
-            .flat_map(|(p, kids)| kids.iter().map(move |k| (p.clone(), k.clone())))
+            .flat_map(|(p, kids)| kids.iter().map(move |k| (p.clone(), k.name.clone())))
             .collect();
         assert!(flat.contains(&("Rig".into(), "Leg".into())), "{flat:?}");
         assert!(flat.contains(&("Leg".into(), "Foot".into())), "{flat:?}");
