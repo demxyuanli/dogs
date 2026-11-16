@@ -455,10 +455,11 @@ impl WriteCtx {
             if let (Some(basis), Some(dir)) =
                 (surf.extrusion_basis_curve(), surf.extrusion_direction())
             {
+                // GeomToStep_MakeSurfaceOfLinearExtrusion.cxx:41-49: MakeVector.
                 let curve_id = self.emit_curve_entity(basis.as_ref())?;
-                let did = self.w.add_direction(&dir);
+                let vid = self.w.add_vector(&dir, 1.0);
                 return Some(self.w.emit(format!(
-                    "SURFACE_OF_LINEAR_EXTRUSION('',#{curve_id},#{did})"
+                    "SURFACE_OF_LINEAR_EXTRUSION('',#{curve_id},#{vid})"
                 )));
             }
         }
