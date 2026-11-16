@@ -4,6 +4,10 @@
 //! Compares type counts and OwnParams arg/ref schemas plus resolved geometry
 //! for IDT / CTO / CDSR / SRRWT / NAUO / PDS (not only type histograms).
 //!
+//! Also proves WriteCtx write -> read_step_assembly: product tree + PartA
+//! translation / PartB scale match the pre-write StepAssembly model
+//! (same checks as assembly_placement_parity).
+//!
 //! ActorWrite: group_mode=1, write_scaling_trsf=ON, compound of located solids.
 //! WriteCtx: write_step_assembly_with_scaling_trsf with matching GpTrsf.
 //!
@@ -17,7 +21,7 @@ use occt_core::toploc::TopLocLocation;
 use occt_exchange::if_select::enums::ReturnStatus;
 use occt_exchange::step::control::{StepModelType, StepWriteParams, Writer};
 use occt_exchange::step::{
-    write_step_assembly_with_scaling_trsf, AssemblyOccurrence, StepAssembly,
+    read_step_assembly, write_step_assembly_with_scaling_trsf, AssemblyOccurrence, StepAssembly,
 };
 use occt_topo::builder::TopoBuilder;
 use occt_topo::primitives::BRepPrimBox;
@@ -285,6 +289,97 @@ fn near_geom_bags(a: &[String], w: &[String]) -> bool {
     aa == ww
 }
 
+/// WriteCtx assembly string -> read_step_assembly: product tree + placements
+/// match the pre-write model (mirrors assembly_placement_parity).
+fn check_roundtrip_assembly(pre: &StepAssembly, step: &str, label: &str, bad: &mut usize) {
+    println!("=== {label} write->read_step_assembly ===");
+    let got = match read_step_assembly(step) {
+        Ok(a) => a,
+        Err(e) => {
+            println!("BAD {label} read_step_assembly: {e}");
+            *bad += 1;
+            return;
+        }
+    };
+
+    if got.name != pre.name {
+        println!(
+            "BAD {label} root name: got={:?} pre={:?}",
+            got.name, pre.name
+        );
+        *bad += 1;
+    } else {
+        println!("OK {label} root name={}", got.name);
+    }
+
+    let mut pre_prod: Vec<String> = pre.products.iter().map(|(n, _)| n.clone()).collect();
+    let mut got_prod: Vec<String> = got.products.iter().map(|(n, _)| n.clone()).collect();
+    pre_prod.sort();
+    got_prod.sort();
+    if pre_prod != got_prod {
+        println!("BAD {label} products: got={got_prod:?} pre={pre_prod:?}");
+        *bad += 1;
+    } else {
+        println!("OK {label} products: {got_prod:?}");
+    }
+
+    let kids = got
+        .children
+        .iter()
+        .find(|(p, _)| p == &pre.name)
+        .map(|(_, k)| k.as_slice())
+        .unwrap_or(&[]);
+    if kids.len() != 2 {
+        println!(
+            "BAD {label} children under {}: len={} expect=2",
+            pre.name,
+            kids.len()
+        );
+        *bad += 1;
+        return;
+    }
+
+    let part_a = kids.iter().find(|o| o.name == "PartA");
+    let part_b = kids.iter().find(|o| o.name == "PartB");
+    match part_a.and_then(|o| o.trsf.as_ref()) {
+        Some(t) => {
+            let loc = t.translation_part();
+            if (loc.x() - 10.0).abs() < 1.0e-6
+                && loc.y().abs() < 1.0e-6
+                && loc.z().abs() < 1.0e-6
+            {
+                println!("OK {label} PartA trsf translation x=10");
+            } else {
+                println!(
+                    "BAD {label} PartA trsf translation ({},{},{})",
+                    loc.x(),
+                    loc.y(),
+                    loc.z()
+                );
+                *bad += 1;
+            }
+        }
+        None => {
+            println!("BAD {label} PartA missing non-identity trsf");
+            *bad += 1;
+        }
+    }
+    match part_b.and_then(|o| o.trsf.as_ref()) {
+        Some(t) => {
+            if (t.scale_factor() - 2.0).abs() < 1.0e-6 {
+                println!("OK {label} PartB trsf scale=2");
+            } else {
+                println!("BAD {label} PartB trsf scale={}", t.scale_factor());
+                *bad += 1;
+            }
+        }
+        None => {
+            println!("BAD {label} PartB missing non-identity trsf");
+            *bad += 1;
+        }
+    }
+}
+
 fn main() {
     let box_a = BRepPrimBox::make_box(1.0, 1.0, 1.0).solid.0.clone();
     let box_b = BRepPrimBox::make_box(0.5, 0.5, 0.5).solid.0.clone();
@@ -511,6 +606,9 @@ fn main() {
     let ctx_path = out_dir.join("actor_writectx_assembly_ctx.stp");
     let _ = std::fs::write(&ctx_path, &writectx);
     println!("wrote {} and {}", actor_path.display(), ctx_path.display());
+
+    // WriteCtx assembly path: read_step_assembly recovers pre-write tree/trsf.
+    check_roundtrip_assembly(&asm, &writectx, "WriteCtx", &mut bad);
 
     // Restore shared actor defaults for other examples in the same process.
     writer.actor().set_group_mode(0);

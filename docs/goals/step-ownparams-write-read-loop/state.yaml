@@ -68,7 +68,7 @@ visual_board:
     url: "http://goalbuddy.localhost:41737/step-ownparams-write-read-loop/"
     command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/step-ownparams-write-read-loop"
 
-active_task: T010
+active_task: T017
 
 packages:
   - id: P002
