@@ -438,14 +438,8 @@ fn remap_one_arg(arg: &str, shared: &[i32], si: &mut usize) -> String {
 }
 
 fn format_step_real(v: f64) -> String {
-    if v == 0.0 {
-        return "0.".into();
-    }
-    let mut s = format!("{v}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        s.push('.');
-    }
-    s
+    // Same STEP real spelling as WriteCtx (`format::step_real`).
+    crate::step::format::step_real(v)
 }
 
 /// Trailing attribute is STEP LOGICAL (same_sense / orientation).

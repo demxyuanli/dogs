@@ -8,9 +8,13 @@ use super::*;
 /// Render an f64 in STEP real syntax (always carries a decimal point in the
 /// mantissa; the shortest round-tripping form).
 
-pub(super) fn step_real(x: f64) -> String {
+pub(crate) fn step_real(x: f64) -> String {
     if !x.is_finite() {
-        return "0.".into();
+        return "0.0".into();
+    }
+    // Collapse +0/-0 so CTO/IDT origins match ActorWrite OwnParams.
+    if x == 0.0 {
+        return "0.0".into();
     }
     let s = format!("{:?}", x);
     // Rust's `{:?}` gives e.g. "0.0", "2.5", "1e-9", "1e20", "inf".

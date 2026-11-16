@@ -1,6 +1,9 @@
 //! Diff ActorWrite TransferCompound/SubShape placement entities vs WriteCtx
 //! StepAssembly for the same translation + scale placements.
 //!
+//! Compares type counts and OwnParams arg/ref schemas plus resolved geometry
+//! for IDT / CTO / CDSR / SRRWT / NAUO / PDS (not only type histograms).
+//!
 //! ActorWrite: group_mode=1, write_scaling_trsf=ON, compound of located solids.
 //! WriteCtx: write_step_assembly_with_scaling_trsf with matching GpTrsf.
 //!
@@ -40,6 +43,246 @@ fn type_hist(step: &str) -> BTreeMap<String, usize> {
 
 fn flat(step: &str) -> String {
     step.chars().filter(|c| *c != '\n' && *c != '\r').collect()
+}
+
+fn entity_map(step: &str) -> BTreeMap<usize, String> {
+    let flat = flat(step);
+    let mut m = BTreeMap::new();
+    for part in flat.split(';') {
+        let part = part.trim();
+        let Some(rest) = part.strip_prefix('#') else {
+            continue;
+        };
+        let Some((id, body)) = rest.split_once('=') else {
+            continue;
+        };
+        if let Ok(n) = id.parse::<usize>() {
+            m.insert(n, body.trim().to_string());
+        }
+    }
+    m
+}
+
+fn head_type(body: &str) -> &str {
+    let t = body.trim();
+    if t.starts_with('(') {
+        return "COMPLEX_INSTANCE";
+    }
+    t.split('(').next().unwrap_or(t).trim()
+}
+
+fn paren_inner(body: &str) -> Option<&str> {
+    let start = body.find('(')?;
+    let end = body.rfind(')')?;
+    if end <= start {
+        return None;
+    }
+    Some(&body[start + 1..end])
+}
+
+/// Top-level STEP attribute split (commas outside nested parens / quotes).
+fn split_attrs(inner: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    for ch in inner.chars() {
+        match ch {
+            '\'' if !in_str => in_str = true,
+            '\'' if in_str => in_str = false,
+            '(' if !in_str => depth += 1,
+            ')' if !in_str => depth -= 1,
+            ',' if !in_str && depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(ch);
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+fn parse_ref(tok: &str) -> Option<usize> {
+    tok.trim().strip_prefix('#')?.parse().ok()
+}
+
+fn parse_f64(tok: &str) -> Option<f64> {
+    tok.trim().parse().ok()
+}
+
+fn parse_coord_list(tok: &str) -> Option<Vec<f64>> {
+    let inner = tok.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let mut vals = Vec::new();
+    for p in inner.split(',') {
+        vals.push(parse_f64(p)?);
+    }
+    Some(vals)
+}
+
+fn attr_kind(tok: &str, ents: &BTreeMap<usize, String>) -> String {
+    let t = tok.trim();
+    if t == "$" || t == "*" {
+        return t.to_string();
+    }
+    if t.starts_with('\'') {
+        return "STR".into();
+    }
+    if let Some(id) = parse_ref(t) {
+        if let Some(body) = ents.get(&id) {
+            return format!("@{}", head_type(body));
+        }
+        return "@?".into();
+    }
+    if parse_f64(t).is_some() {
+        return "REAL".into();
+    }
+    if t.starts_with('(') {
+        return "LIST".into();
+    }
+    "OTHER".into()
+}
+
+fn schema_of(body: &str, ents: &BTreeMap<usize, String>) -> String {
+    let ty = head_type(body);
+    if ty == "COMPLEX_INSTANCE" {
+        // Keep member type tokens; remap #N to @TYPE.
+        let mut s = body.to_string();
+        let mut ids: Vec<usize> = ents
+            .keys()
+            .copied()
+            .filter(|id| s.contains(&format!("#{id}")))
+            .collect();
+        ids.sort_by(|a, b| b.cmp(a)); // longer ids first
+        for id in ids {
+            if let Some(b) = ents.get(&id) {
+                s = s.replace(&format!("#{id}"), &format!("@{}", head_type(b)));
+            }
+        }
+        return format!("COMPLEX:{s}");
+    }
+    let attrs = paren_inner(body)
+        .map(split_attrs)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| attr_kind(&a, ents))
+        .collect::<Vec<_>>();
+    format!("{ty}({})", attrs.join(","))
+}
+
+fn entities_of_type<'a>(
+    ents: &'a BTreeMap<usize, String>,
+    ty: &str,
+) -> Vec<(usize, &'a String)> {
+    ents.iter()
+        .filter(|(_, b)| head_type(b) == ty)
+        .map(|(id, b)| (*id, b))
+        .collect()
+}
+
+fn resolve_point(ents: &BTreeMap<usize, String>, id: usize) -> Option<[f64; 3]> {
+    let body = ents.get(&id)?;
+    if head_type(body) != "CARTESIAN_POINT" {
+        return None;
+    }
+    let attrs = split_attrs(paren_inner(body)?);
+    let coords = attrs.get(1).and_then(|a| parse_coord_list(a))?;
+    if coords.len() < 3 {
+        return None;
+    }
+    Some([coords[0], coords[1], coords[2]])
+}
+
+fn resolve_dir(ents: &BTreeMap<usize, String>, id: usize) -> Option<[f64; 3]> {
+    let body = ents.get(&id)?;
+    if head_type(body) != "DIRECTION" {
+        return None;
+    }
+    let attrs = split_attrs(paren_inner(body)?);
+    let coords = attrs.get(1).and_then(|a| parse_coord_list(a))?;
+    if coords.len() < 3 {
+        return None;
+    }
+    Some([coords[0], coords[1], coords[2]])
+}
+
+fn resolve_axis2(
+    ents: &BTreeMap<usize, String>,
+    id: usize,
+) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    let body = ents.get(&id)?;
+    if head_type(body) != "AXIS2_PLACEMENT_3D" {
+        return None;
+    }
+    let attrs = split_attrs(paren_inner(body)?);
+    let p = parse_ref(attrs.get(1)?)?;
+    let az = parse_ref(attrs.get(2)?)?;
+    let ax = parse_ref(attrs.get(3)?)?;
+    Some((resolve_point(ents, p)?, resolve_dir(ents, az)?, resolve_dir(ents, ax)?))
+}
+
+/// OwnParams geometry bag for one IDT: (ax0, ax_loc) placements.
+fn idt_geom(ents: &BTreeMap<usize, String>, body: &str) -> Option<String> {
+    let attrs = split_attrs(paren_inner(body)?);
+    if attrs.len() != 4 {
+        return None;
+    }
+    let a0 = parse_ref(&attrs[2])?;
+    let a1 = parse_ref(&attrs[3])?;
+    let (p0, z0, x0) = resolve_axis2(ents, a0)?;
+    let (p1, z1, x1) = resolve_axis2(ents, a1)?;
+    Some(format!(
+        "IDT_GEOM p0={p0:?} z0={z0:?} x0={x0:?} p1={p1:?} z1={z1:?} x1={x1:?}"
+    ))
+}
+
+fn cto_geom(ents: &BTreeMap<usize, String>, body: &str) -> Option<String> {
+    let attrs = split_attrs(paren_inner(body)?);
+    // OwnParams 6-param: name, a1, a2, a3, origin, scale
+    if attrs.len() != 6 {
+        return None;
+    }
+    let d1 = resolve_dir(ents, parse_ref(&attrs[1])?)?;
+    let d2 = resolve_dir(ents, parse_ref(&attrs[2])?)?;
+    let d3 = resolve_dir(ents, parse_ref(&attrs[3])?)?;
+    let o = resolve_point(ents, parse_ref(&attrs[4])?)?;
+    let s = parse_f64(&attrs[5])?;
+    Some(format!("CTO_GEOM d1={d1:?} d2={d2:?} d3={d3:?} o={o:?} s={s}"))
+}
+
+fn compare_sorted(label: &str, a: &[String], w: &[String], bad: &mut usize) {
+    let mut aa = a.to_vec();
+    let mut ww = w.to_vec();
+    aa.sort();
+    ww.sort();
+    let mark = if aa == ww { "OK" } else { "BAD" };
+    if aa != ww {
+        *bad += 1;
+        println!("{mark} {label}:");
+        println!("  actor: {aa:?}");
+        println!("  ctx:   {ww:?}");
+    } else {
+        println!("{mark} {label}: {} entries", aa.len());
+        for s in &aa {
+            println!("  {s}");
+        }
+    }
+}
+
+fn near_geom_bags(a: &[String], w: &[String]) -> bool {
+    if a.len() != w.len() {
+        return false;
+    }
+    // Exact string match after Debug float formatting from same resolve path.
+    let mut aa = a.to_vec();
+    let mut ww = w.to_vec();
+    aa.sort();
+    ww.sort();
+    aa == ww
 }
 
 fn main() {
@@ -110,6 +353,8 @@ fn main() {
     let hw = type_hist(&writectx);
     let fa = flat(&actor);
     let fw = flat(&writectx);
+    let ea = entity_map(&actor);
+    let ew = entity_map(&writectx);
 
     // Placement graph entities that TransferSubShape / WriteCtx both emit.
     let placement_types = [
@@ -157,6 +402,108 @@ fn main() {
         }
         if w != n {
             println!("BAD writectx {ty}: {w} (expect {n})");
+            bad += 1;
+        }
+    }
+
+    println!("=== OwnParams arg/ref schemas ===");
+    for ty in [
+        "ITEM_DEFINED_TRANSFORMATION",
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
+        "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
+        "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+        "PRODUCT_DEFINITION_SHAPE",
+    ] {
+        let sa: Vec<String> = entities_of_type(&ea, ty)
+            .into_iter()
+            .map(|(_, b)| schema_of(b, &ea))
+            .collect();
+        let sw: Vec<String> = entities_of_type(&ew, ty)
+            .into_iter()
+            .map(|(_, b)| schema_of(b, &ew))
+            .collect();
+        // PDS also wraps ProductDefinition for parts; keep only NAUO-characterized
+        // PDS (schema ends with @NEXT_ASSEMBLY_USAGE_OCCURRENCE).
+        let filter_nauo_pds = |v: Vec<String>| -> Vec<String> {
+            if ty != "PRODUCT_DEFINITION_SHAPE" {
+                return v;
+            }
+            v.into_iter()
+                .filter(|s| s.contains("@NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
+                .collect()
+        };
+        compare_sorted(
+            &format!("{ty} schema"),
+            &filter_nauo_pds(sa),
+            &filter_nauo_pds(sw),
+            &mut bad,
+        );
+    }
+
+    // SRRWT lives inside COMPLEX_INSTANCE bodies.
+    let srr_a: Vec<String> = ea
+        .values()
+        .filter(|b| b.contains("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"))
+        .map(|b| schema_of(b, &ea))
+        .collect();
+    let srr_w: Vec<String> = ew
+        .values()
+        .filter(|b| b.contains("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"))
+        .map(|b| schema_of(b, &ew))
+        .collect();
+    compare_sorted("SRRWT complex schema", &srr_a, &srr_w, &mut bad);
+
+    println!("=== OwnParams resolved geometry (IDT / CTO) ===");
+    let idt_a: Vec<String> = entities_of_type(&ea, "ITEM_DEFINED_TRANSFORMATION")
+        .into_iter()
+        .filter_map(|(_, b)| idt_geom(&ea, b))
+        .collect();
+    let idt_w: Vec<String> = entities_of_type(&ew, "ITEM_DEFINED_TRANSFORMATION")
+        .into_iter()
+        .filter_map(|(_, b)| idt_geom(&ew, b))
+        .collect();
+    if near_geom_bags(&idt_a, &idt_w) {
+        println!("OK IDT geometry: {} entries", idt_a.len());
+        for s in &idt_a {
+            println!("  {s}");
+        }
+    } else {
+        bad += 1;
+        println!("BAD IDT geometry:");
+        println!("  actor: {idt_a:?}");
+        println!("  ctx:   {idt_w:?}");
+    }
+
+    let cto_a: Vec<String> = entities_of_type(&ea, "CARTESIAN_TRANSFORMATION_OPERATOR_3D")
+        .into_iter()
+        .filter_map(|(_, b)| cto_geom(&ea, b))
+        .collect();
+    let cto_w: Vec<String> = entities_of_type(&ew, "CARTESIAN_TRANSFORMATION_OPERATOR_3D")
+        .into_iter()
+        .filter_map(|(_, b)| cto_geom(&ew, b))
+        .collect();
+    if near_geom_bags(&cto_a, &cto_w) {
+        println!("OK CTO geometry: {} entries", cto_a.len());
+        for s in &cto_a {
+            println!("  {s}");
+        }
+    } else {
+        bad += 1;
+        println!("BAD CTO geometry:");
+        println!("  actor: {cto_a:?}");
+        println!("  ctx:   {cto_w:?}");
+    }
+
+    // Sanity: translation IDT must carry 10 on ax_loc origin.x
+    if let Some(g) = idt_a.first() {
+        if !g.contains("p1=[10.0, 0.0, 0.0]") {
+            println!("BAD IDT expected translation 10 along X: {g}");
+            bad += 1;
+        }
+    }
+    if let Some(g) = cto_a.first() {
+        if !g.contains("s=0.5") {
+            println!("BAD CTO expected inverse scale 0.5: {g}");
             bad += 1;
         }
     }
