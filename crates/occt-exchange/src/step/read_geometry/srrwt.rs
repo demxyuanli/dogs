@@ -18,7 +18,7 @@ use super::*;
 /// swapped-axis warnings (`cxx:2440-2482`, `:2517-2526`). This Resolver helper
 /// still uses the file's global factors only (no per-representation
 /// `mySRContext` switch) when assembly composition calls it.
-pub(super) fn compute_srrwt(
+pub(in crate::step) fn compute_srrwt(
     resolver: &Resolver,
     records: &HashMap<usize, Record>,
     srr_id: usize,

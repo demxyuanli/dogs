@@ -106,13 +106,16 @@ fn set_style(
     let is_over_riding = is_over_riding_styled_item_type(&rec.type_name);
 
     // `if (occ::handle<StepVisual_OverRidingStyledItem> anOverridingStyle = ...)`
-    // (`cxx:1239-1253`): the over-ridden style is written first, so the
-    // over-riding item can overwrite its color slots. The
-    // `ContextDependentOverRidingStyledItem` arm (`cxx:1250-1258`) is UNPORTED
-    // (module header).
+    // (`cxx:1239-1258`): the over-ridden style is written first, so the
+    // over-riding item can overwrite its color slots. ContextDependent then
+    // takes `SetAssemblyComponentStyle` and returns (`cxx:1250-1258`).
     if is_over_riding {
         if let Some(over_ridden) = rec.args.get(3).and_then(|a| parse_ref(a)) {
             set_style(model, resolver, rep_index, styles, &invis, over_ridden);
+        }
+        if rec.type_name == "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM" {
+            set_assembly_component_style(model, resolver, rep_index, styles, style_id);
+            return;
         }
     }
 
@@ -167,6 +170,108 @@ fn set_style(
             style.set_visibility(false);
             add_setting(model, label, style);
         }
+    }
+}
+
+/// `SetAssemblyComponentStyle` (`STEPCAFControl_Reader.cxx:1087-1216`):
+/// instance color on the SRR shape located by a style-context SRRWT.
+fn set_assembly_component_style(
+    model: &mut BRepModel,
+    resolver: &Resolver,
+    rep_index: &HashMap<usize, usize>,
+    styles: &ConstructStyles<'_>,
+    style_id: usize,
+) {
+    let Some(rec) = styles.record_opt(style_id) else {
+        return;
+    };
+    let colors = styles.colors(style_id);
+    if !colors.is_defined() {
+        return;
+    }
+
+    // ItemAP242 must be a ShapeRepresentation (`cxx:1113-1118`).
+    let Some(item) = rec.args.get(2).and_then(|a| parse_ref(a)) else {
+        return;
+    };
+    let Some(item_rec) = resolver.records.get(&item) else {
+        return;
+    };
+    if !is_shape_representation_type(&item_rec.type_name) {
+        return;
+    }
+
+    // Find an SRR that shares this representation (`cxx:1119-1130`), then the
+    // transferred SRR shape (`cxx:1132-1139`).
+    let mut srr_id: Option<usize> = None;
+    for (&id, r) in resolver.records {
+        if !(r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP"
+            || r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+        {
+            continue;
+        }
+        let rep1 = r.args.get(2).and_then(|a| parse_ref(a));
+        let rep2 = r.args.get(3).and_then(|a| parse_ref(a));
+        if rep1 == Some(item) || rep2 == Some(item) {
+            srr_id = Some(id);
+            break;
+        }
+    }
+    let Some(srr) = srr_id else {
+        return;
+    };
+    let Some(mut shape) = transferred_shape(model, resolver, rep_index, srr)
+        .or_else(|| transferred_shape(model, resolver, rep_index, item))
+    else {
+        return;
+    };
+
+    // Style shareds: SRRWT ItemDefinedTransformation location (`cxx:1142-1177`).
+    let mut loc = occt_core::gp::GpTrsf::identity();
+    let mut refs = crate::step::dim_tol::parse_util::collect_refs_in_args(&rec.args);
+    for (_, margs) in &rec.members {
+        refs.extend(crate::step::dim_tol::parse_util::collect_refs_in_args(margs));
+    }
+    for r in refs {
+        let Some(rel) = resolver.records.get(&r) else {
+            continue;
+        };
+        if rel.type_name != "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" {
+            continue;
+        }
+        if let Some(t) = super::read_geometry::compute_srrwt(resolver, resolver.records, r) {
+            loc = t;
+            break;
+        }
+    }
+    if loc.form() != occt_core::gp::TrsfForm::Identity {
+        shape = occt_topo::transform::transformed(&shape, &loc);
+    }
+
+    // `SetInstanceColor` (`cxx:1203-1214`): style keyed by the located instance shape.
+    let style = style_from_colors(resolver.records, &colors, true);
+    if let Some(label) = search_using_map(model, &shape) {
+        add_setting(model, &label, style);
+        return;
+    }
+    for child in cumulated_children(&shape) {
+        if let Some(label) = search_using_map(model, &child) {
+            add_setting(
+                model,
+                &label,
+                style_from_colors(resolver.records, &colors, true),
+            );
+        }
+    }
+    if !model.shapes.is_empty() {
+        add_setting(
+            model,
+            &Found::Label {
+                index: 0,
+                key_shape: shape,
+            },
+            style,
+        );
     }
 }
 
