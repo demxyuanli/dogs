@@ -22,12 +22,10 @@ use super::*;
 ///   `Rep2` (0 takes both), compose them, and apply the `ComputeSRRWT`
 ///   transformation to the single result or to the compound (`cxx:1408-1417`).
 ///
-/// **UNPORTED**: the `MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP` and
-/// constructive-geometry arms of `TransferRelatedSRR` (`cxx:2707-2721`).
-/// `TransferEntity(NAUO, …)` (`cxx:859-981`), the assembly-level path that
-/// resolves `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` / `SRRReversed`, lives in
-/// [`crate::step::read_assembly`]; the relation entities themselves are read
-/// directly here, as `TransferRelatedSRR` does.
+/// `TransferRelatedSRR` also handles `MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP`
+/// and (when enabled) `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP`
+/// (`cxx:2707-2721`). `TransferEntity(NAUO, …)` (`cxx:859-981`) lives in
+/// [`crate::step::read_assembly`].
 pub(in crate::step) struct SsrComposer<'a, 'r> {
     resolver: &'a Resolver<'r>,
     records: &'a HashMap<usize, Record>,
@@ -107,35 +105,147 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
 
     /// `TransferRelatedSRR` (`cxx:2679-2729`).
     fn transfer_related_srr(&self, rep_id: usize, cund: &mut Vec<TopoShape>) -> Option<TopoShape> {
+        // Ensure constructive-geom static exists when controller was never built.
+        let _ = crate::if_select::interface::Static::init(
+            "read.step.constructivegeom.relationship",
+            crate::if_select::interface::StaticKind::Enum,
+            "OFF",
+        );
+        let read_cgrr = crate::if_select::interface::Static::cval(
+            "read.step.constructivegeom.relationship",
+        )
+        .eq_ignore_ascii_case("ON")
+            || crate::if_select::interface::Static::ival(
+                "read.step.constructivegeom.relationship",
+            ) == 1;
+
         // `aGraph.Sharings(theRep)` walks the graph's entity order; the parsed
         // records live in a map, so file order is restored by entity number.
-        let mut srr_ids: Vec<usize> = self
+        let mut rel_ids: Vec<(usize, &'static str)> = self
             .records
             .iter()
-            .filter(|(_, r)| {
-                r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP"
-                    || r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
-            })
-            .filter(|(_, r)| {
+            .filter_map(|(id, r)| {
+                let ty = r.type_name.as_str();
+                let kind = if ty == "SHAPE_REPRESENTATION_RELATIONSHIP"
+                    || ty == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+                {
+                    "srr"
+                } else if ty == "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" {
+                    "mdadr"
+                } else if read_cgrr && ty == "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP"
+                {
+                    "cgrr"
+                } else {
+                    return None;
+                };
                 let rep1 = r.args.get(2).and_then(|a| parse_ref(a));
                 let rep2 = r.args.get(3).and_then(|a| parse_ref(a));
-                rep1 == Some(rep_id) || rep2 == Some(rep_id)
+                if rep1 == Some(rep_id) || rep2 == Some(rep_id) {
+                    Some((*id, kind))
+                } else {
+                    None
+                }
             })
-            .map(|(id, _)| *id)
             .collect();
-        srr_ids.sort_unstable();
+        rel_ids.sort_unstable_by_key(|(id, _)| *id);
 
         let mut last: Option<TopoShape> = None;
-        for srr_id in srr_ids {
-            let Some(rec) = self.records.get(&srr_id) else { continue };
-            let rep1 = rec.args.get(2).and_then(|a| parse_ref(a));
-            let nb_rep = if rep1 == Some(rep_id) { 2 } else { 1 };
-            if let Some(shape) = self.transfer_srr(srr_id, nb_rep) {
+        for (rel_id, kind) in rel_ids {
+            let shape = match kind {
+                "srr" => {
+                    let Some(rec) = self.records.get(&rel_id) else {
+                        continue;
+                    };
+                    let rep1 = rec.args.get(2).and_then(|a| parse_ref(a));
+                    let nb_rep = if rep1 == Some(rep_id) { 2 } else { 1 };
+                    self.transfer_srr(rel_id, nb_rep)
+                }
+                "mdadr" => self.transfer_mdadr(rel_id),
+                "cgrr" => self.transfer_cgrr(rel_id),
+                _ => None,
+            };
+            if let Some(shape) = shape {
                 cund.push(shape.clone());
                 last = Some(shape);
             }
         }
         last
+    }
+
+    /// `TransferEntity(MechanicalDesignAndDraughtingRelationship)` (`cxx:1507-1572`).
+    fn transfer_mdadr(&self, mdadr_id: usize) -> Option<TopoShape> {
+        let rec = self.records.get(&mdadr_id)?;
+        let mut parts: Vec<TopoShape> = Vec::new();
+        for i in 2..=3usize {
+            let Some(rep) = rec.args.get(i).and_then(|a| parse_ref(a)) else {
+                continue;
+            };
+            let Some(rrec) = self.records.get(&rep) else {
+                continue;
+            };
+            if !rrec.type_name.contains("SHAPE_REPRESENTATION")
+                && !(rrec.type_name.contains("REPRESENTATION")
+                    && !rrec.type_name.contains("RELATIONSHIP")
+                    && !rrec.type_name.contains("CONTEXT"))
+            {
+                continue;
+            }
+            if let Some(shape) = self.rep_shape(rep) {
+                parts.push(shape);
+            }
+        }
+        match parts.len() {
+            0 => None,
+            1 => Some(parts.pop().unwrap()),
+            _ => Some(TopoBuilder::new().make_compound_of(&parts).0),
+        }
+    }
+
+    /// `TransferEntity(ConstructiveGeometryRepresentationRelationship)`
+    /// (`cxx:1437-1502`): AXIS2_PLACEMENT items become infinite planar faces.
+    fn transfer_cgrr(&self, cgrr_id: usize) -> Option<TopoShape> {
+        use occt_core::gp::{GpAx3, GpPln};
+        use occt_core::CONFUSION;
+        use occt_geom::GeomPlane;
+        use occt_topo::brep_lib_make_face::make_face_from_surface;
+
+        let rec = self.records.get(&cgrr_id)?;
+        let mut parts: Vec<TopoShape> = Vec::new();
+        for i in 2..=3usize {
+            let Some(crep) = rec.args.get(i).and_then(|a| parse_ref(a)) else {
+                continue;
+            };
+            let Some(crec) = self.records.get(&crep) else {
+                continue;
+            };
+            let items = crec
+                .args
+                .get(1)
+                .map(|s| parse_ref_list(s))
+                .unwrap_or_else(|| {
+                    crate::step::dim_tol::parse_util::collect_refs_in_args(&crec.args)
+                });
+            for item in items {
+                let Some(irec) = self.records.get(&item) else {
+                    continue;
+                };
+                if !irec.type_name.contains("AXIS2_PLACEMENT") {
+                    continue;
+                }
+                let Ok(ax2) = self.resolver.resolve_axis2(item) else {
+                    continue;
+                };
+                let plane = GeomPlane::new(GpPln::new(GpAx3::from_ax2(&ax2)));
+                let face: TopoShape =
+                    make_face_from_surface(std::sync::Arc::new(plane), CONFUSION).into();
+                parts.push(face);
+            }
+        }
+        match parts.len() {
+            0 => None,
+            1 => Some(parts.pop().unwrap()),
+            _ => Some(TopoBuilder::new().make_compound_of(&parts).0),
+        }
     }
 
     /// `TransferEntity(ShapeRepresentationRelationship, …)` (`cxx:1337-1433`).

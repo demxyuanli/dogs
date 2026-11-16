@@ -170,6 +170,12 @@ fn init_step_statics() {
     // `DESTEP_Parameters::ReadAllShapes` / `read.step.all.shapes` (`== 1` enables
     // orphan MSB/SBSM roots in `NbRootsForTransfer`, `STEPControl_Reader.cxx:341`).
     let _ = Static::init("read.step.all.shapes", StaticKind::Integer, "0");
+    // `TransferRelatedSRR` constructive-geometry arm (`ActorRead.cxx:2714-2720`).
+    let _ = Static::init(
+        "read.step.constructivegeom.relationship",
+        StaticKind::Enum,
+        "OFF",
+    );
     let _ = StepModelType::AsIs; // keep type linked
 }
 
