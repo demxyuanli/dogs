@@ -1,7 +1,8 @@
 //! `STEPControl_ActorWrite` (`STEPControl_ActorWrite.cxx` / `.hxx`).
 //!
 //! FinderProcess actor: ShapeMapper -> STEP ShapeDefinitionRepresentation /
-//! ShapeRepresentation graph. TopoDSToStep makers remain UNPORTED; control
+//! ShapeRepresentation graph. TopoDSToStep tessellated makers are wired;
+//! remaining write niches (code pages / FinderProcess styles) stay residual; control
 //! flow, mode/group/tolerance, Recognize, IsAssembly, Transfer /
 //! TransferShape / TransferCompound / TransferSubShape branch structure
 //! follow the cxx.
