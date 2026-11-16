@@ -76,31 +76,42 @@ impl<'a> Resolver<'a> {
     }
 
     /// `StepToGeom::MakeTransformation3d` (`StepToGeom.cxx:2153-2214`) for a
-    /// `CARTESIAN_TRANSFORMATION_OPERATOR_3D`. The reader starts at parameter 3
-    /// (two `functionally_defined_transformation` names are skipped,
-    /// `RWStepGeom_RWCartesianTransformationOperator.cxx:36-49`), so axis1 is
-    /// param 4, axis2 param 5, local_origin param 6, scale param 7 and axis3
-    /// param 8 (`RWStepGeom_RWCartesianTransformationOperator3d.cxx:82-128`).
+    /// `CARTESIAN_TRANSFORMATION_OPERATOR_3D`.
+    ///
+    /// Attribute layouts accepted:
+    /// * OCCT RW 8-param (`RWCartesianTransformationOperator3d.cxx:82-128`):
+    ///   two FDT names, then axis1, axis2, local_origin, scale, axis3.
+    /// * WriteCtx / `format_step_geom_entity` OwnParams 6-param:
+    ///   name, axis1, axis2, axis3, local_origin, scale
+    ///   (`GeomToStep_MakeCartesianTransformationOperator` ref order).
+    /// * EXPRESS 6-param fallback: name, axis1, axis2, local_origin, scale, axis3.
     pub(in crate::step) fn make_transformation3d(&self, id: usize) -> Result<occt_core::gp::GpTrsf, String> {
         let rec = self.record(id)?;
-        let origin_ref = parse_ref(&rec.args[5]).ok_or("CTO3D: bad local_origin ref")?;
+        let (a1_i, a2_i, a3_i, origin_i, scale_i) = cto3d_arg_indices(&rec.args)
+            .ok_or_else(|| "CTO3D: expected 6 or 8 attributes".to_string())?;
+        let origin_ref = parse_ref(
+            rec.args
+                .get(origin_i)
+                .ok_or("CTO3D: bad local_origin ref")?,
+        )
+        .ok_or("CTO3D: bad local_origin ref")?;
         // `cxx:2158`: `MakeCartesianPoint(LocalOrigin)` - scaled by LengthFactor.
         let p = self.resolve_point(origin_ref)?;
         // `cxx:2163-2198`: default X / Y, overridden by axis1 / axis2.
         let mut d1 = dir_x();
-        if let Some(r) = parse_ref(&rec.args[3]) {
+        if let Some(r) = rec.args.get(a1_i).and_then(|a| parse_ref(a)) {
             if let Ok(d) = self.resolve_direction(r) {
                 d1 = d;
             }
         }
         let mut d2 = dir_y();
-        if let Some(r) = parse_ref(&rec.args[4]) {
+        if let Some(r) = rec.args.get(a2_i).and_then(|a| parse_ref(a)) {
             if let Ok(d) = self.resolve_direction(r) {
                 d2 = d;
             }
         }
         // `cxx:2186-2202`: axis3, or `D1.Crossed(D2)` when absent.
-        let d3 = match parse_ref(&rec.args[7]) {
+        let d3 = match a3_i.and_then(|i| rec.args.get(i)).and_then(|a| parse_ref(a)) {
             Some(r) => self
                 .resolve_direction(r)
                 .unwrap_or_else(|_| d1.crossed(&d2).unwrap_or_else(|_| dir_z())),
@@ -117,7 +128,7 @@ impl<'a> Resolver<'a> {
         let mut t = occt_core::gp::GpTrsf::identity();
         t.set_transformation(&ax3);
         // `cxx:2205-2208`: `if (HasScale) CT.SetScaleFactor(Scale())`.
-        if let Some(s) = rec.args.get(6).and_then(|a| parse_f64(a).ok()) {
+        if let Some(s) = rec.args.get(scale_i).and_then(|a| parse_f64(a).ok()) {
             t.scale = s;
         }
         // `cxx:2210`: `CT = CT.Inverted()`.
@@ -152,4 +163,24 @@ impl<'a> Resolver<'a> {
         t_orig.multiplied(&inv_targ)
     }
 
+}
+
+/// Attribute index map for `CARTESIAN_TRANSFORMATION_OPERATOR_3D`.
+///
+/// Returns `(axis1, axis2, axis3?, local_origin, scale)`.
+fn cto3d_arg_indices(args: &[String]) -> Option<(usize, usize, Option<usize>, usize, usize)> {
+    if args.len() >= 8 {
+        // OCCT RW: skip two FDT name strings; fields start at index 2/3.
+        return Some((3, 4, Some(7), 5, 6));
+    }
+    if args.len() < 6 {
+        return None;
+    }
+    // OwnParams / WriteCtx: name, a1, a2, a3, origin, scale — arg[3] and arg[4]
+    // are both entity refs.
+    if parse_ref(&args[3]).is_some() && parse_ref(&args[4]).is_some() {
+        return Some((1, 2, Some(3), 4, 5));
+    }
+    // EXPRESS 6-field: name, a1, a2, origin, scale, a3.
+    Some((1, 2, parse_ref(args.get(5)?).map(|_| 5), 3, 4))
 }

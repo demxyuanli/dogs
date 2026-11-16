@@ -412,7 +412,12 @@ pub(in crate::step) fn parse_records(data: &str) -> Result<HashMap<usize, Record
             if k >= bytes.len() || bytes[k] != b'=' {
                 return Err(format!("malformed record #{id}: expected '='"));
             }
-            let (body, next) = parse_entity_body_text(data, k + 1)?;
+            let (body_raw, next) = parse_entity_body_text(data, k + 1)?;
+            // ISO 10303-21 physical lines wrap at 72 cols (`StepData_StepWriter`);
+            // tokens may be split across a newline. Drop whitespace outside
+            // strings so mid-token wraps (e.g. `REPRESENTATION_RELATIO` /
+            // `NSHIP_WITH_TRANSFORMATION`) reassemble before lexing.
+            let body = flatten_step_body(&body_raw);
             let (type_name, args) = parse_entity_body(&body);
             // A complex entity whose members are not a B-spline family comes back
             // with an empty type name, and `parse_entity_body` drops the members
@@ -438,6 +443,44 @@ pub(in crate::step) fn parse_records(data: &str) -> Result<HashMap<usize, Record
         }
     }
     Ok(records)
+}
+
+/// Remove insignificant whitespace outside STEP strings so 72-col wraps that
+/// split a token across physical lines reassemble into one identifier.
+fn flatten_step_body(body: &str) -> String {
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut in_str = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if in_str {
+            out.push(c);
+            if c == '\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    out.push('\'');
+                    i += 2;
+                    continue;
+                }
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '\'' {
+            in_str = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// Scan one entity body starting after the `=`, stopping at the terminating

@@ -1,11 +1,14 @@
-//! WriteCtx assembly edges with non-identity AxLoc / CTO.
+//! WriteCtx assembly edges with non-identity AxLoc / CTO, and
+//! `read_step_assembly` CDSR/SRRWT placement round-trip.
 //!
 //! Run: cargo run --manifest-path crates/occt-exchange/Cargo.toml --example assembly_placement_parity --offline
 
 use std::path::PathBuf;
 
 use occt_core::gp::{GpPnt, GpTrsf, GpVec};
-use occt_exchange::step::{write_step_assembly, AssemblyOccurrence, StepAssembly};
+use occt_exchange::step::{
+    read_step_assembly, write_step_assembly, AssemblyOccurrence, StepAssembly,
+};
 use occt_topo::primitives::BRepPrimBox;
 
 fn main() {
@@ -25,8 +28,8 @@ fn main() {
         children: vec![(
             "Asm".into(),
             vec![
-                AssemblyOccurrence::placed("PartA", tr_a),
-                AssemblyOccurrence::placed("PartB", tr_b),
+                AssemblyOccurrence::placed("PartA", tr_a.clone()),
+                AssemblyOccurrence::placed("PartB", tr_b.clone()),
             ],
         )],
     };
@@ -74,6 +77,54 @@ fn main() {
         }
     } else {
         println!("OK translated AxLoc CARTESIAN_POINT present");
+    }
+
+    // Read-back: CDSR -> SRRWT -> IDT|CTO -> GpTrsf on AssemblyOccurrence.
+    let got = read_step_assembly(&out).expect("read assembly");
+    let kids = got
+        .children
+        .iter()
+        .find(|(p, _)| p == "Asm")
+        .map(|(_, k)| k.as_slice())
+        .unwrap_or(&[]);
+    let part_a = kids.iter().find(|o| o.name == "PartA");
+    let part_b = kids.iter().find(|o| o.name == "PartB");
+    match part_a.and_then(|o| o.trsf.as_ref()) {
+        Some(t) => {
+            let loc = t.translation_part();
+            if (loc.x() - 10.0).abs() < 1.0e-6
+                && loc.y().abs() < 1.0e-6
+                && loc.z().abs() < 1.0e-6
+            {
+                println!("OK PartA trsf translation x=10");
+            } else {
+                println!(
+                    "BAD PartA trsf translation ({},{},{})",
+                    loc.x(),
+                    loc.y(),
+                    loc.z()
+                );
+                bad += 1;
+            }
+        }
+        None => {
+            println!("BAD PartA missing non-identity trsf");
+            bad += 1;
+        }
+    }
+    match part_b.and_then(|o| o.trsf.as_ref()) {
+        Some(t) => {
+            if (t.scale_factor() - 2.0).abs() < 1.0e-6 {
+                println!("OK PartB trsf scale=2");
+            } else {
+                println!("BAD PartB trsf scale={}", t.scale_factor());
+                bad += 1;
+            }
+        }
+        None => {
+            println!("BAD PartB missing non-identity trsf");
+            bad += 1;
+        }
     }
 
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/output");

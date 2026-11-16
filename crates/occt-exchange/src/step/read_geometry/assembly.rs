@@ -146,25 +146,42 @@ pub fn read_step_assembly(content: &str) -> Result<StepAssembly, String> {
         }
     }
 
-    // Assembly tree from NEXT_ASSEMBLY_USAGE_OCCURRENCE records.
-    // Placement transforms are not reconstructed here (NAUO names only);
-    // `AssemblyOccurrence::trsf` stays `None` (identity) on read-back.
+    // Assembly tree from NEXT_ASSEMBLY_USAGE_OCCURRENCE + CDSR/SRRWT placement
+    // (`STEPControl_ActorRead::TransferEntity(NAUO)` / `ComputeSRRWT`).
+    let index = crate::step::read_assembly::AssemblyIndex::new(&records);
     let mut children: Vec<(String, Vec<crate::step::AssemblyOccurrence>)> = Vec::new();
     let mut has_parent: HashSet<String> = HashSet::new();
-    for (_, rec) in &records {
-        if rec.type_name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
-            if let (Some(rel), Some(red)) = (parse_ref(&rec.args[3]), parse_ref(&rec.args[4])) {
-                if let (Some(pn), Some(cn)) = (def_name.get(&rel), def_name.get(&red)) {
-                    let occ = crate::step::AssemblyOccurrence::new(cn.clone());
-                    if let Some(entry) = children.iter_mut().find(|(p, _)| p == pn) {
-                        entry.1.push(occ);
-                    } else {
-                        children.push((pn.clone(), vec![occ]));
-                    }
-                    has_parent.insert(cn.clone());
-                }
-            }
+    let mut nauo_ids: Vec<usize> = records
+        .iter()
+        .filter(|(_, r)| r.type_name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+        .map(|(id, _)| *id)
+        .collect();
+    nauo_ids.sort_unstable();
+    for nauo_id in nauo_ids {
+        let Some(rec) = records.get(&nauo_id) else { continue };
+        let (Some(rel), Some(red)) = (
+            rec.args.get(3).and_then(|a| parse_ref(a)),
+            rec.args.get(4).and_then(|a| parse_ref(a)),
+        ) else {
+            continue;
+        };
+        let (Some(pn), Some(cn)) = (def_name.get(&rel), def_name.get(&red)) else {
+            continue;
+        };
+        // `nauo_target` returns None transform for identity (`ComputeSRRWT`
+        // cxx:2489 / :2527); non-identity IDT/CTO becomes `Some(trsf)`.
+        let trsf = crate::step::read_assembly::nauo_target(&resolver, &index, &records, nauo_id)
+            .and_then(|(_, _, t)| t);
+        let occ = match trsf {
+            Some(t) => crate::step::AssemblyOccurrence::placed(cn.clone(), t),
+            None => crate::step::AssemblyOccurrence::new(cn.clone()),
+        };
+        if let Some(entry) = children.iter_mut().find(|(p, _)| p == pn) {
+            entry.1.push(occ);
+        } else {
+            children.push((pn.clone(), vec![occ]));
         }
+        has_parent.insert(cn.clone());
     }
 
     // The assembly root is the product never referenced as a child.

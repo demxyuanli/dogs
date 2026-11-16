@@ -40,7 +40,7 @@ pub(super) struct ProductNode {
 ///   (`STEPConstruct_Assembly.cxx:205-240`),
 /// * `cdsrs_by_pds` - PDS -> `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION`s
 ///   (`STEPControl_ActorRead.cxx:881-889`).
-pub(super) struct AssemblyIndex {
+pub(in crate::step) struct AssemblyIndex {
     nauos_by_relating: HashMap<usize, Vec<usize>>,
     pds_by_definition: HashMap<usize, Vec<usize>>,
     sdrs_by_pds: HashMap<usize, Vec<(usize, usize)>>,
@@ -59,7 +59,7 @@ fn push_sorted(map: &mut HashMap<usize, Vec<usize>>, key: usize, value: usize) {
 }
 
 impl AssemblyIndex {
-    pub(super) fn new(records: &HashMap<usize, Record>) -> Self {
+    pub(in crate::step) fn new(records: &HashMap<usize, Record>) -> Self {
         let mut index = Self {
             nauos_by_relating: HashMap::new(),
             pds_by_definition: HashMap::new(),
@@ -237,7 +237,7 @@ fn srr_reverses_nauo(
 /// for one component: the child product definition, the representation its
 /// geometry comes from, and the placement (already inverted when the CDSR runs
 /// backwards).
-fn nauo_target(
+pub(in crate::step) fn nauo_target(
     resolver: &Resolver,
     index: &AssemblyIndex,
     records: &HashMap<usize, Record>,
@@ -257,7 +257,10 @@ fn nauo_target(
             let rep = if reversed { rep2 } else { rep1 };
             // `iatrsf = ComputeSRRWT(RR, TP, Trsf, ...)` (`cxx:901`); the caller
             // inverts it when the relationship is reversed (`cxx:953-959`).
-            let mut trsf = op.and_then(|op| compute_srrwt_from_op(resolver, records, op));
+            // `PrepareUnits(Rep2)` before ComputeSRRWT (`ActorRead.cxx:2517-2526`).
+            let mut trsf = op.and_then(|op| {
+                compute_srrwt_from_op_with_rep(resolver, records, op, Some(rep2))
+            });
             if reversed {
                 trsf = trsf.and_then(|t| t.inverted().ok());
             }
