@@ -4,7 +4,8 @@ use std::sync::{Arc, OnceLock};
 
 use crate::if_select::interface::{Static, StaticKind};
 use crate::if_select::io::WorkLibrary;
-use crate::if_select::model::{EmptyModel, InterfaceModel, NamedProtocol, Protocol};
+use crate::if_select::interface::SharedModelTable;
+use crate::if_select::model::{InterfaceModel, NamedProtocol, Protocol};
 use crate::transfer::actor::{ActorOfFinderProcess, ActorOfTransientProcess};
 use crate::xs_control::{Controller, ControllerBase, SessionNamedItem, XsWorkSession};
 
@@ -28,7 +29,9 @@ impl StepController {
 
         base.library = Some(Arc::new(StepSelectWorkLibrary::new(true)) as Arc<dyn WorkLibrary>);
         base.protocol = Some(Arc::new(NamedProtocol::new("step")) as Arc<dyn Protocol>);
-        base.adaptor_write = Some(ActorWrite::new().as_arc());
+        // Same Arc as Writer::shared — tolerance / ModeTrans must hit Transfer.
+        let write_actor: Arc<dyn ActorOfFinderProcess> = ActorWrite::shared();
+        base.adaptor_write = Some(write_actor);
         base.adaptor_read = Some(ActorRead::new(None).as_arc());
 
         base.set_mode_write(0, 4);
@@ -103,7 +106,8 @@ impl Controller for StepController {
     }
 
     fn new_model(&self) -> Option<Arc<dyn InterfaceModel>> {
-        Some(Arc::new(EmptyModel))
+        // Growable table for ActorWrite AddWithRefs (align IGES E9).
+        Some(SharedModelTable::new().as_arc())
     }
 
     fn adaptor_read(&self) -> Option<Arc<dyn ActorOfTransientProcess>> {

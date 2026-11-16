@@ -12,29 +12,53 @@ pub(crate) struct WriteCtx {
     pub(crate) vertex_ids: HashMap<usize, usize>,
     pub(crate) edge_ids: HashMap<usize, usize>,
     pub(crate) curve_ids: HashMap<usize, usize>,
+    /// `APPLICATION_CONTEXT` id (`STEPConstruct_ContextTool::AddAPD`).
+    pub(crate) app_ctx: usize,
     pub(crate) geom_ctx: usize,
     pub(crate) prod_ctx: usize,
     pub(crate) def_ctx: usize,
+    /// `AddAPD` is once per model (`ContextTool.cxx`); gate duplicate emits.
+    pub(crate) apd_emitted: bool,
     /// When true, non-analytic curves/surfaces are written as B-splines
     /// (sampled + fitted) instead of the tangent-line / plane fallbacks.
     pub(crate) splines: bool,
 }
 
 impl WriteCtx {
+    /// Scaffolding mirrors `STEPControl_ActorWrite` / `STEPConstruct_Part` /
+    /// `ContextTool::AddAPD` (AP214): application string, product contexts,
+    /// and a unit-bearing geom representation context complex.
     pub(crate) fn new() -> Self {
         let mut w = StepWriter::new();
-        let ctx = w.emit("APPLICATION_CONTEXT('AUTOMOTIVE_DESIGN')".into());
-        let prod_ctx = w.emit(format!("PRODUCT_CONTEXT('',#{ctx},'mechanical')"));
-        let def_ctx = w.emit(format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{ctx},'design')"));
-        let geom_ctx = w.emit("GEOMETRIC_REPRESENTATION_CONTEXT('','',3)".into());
+        // `STEPConstruct_ContextTool.cxx` AP214 application name (schema 4).
+        let app_ctx = w.emit(
+            "APPLICATION_CONTEXT('core data for automotive mechanical design processes')".into(),
+        );
+        let prod_ctx = w.emit(format!("PRODUCT_CONTEXT('',#{app_ctx},'mechanical')"));
+        // `STEPConstruct_Part.cxx`: PDC frame_of_reference is the PRODUCT_CONTEXT.
+        let def_ctx = w.emit(format!(
+            "PRODUCT_DEFINITION_CONTEXT('part definition',#{prod_ctx},'design')"
+        ));
+        // Same layout as `make_geom_rep_context_with_units` / OCCT unit context.
+        let len_dim = w.emit("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)".into());
+        let ang_dim = w.emit("DIMENSIONAL_EXPONENTS(0.,0.,0.,1.,0.,0.,0.)".into());
+        let len_unit = w.emit(format!("SI_UNIT(#{len_dim},*,.METRE.)"));
+        let ang_unit = w.emit(format!("SI_UNIT(#{ang_dim},*,.RADIAN.)"));
+        let geom_ctx = w.emit(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT('','',3) \
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len_unit},#{ang_unit})) \
+             REPRESENTATION_CONTEXT('',''))"
+        ));
         Self {
             w,
             vertex_ids: HashMap::new(),
             edge_ids: HashMap::new(),
             curve_ids: HashMap::new(),
+            app_ctx,
             geom_ctx,
             prod_ctx,
             def_ctx,
+            apd_emitted: false,
             splines: false,
         }
     }
@@ -440,24 +464,81 @@ impl WriteCtx {
         }
     }
 
-    pub(crate) fn write_shape_named(&mut self, name: &str, shape: &TopoShape) -> Option<usize> {
-        let items = self.emit_top(shape);
-        if items.is_empty() {
-            return None;
-        }
+    /// ActorWrite / `TransferShape` default `AXIS2_PLACEMENT_3D` at origin.
+    pub(crate) fn emit_default_axis(&mut self) -> usize {
+        self.w
+            .add_axis2_placement_3d(&GpPnt::zero(), &dir_z(), &dir_x())
+    }
+
+    /// ShapeRepresentation items = `[default_axis] + geom` (`ActorWrite` item_seq).
+    pub(crate) fn emit_advanced_brep_shape_rep(
+        &mut self,
+        name: &str,
+        geom_items: &[usize],
+    ) -> usize {
         let n = esc_str(name);
-        let rep = self.w.emit(format!(
+        let axis = self.emit_default_axis();
+        let mut rep_items = Vec::with_capacity(geom_items.len() + 1);
+        rep_items.push(axis);
+        rep_items.extend_from_slice(geom_items);
+        self.w.emit(format!(
             "ADVANCED_BREP_SHAPE_REPRESENTATION('{n}',({}),#{})",
-            join_refs(&items),
+            join_refs(&rep_items),
             self.geom_ctx
+        ))
+    }
+
+    /// Assembly-level `SHAPE_REPRESENTATION` with default axis only
+    /// (`STEPConstruct_Assembly` parent SR end when the root has no B-rep).
+    pub(crate) fn emit_assembly_shape_rep(&mut self, name: &str) -> usize {
+        let n = esc_str(name);
+        let axis = self.emit_default_axis();
+        self.w.emit(format!(
+            "SHAPE_REPRESENTATION('{n}',(#{axis}),#{})",
+            self.geom_ctx
+        ))
+    }
+
+    /// `STEPConstruct_Assembly::MakeRelationship` (`cxx:85-143`) identity placement.
+    ///
+    /// Emits NAUO + PDS(NAUO) + ITEM_DEFINED_TRANSFORMATION(Ax0,AxLoc) + complex SRRWT
+    /// + CDSR. `Rep1` = child SR, `Rep2` = parent SR; Ax0=AxLoc = shared default
+    /// axis (identity transform).
+    pub(crate) fn emit_assembly_placement_link(
+        &mut self,
+        child_name: &str,
+        relating_pd: usize,
+        related_pd: usize,
+        parent_rep: usize,
+        child_rep: usize,
+    ) -> usize {
+        let kn = esc_str(child_name);
+        let nauo = self.w.emit(format!(
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{kn}','{kn}','',#{relating_pd},#{related_pd},$)"
         ));
-        // Product scaffolding, matching `STEPControl_Writer`'s graph (compare an
-        // OCCT-written file): `PRODUCT`'s context field is a set of entity refs
-        // (`(#n)`), `PRODUCT_DEFINITION_SHAPE` characterizes the
-        // `PRODUCT_DEFINITION` (not the `PRODUCT`), and the representation is
-        // bound by `SHAPE_DEFINITION_REPRESENTATION`
-        // (`STEPConstruct_Styles` / `STEPControl_Writer`; schema
-        // `shape_definition_representation.definition : characterized_definition`).
+        // PDS characterizes the NAUO (`read_assembly::nauo_target` / cxx:871-886).
+        let pds = self
+            .w
+            .emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
+        let ax = self.emit_default_axis();
+        let idt = self
+            .w
+            .emit(format!("ITEM_DEFINED_TRANSFORMATION('','',#{ax},#{ax})"));
+        let srr_body = crate::step::construct::format_srrwt_complex(
+            child_rep as i32,
+            parent_rep as i32,
+            idt as i32,
+        );
+        let srr = self.w.emit(srr_body);
+        self.w
+            .emit(format!("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{srr},#{pds})"))
+    }
+
+    /// `STEPConstruct_Part::MakeSDR` product / PDF / PD chain (AP214 shared contexts).
+    ///
+    /// Returns `(product, product_definition)`.
+    pub(crate) fn emit_part_product_chain(&mut self, name: &str) -> (usize, usize) {
+        let n = esc_str(name);
         let product = self
             .w
             .emit(format!("PRODUCT('{n}','{n}','',(#{}))", self.prod_ctx));
@@ -465,12 +546,49 @@ impl WriteCtx {
             .w
             .emit(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
         let def = self.w.emit(format!(
-            "PRODUCT_DEFINITION('','',#{formation},#{})",
+            "PRODUCT_DEFINITION('design','',#{formation},#{})",
             self.def_ctx
         ));
+        (product, def)
+    }
+
+    /// PDS + SDR binding a product definition to a shape representation.
+    pub(crate) fn emit_part_sdr(&mut self, def: usize, rep: usize) -> usize {
         let pds = self.w.emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{def})"));
         self.w
-            .emit(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+            .emit(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"))
+    }
+
+    /// `STEPConstruct_Part.cxx:151-173` PRPC for AP214 default schema.
+    pub(crate) fn emit_prpc(&mut self, product: usize) -> usize {
+        self.w.emit(format!(
+            "PRODUCT_RELATED_PRODUCT_CATEGORY('part',.F.,$,(#{product}))"
+        ))
+    }
+
+    /// `STEPConstruct_ContextTool::AddAPD` AP214 (schema 4) — once per model.
+    pub(crate) fn emit_apd(&mut self) {
+        if self.apd_emitted {
+            return;
+        }
+        self.w.emit(format!(
+            "APPLICATION_PROTOCOL_DEFINITION('automotive_design','international standard',2000,#{})",
+            self.app_ctx
+        ));
+        self.apd_emitted = true;
+    }
+
+    /// Full `MakeSDR` for one named shape: ShapeRep + product chain + SDR + PRPC + APD.
+    pub(crate) fn write_shape_named(&mut self, name: &str, shape: &TopoShape) -> Option<usize> {
+        let items = self.emit_top(shape);
+        if items.is_empty() {
+            return None;
+        }
+        let rep = self.emit_advanced_brep_shape_rep(name, &items);
+        let (product, def) = self.emit_part_product_chain(name);
+        self.emit_part_sdr(def, rep);
+        self.emit_prpc(product);
+        self.emit_apd();
         Some(rep)
     }
 }

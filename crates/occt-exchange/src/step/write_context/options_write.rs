@@ -2,7 +2,6 @@ use super::super::prelude::*;
 use super::super::*;
 
 use super::context::WriteCtx;
-use super::options::emit_si_units;
 
 
 /// Consolidated options for [`write_step_with_options`].
@@ -53,7 +52,7 @@ pub fn write_step_with_options(shape: &TopoShape, opts: &StepWriteOptions) -> Re
         let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
         ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
     }
-    emit_si_units(&mut ctx.w, &opts.units);
+    let _ = &opts.units; // units already on WriteCtx geom context
     Ok(ctx.finish())
 }
 

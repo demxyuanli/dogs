@@ -89,6 +89,15 @@ impl Assembly {
         ));
     }
 
+    /// OwnParams body for the complex SRRWT instance (`MakeRelationship` cxx).
+    ///
+    /// Layout matches `read_assembly::representation_relationship` members:
+    /// `REPRESENTATION_RELATIONSHIP` ∧ `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`
+    /// ∧ `SHAPE_REPRESENTATION_RELATIONSHIP`.
+    pub fn format_srrwt_complex(rep1: i32, rep2: i32, idt: i32) -> String {
+        format_srrwt_complex(rep1, rep2, idt)
+    }
+
     /// `ItemValue` (`cxx:147-154`).
     pub fn item_value(&self) -> Option<&ModelEntity> {
         self.val.as_ref()
@@ -143,6 +152,18 @@ pub struct AssemblyLinkDraft {
     pub relating_pd: usize,
     pub related_pd: usize,
     pub trsf: AssemblyTransform,
+}
+
+/// Complex AND-instance body for SRR with transformation (`MakeRelationship`).
+///
+/// `rep1` / `rep2` are ShapeRepresentation entity numbers; `idt` is the
+/// `ITEM_DEFINED_TRANSFORMATION` or `CARTESIAN_TRANSFORMATION_OPERATOR_3D` id.
+pub fn format_srrwt_complex(rep1: i32, rep2: i32, idt: i32) -> String {
+    format!(
+        "(REPRESENTATION_RELATIONSHIP('','',#{rep1},#{rep2}) \
+         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{idt}) \
+         SHAPE_REPRESENTATION_RELATIONSHIP())"
+    )
 }
 
 fn pd_for_rep(graph: &GraphView, rep: EntityId) -> Option<EntityId> {

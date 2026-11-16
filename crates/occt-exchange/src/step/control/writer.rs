@@ -30,7 +30,7 @@ impl Writer {
     /// `STEPControl_Writer()` (`cxx:36-40`).
     pub fn new() -> Self {
         let _ = StepController::init();
-        let actor = Arc::new(ActorWrite::new());
+        let actor = ActorWrite::shared();
         let mut w = Self {
             session: Arc::new(Mutex::new(XsWorkSession::new())),
             actor,
@@ -42,7 +42,7 @@ impl Writer {
     /// `STEPControl_Writer(WS, scratch)` (`cxx:44-50`).
     pub fn with_session(ws: Arc<Mutex<XsWorkSession>>, scratch: bool) -> Self {
         let _ = StepController::init();
-        let actor = Arc::new(ActorWrite::new());
+        let actor = ActorWrite::shared();
         let mut w = Self {
             session: ws.clone(),
             actor,

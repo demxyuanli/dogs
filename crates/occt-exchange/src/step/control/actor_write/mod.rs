@@ -13,7 +13,7 @@ mod transfer_shape;
 
 pub use helpers::StepGeomItem;
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use occt_geom::surface_kind::is_plane_type;
 use occt_topo::abs::ShapeType;
@@ -46,6 +46,8 @@ pub struct ActorWrite {
     model: RwLock<StepModelHandle>,
     /// Default AXIS2_PLACEMENT_3D draft for assembly origins.
     default_axis: RwLock<Option<Arc<GeomItem>>>,
+    /// Shared `GEOMETRIC_REPRESENTATION_CONTEXT` for ShapeRepresentation.
+    geom_rep_context: RwLock<Option<Arc<GeomItem>>>,
     /// SDR entity drafts produced during Transfer (GetRootsForPart stand-in).
     part_roots: RwLock<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
     /// `myShapeProcParams` (`Transfer_ActorOfFinderProcess.hxx:105`).
@@ -61,6 +63,15 @@ impl Default for ActorWrite {
 }
 
 impl ActorWrite {
+    /// Controller adaptor and `STEPControl_Writer` share one ActorWrite
+    /// (`STEPControl_Controller` holds the write actor; Writer mutates it).
+    pub fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<ActorWrite>> = OnceLock::new();
+        SHARED
+            .get_or_init(|| Arc::new(ActorWrite::new()))
+            .clone()
+    }
+
     /// `STEPControl_ActorWrite()` (`cxx:279-284`) — Mode = ShellBasedSurfaceModel.
     ///
     /// Controller init also calls `SetShapeFixParameters(DESTEP defaults)`
@@ -73,6 +84,7 @@ impl ActorWrite {
             context: RwLock::new(ContextTool::new()),
             model: RwLock::new(StepModelHandle::new()),
             default_axis: RwLock::new(None),
+            geom_rep_context: RwLock::new(None),
             part_roots: RwLock::new(Vec::new()),
             shape_proc_params: RwLock::new(ShapeFixParameterMap::new()),
             shape_proc_flags: RwLock::new((Vec::new(), false)),
@@ -224,6 +236,16 @@ impl ActorWrite {
         slot.clone().unwrap()
     }
 
+    /// Geometric representation context with SI units (`WriteCtx` emit_si_units +
+    /// ShapeRepresentation.ContextOfItems complex).
+    pub(crate) fn geom_rep_context(&self) -> Arc<GeomItem> {
+        let mut slot = self.geom_rep_context.write().unwrap();
+        if slot.is_none() {
+            *slot = Some(helpers::make_geom_rep_context_with_units());
+        }
+        slot.clone().unwrap()
+    }
+
     pub(crate) fn ensure_units(&self) {
         let mut model = self.model.write().unwrap();
         if !model.is_initialized_unit() {
@@ -329,51 +351,81 @@ impl ActorWrite {
     ) -> Option<BinderHandle> {
         let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
         let _shape = mapper.value().clone();
+        let params = self.write_params();
 
         {
             let mut ctx = self.context.write().unwrap();
+            ctx.schema = params.write_schema;
             ctx.add_apd(false);
             ctx.set_level(1);
             if ctx.product_name.is_empty() {
-                let name = self.write_params().write_product_name;
+                let name = params.write_product_name.clone();
                 if !name.is_empty() {
                     ctx.product_name = name;
                 }
             }
         }
         let factors = self.local_factors();
-        let params = self.write_params();
 
+        // ContextTool pending: APPLICATION_CONTEXT + APD (`AddAPD` cxx:122-135).
+        let apd_items = {
+            let ctx = self.context.read().unwrap();
+            helpers::draft_pairs_to_geom_items(&ctx.pending, &std::collections::HashMap::new())
+        };
+        let ac_item = apd_items.first().cloned();
+        let apd_item = apd_items.get(1).cloned().or_else(|| apd_items.last().cloned());
+
+        // Transfer geometry first so SDR can reference the ShapeRepresentation.
+        let resbind = self.transfer_shape(start.clone(), 0, fp, &factors, None, true);
+        let shape_rep = resbind
+            .as_ref()
+            .and_then(|b| helpers::shape_representation_from_binder(b));
+
+        // MakeSDR draft graph; `app_ctx=1` / `shape_repr=0` are external remap keys.
         let mut part = Part::new();
         let product_name = self.context.read().unwrap().get_product_name();
-        let app_ctx = 1usize; // APPLICATION_CONTEXT draft id stand-in
-        part.make_sdr(0, &product_name, app_ctx, params.write_schema);
-        let sdr = part.sdr_value().unwrap_or(0);
-
-        let resbind = self.transfer_shape(
-            start.clone(),
-            sdr,
-            fp,
-            &factors,
-            None,
-            true,
-        );
-
-        let mut roots: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
-        // GetAPD + GetRootsForPart stand-in from Part drafts.
-        roots.push(Arc::new(GeomItem::new("APPLICATION_PROTOCOL_DEFINITION")));
-        for d in &part.drafts {
-            roots.push(Arc::new(GeomItem::new(d.type_name.clone())));
+        part.make_sdr(0, &product_name, 1, params.write_schema);
+        let mut external = std::collections::HashMap::new();
+        if let Some(ac) = &ac_item {
+            external.insert(1usize, ac.clone());
         }
-        let resprod = transient_result(Arc::new(GeomItem::with_id(
-            "SHAPE_DEFINITION_REPRESENTATION",
-            sdr as EntityIdSafe,
-        )));
-        for r in roots {
-            resprod.add_next_result(transient_result(r));
+        if let Some(sr) = &shape_rep {
+            external.insert(0usize, sr.clone());
+        }
+        let part_items = helpers::part_drafts_to_geom_items(&part.drafts, &external);
+        let sdr_item = part
+            .sdr_value()
+            .and_then(|i| part_items.get(i - 1).cloned())
+            .unwrap_or_else(|| Arc::new(GeomItem::new("SHAPE_DEFINITION_REPRESENTATION")));
+        let prpc_item = part
+            .prpc
+            .and_then(|i| part_items.get(i - 1).cloned());
+
+        // GetAPD + GetRootsForPart: APD, SDR, PRPC, then shape binder.
+        let resprod = transient_result(sdr_item);
+        if let Some(apd) = apd_item {
+            resprod.add_next_result(transient_result(apd));
+        }
+        if let Some(prpc) = prpc_item {
+            resprod.add_next_result(transient_result(prpc));
         }
         if let Some(rb) = resbind {
             resprod.add_next_result(rb);
+        }
+        if let Ok(mut roots) = self.part_roots.write() {
+            roots.clear();
+            for item in apd_items.iter().chain(part_items.iter()) {
+                roots.push(item.clone() as Arc<dyn std::any::Any + Send + Sync>);
+            }
+        }
+        // `Model()->AddWithRefs` (`ActorWrite.cxx` Transfer).
+        if let Some(model) = fp.model() {
+            if let Some(table) = model
+                .as_any()
+                .downcast_ref::<crate::if_select::interface::SharedModelTable>()
+            {
+                helpers::commit_binder_chain_to_model(table, &resprod);
+            }
         }
         {
             let mut ctx = self.context.write().unwrap();
@@ -382,8 +434,6 @@ impl ActorWrite {
         Some(resprod)
     }
 }
-
-type EntityIdSafe = i32;
 
 impl ActorOfFinderProcess for ActorWrite {
     fn mode_trans(&self) -> i32 {

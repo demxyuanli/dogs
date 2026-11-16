@@ -25,11 +25,11 @@ impl Default for StepUnits {
     }
 }
 
-/// Emit the SI unit block (`DIMENSIONAL_EXPONENTS` + `SI_UNIT` records).
+/// Emit a standalone SI unit block (`DIMENSIONAL_EXPONENTS` + `SI_UNIT`).
 ///
-/// A dimensional-exponent vector of a length measure (metre^1) and one of a
-/// plane angle (radian, dimensionless in the length slots) are shared by the
-/// two `SI_UNIT` records. Readers that do not interpret units skip them.
+/// Prefer the unit-bearing geom context from [`WriteCtx::new`]; this helper
+/// remains for callers that append units outside that context.
+#[allow(dead_code)]
 pub(crate) fn emit_si_units(w: &mut StepWriter, units: &StepUnits) {
     let _ = units;
     let len_dim = w.emit("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)".into());
@@ -38,21 +38,19 @@ pub(crate) fn emit_si_units(w: &mut StepWriter, units: &StepUnits) {
     w.emit(format!("SI_UNIT(#{ang_dim},*,.RADIAN.)"));
 }
 
-/// Serialize a single shape with an explicit PRODUCT name and SI unit block.
+/// Serialize a single shape with an explicit PRODUCT name.
 ///
-/// The unit records (`DIMENSIONAL_EXPONENTS` + `SI_UNIT`) are emitted after
-/// the shape representation, mirroring the unit scaffolding a full
-/// `STEPControl_Writer` places in the DATA section. The length/angle scale
-/// factors from `units` are recorded so a downstream reader can convert to
-/// metres; readers that do not interpret units simply skip the records.
+/// `WriteCtx::new` already emits the OCCT unit-bearing geom context
+/// (`SI_UNIT` + `GLOBAL_UNIT_ASSIGNED_CONTEXT`). `units` is retained for API
+/// compatibility; scale interpretation remains a reader-side concern.
 pub fn write_step_with_units(
     shape: &TopoShape,
     name: &str,
     units: &StepUnits,
 ) -> Result<String, String> {
+    let _ = units;
     let mut ctx = WriteCtx::new();
     ctx.write_shape_named(name, shape)
         .ok_or_else(|| "write_step_with_units: nothing to write".to_string())?;
-    emit_si_units(&mut ctx.w, units);
     Ok(ctx.finish())
 }

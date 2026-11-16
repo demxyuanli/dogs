@@ -2,35 +2,37 @@ use super::super::prelude::*;
 use super::super::*;
 
 /// Shared assembly serialization; `splines` selects the geometry classifier.
+///
+/// Product / ShapeRep / SDR / PRPC / APD follow `STEPConstruct_Part` +
+/// `ContextTool::AddAPD`. Each NAUO edge also emits the
+/// `STEPConstruct_Assembly::MakeRelationship` identity placement graph
+/// (PDS + IDT + complex SRRWT + CDSR).
 pub(in crate::step) fn write_assembly_inner(a: &StepAssembly, splines: bool) -> Result<String, String> {
     let mut ctx = WriteCtx::new();
     ctx.splines = splines;
     let mut defs: HashMap<String, usize> = HashMap::new();
+    let mut reps: HashMap<String, usize> = HashMap::new();
 
-    // The assembly's own product definition is the root that children hang off.
-    let top = esc_str(&a.name);
-    let top_product = ctx.w.emit(format!("PRODUCT('{top}','{top}','',(#{}))", ctx.prod_ctx));
-    let top_form = ctx.w.emit(format!("PRODUCT_DEFINITION_FORMATION('','',#{top_product})"));
-    let top_def = ctx.w.emit(format!("PRODUCT_DEFINITION('','',#{top_form},#{})", ctx.def_ctx));
+    // Assembly root: product chain + axis-only ShapeRep (parent SR end for CDSR).
+    let (top_product, top_def) = ctx.emit_part_product_chain(&a.name);
+    let top_rep = ctx.emit_assembly_shape_rep(&a.name);
+    ctx.emit_part_sdr(top_def, top_rep);
+    ctx.emit_prpc(top_product);
     defs.insert(a.name.clone(), top_def);
+    reps.insert(a.name.clone(), top_rep);
 
     for (name, shape) in &a.products {
-        let n = esc_str(name);
-        let product = ctx.w.emit(format!("PRODUCT('{n}','{n}','',(#{}))", ctx.prod_ctx));
-        let formation = ctx.w.emit(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-        let def = ctx.w.emit(format!("PRODUCT_DEFINITION('','',#{formation},#{})", ctx.def_ctx));
+        let (product, def) = ctx.emit_part_product_chain(name);
         let items = ctx.emit_top(shape);
-        if !items.is_empty() {
-            let rep = ctx.w.emit(format!(
-                "ADVANCED_BREP_SHAPE_REPRESENTATION('{n}',({}),#{})",
-                join_refs(&items),
-                ctx.geom_ctx
-            ));
-            let pds = ctx.w.emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{def})"));
-            ctx.w
-                .emit(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
-        }
+        let rep = if items.is_empty() {
+            ctx.emit_assembly_shape_rep(name)
+        } else {
+            ctx.emit_advanced_brep_shape_rep(name, &items)
+        };
+        ctx.emit_part_sdr(def, rep);
+        ctx.emit_prpc(product);
         defs.insert(name.clone(), def);
+        reps.insert(name.clone(), rep);
     }
 
     for (parent, kids) in &a.children {
@@ -38,17 +40,23 @@ pub(in crate::step) fn write_assembly_inner(a: &StepAssembly, splines: bool) -> 
             .get(parent)
             .copied()
             .ok_or_else(|| format!("write_step_assembly: unknown parent '{parent}'"))?;
+        let parent_rep = reps
+            .get(parent)
+            .copied()
+            .ok_or_else(|| format!("write_step_assembly: missing ShapeRep for '{parent}'"))?;
         for kid in kids {
             let kdef = defs
                 .get(kid)
                 .copied()
                 .ok_or_else(|| format!("write_step_assembly: unknown child '{kid}'"))?;
-            let kn = esc_str(kid);
-            ctx.w.emit(format!(
-                "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{kn}','{kn}','',#{pdef},#{kdef},'')"
-            ));
+            let child_rep = reps
+                .get(kid)
+                .copied()
+                .ok_or_else(|| format!("write_step_assembly: missing ShapeRep for '{kid}'"))?;
+            ctx.emit_assembly_placement_link(kid, pdef, kdef, parent_rep, child_rep);
         }
     }
+    ctx.emit_apd();
     Ok(ctx.finish())
 }
 
@@ -111,8 +119,8 @@ pub fn write_step_model_with_options(model: &BRepModel, opts: &StepWriteOptions)
             let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
             ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
         }
-        emit_si_units(&mut ctx.w, &opts.units);
     }
+    let _ = &opts.units; // units already on WriteCtx geom context
     Ok(ctx.finish())
 }
 
