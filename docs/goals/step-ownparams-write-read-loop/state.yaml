@@ -6,7 +6,7 @@ goal:
   slug: "step-ownparams-write-read-loop"
   kind: specific
   tranche: "Close ActorWrite↔WriteCtx OwnParams write gaps, then prove write→read roundtrip on existing parity examples through soft wall 2026-11-17 08:00 Asia/Shanghai or full oracle, whichever first."
-  status: active
+  status: done
   oracle:
     signal: "occt-exchange cargo check 0 error; actor_writectx assembly/box/elementary parity PASS; write→read roundtrip OwnParams/solid semantics for closed classes; no regression on cone SEAM/EDGE_CURVE."
     cadence: "narrow check + affected parity example after each Worker package; full oracle set at T999 or soft wall."
@@ -68,33 +68,33 @@ visual_board:
     url: "http://goalbuddy.localhost:41737/step-ownparams-write-read-loop/"
     command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/step-ownparams-write-read-loop"
 
-active_task: T017
+active_task: null
 
 packages:
+  - id: P006
+    task: T017
+    commit: "5825beaf Prove assembly ActorWrite OwnParams write-read placement."
+    title: "actor_writectx_assembly_parity WriteCtx write→read_step_assembly"
+  - id: P005
+    task: T015
+    commit: "da7eb398 Dispatch WriteCtx surfaces by gp_* then swept like GeomToStep."
+    title: "WriteCtx gp_* then swept; actor_writectx_swept_offset_parity OwnParams×3"
+  - id: P004
+    task: T011
+    commit: "88f88a2a Emit OFFSET_SURFACE self_intersect logical like OCCT."
+    title: "OFFSET_SURFACE self_intersect .F. both writers"
+  - id: P003
+    task: T010
+    commit: "7a5428ae Prove box ActorWrite OwnParams write-read solid semantics."
+    title: "actor_writectx_box_parity write→read Plane×6"
   - id: P002
     task: T008
     commit: "4a87b7f3 Emit VECTOR for SURFACE_OF_LINEAR_EXTRUSION like OCCT MakeVector."
-    title: "WriteCtx+GeomToStep extrusion axis VECTOR (MakeSurfaceOfLinearExtrusion.cxx:41-49)"
-    files:
-      - "crates/occt-exchange/src/step/write_context/context.rs"
-      - "crates/occt-exchange/src/step/geom_to_step/surface.rs"
-    gates:
-      check: "cargo check occt-exchange PASS"
-      elementary_parity: "PASS"
-      box_parity: "PASS"
+    title: "WriteCtx+GeomToStep extrusion axis VECTOR"
   - id: P001
     task: T007
     commit: "46e0dac2 Recover null EDGE_CURVE on read so elementary write-read closes."
-    title: "TranslateEdge null EdgeGeometry + elementary OwnParams write→read roundtrip (cyl/sph/cone/torus)"
-    files:
-      - "crates/occt-exchange/src/step/read_topology/translate_edge.rs"
-      - "crates/occt-exchange/src/step/read_topology/translate_edge_loop.rs"
-      - "crates/occt-exchange/src/step/read_topology/translate_face.rs"
-      - "crates/occt-exchange/examples/actor_writectx_elementary_parity.rs"
-      - "docs/goals/step-ownparams-write-read-loop/"
-    gates:
-      check: "cargo check occt-exchange PASS"
-      elementary_parity: "actor_writectx_elementary_parity PASS (OwnParams + write→read)"
+    title: "TranslateEdge null EdgeGeometry + elementary OwnParams write→read"
 
 tasks:
   - id: T001
@@ -324,7 +324,7 @@ tasks:
   - id: T999
     type: judge
     assignee: Judge
-    status: queued
+    status: done
     reasoning_hint: high
     objective: "Audit Goal Oracle: write parity + write→read roundtrip + no regression; set full_outcome_complete true only if all oracle items proven; if soft wall hit, record incomplete tranche and next Worker."
     expected_output:
@@ -332,4 +332,17 @@ tasks:
       - "full_outcome_complete true|false"
       - "soft_wall_hit true|false"
       - "next_task_if_incomplete"
-    receipt: null
+    receipt:
+      result: done
+      executed_by: "goal-judge 9aa7ed08-42db-41ba-b1a4-a7edff4e10df"
+      decision: complete
+      full_outcome_complete: true
+      soft_wall_hit: false
+      summary: "Live check + elementary/box/assembly/swept_offset all PASS; O1-O4 proven before soft wall (~00:32 < 08:00)."
+      commits:
+        - "46e0dac2"
+        - "4a87b7f3"
+        - "7a5428ae"
+        - "88f88a2a"
+        - "da7eb398"
+        - "5825beaf"
