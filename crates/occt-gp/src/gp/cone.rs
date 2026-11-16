@@ -142,8 +142,15 @@ impl GpCone {
     }
 
     /// `gp_Cone::VReverse` (`gp_Cone.hxx:118`): `pos.ZReverse()`.
+    ///
+    /// Also negates `semi_angle`: reflecting V sends the apex to the opposite
+    /// side of the local XY plane, which is exactly a sign flip of the
+    /// half-angle (`ElSLib::ConeValue` `R + V*sin(A)`). `ShapeCustom_DirectModification`
+    /// relies on this when it VReverses a negative-angle cone so STEP gets a
+    /// positive `SemiAngle` with a consistent apex (OCC sample cones are > 0).
     pub fn v_reverse(&mut self) {
         self.pos.z_reverse();
+        self.semi_angle = -self.semi_angle;
     }
 
     pub fn mirror_pnt(&mut self, p: &GpPnt) {

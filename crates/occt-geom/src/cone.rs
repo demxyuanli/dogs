@@ -74,7 +74,7 @@ impl Surface for GeomCone {
     }
 
     /// `Geom_ConicalSurface::VReversed` (`Geom_Surface.cxx:42-48`) = `Copy()` +
-    /// `VReverse` (`gp_Cone.hxx:119` -> `ZReverse`).
+    /// `VReverse` (`gp_Cone` ZReverse + negate semi-angle; see `GpCone::v_reverse`).
     fn v_reversed(&self) -> Option<Arc<dyn Surface>> {
         let mut pos = self.pos.clone();
         pos.v_reverse();

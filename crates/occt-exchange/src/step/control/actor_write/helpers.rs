@@ -539,6 +539,34 @@ pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> 
             }
             parts.extend(trailing(&item.reals, true));
         }
+        // EDGE_CURVE: name, vertex1, vertex2, edge_geometry, same_sense.
+        // Degenerate apex edges omit geometry (`TopoDSToStep` null MkCurve) → `$`.
+        "EDGE_CURVE" | "SEAM_CURVE" => {
+            parts.push(name);
+            match shared.len() {
+                0 => {
+                    parts.push("$".into());
+                    parts.push("$".into());
+                    parts.push("$".into());
+                }
+                1 => {
+                    parts.push(format!("#{}", shared[0]));
+                    parts.push("$".into());
+                    parts.push("$".into());
+                }
+                2 => {
+                    parts.push(format!("#{}", shared[0]));
+                    parts.push(format!("#{}", shared[1]));
+                    parts.push("$".into());
+                }
+                _ => {
+                    parts.push(format!("#{}", shared[0]));
+                    parts.push(format!("#{}", shared[1]));
+                    parts.push(format!("#{}", shared[2]));
+                }
+            }
+            parts.extend(trailing(&item.reals, true));
+        }
         // name + SET/LIST of entities
         "EDGE_LOOP"
         | "VERTEX_LOOP"

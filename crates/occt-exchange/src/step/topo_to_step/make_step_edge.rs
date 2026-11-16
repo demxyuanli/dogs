@@ -9,6 +9,7 @@ use occt_topo::topo_tools::{edge_vertices, explorer_shapes, is_same};
 
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
+use crate::step::geom_to_step::MakeCurve;
 use crate::transfer::process::FinderProcess;
 use crate::transfer_brep::result_from_shape;
 
@@ -122,7 +123,7 @@ impl MakeStepEdge {
             return;
         };
 
-        // Geometry: GeomToStep_MakeCurve residual — bind curve draft when present.
+        // GeomToStep_MakeCurve (`cxx:260-261`): null geometry when not done.
         let curve_item = emit_edge_curve_geom(a_edge, factors);
 
         let mut ec = StepGeomItem::new("EDGE_CURVE");
@@ -133,20 +134,11 @@ impl MakeStepEdge {
         }
         ec.reals.push(1.0); // same_sense .T.
 
-        // SeamCurve residual (`cxx` seam branch): mark via type when seam.
-        if is_seam {
-            let mut seam = StepGeomItem::new("SEAM_CURVE");
-            for r in &ec.refs {
-                seam.push_ref(r.clone());
-            }
-            seam.reals = ec.reals.clone();
-            let item = Arc::new(seam);
-            a_tool.bind(&a_edge.0, item.clone());
-            self.error = MakeEdgeError::EdgeDone;
-            self.root.done = true;
-            self.result = Some(item);
-            return;
-        }
+        // Seam edges stay `EDGE_CURVE` in the physical file. OCCT's
+        // `StepGeom_SeamCurve` is a SELECT enrichment with two pcurves; emitting
+        // a bare `SEAM_CURVE(...)` with EDGE_CURVE arity is not valid STEP and
+        // breaks cone/cylinder viewers. Full SeamCurve OwnParams is UNPORTED.
+        let _ = is_seam;
 
         let item = Arc::new(ec);
         a_tool.bind(&a_edge.0, item.clone());
@@ -171,28 +163,12 @@ impl MakeStepEdge {
 }
 
 fn emit_edge_curve_geom(edge: &Edge, factors: &StepDataFactors) -> Option<Arc<StepGeomItem>> {
-    let _ = factors;
     if BRepTool::is_degenerated(edge) {
         return None;
     }
     let curve = BRepTool::edge_curve(edge)?;
-    // Prefer analytic LINE when present; else generic CURVE draft.
-    if curve.is_line() {
-        let mut line = StepGeomItem::new("LINE");
-        if let Some(l) = curve.gp_line() {
-            let mut p = StepGeomItem::new("CARTESIAN_POINT");
-            p.reals = vec![l.location().x(), l.location().y(), l.location().z()];
-            let mut d = StepGeomItem::new("DIRECTION");
-            d.reals = vec![l.direction().x(), l.direction().y(), l.direction().z()];
-            let mut vec = StepGeomItem::new("VECTOR");
-            vec.push_ref(Arc::new(d));
-            vec.reals.push(1.0);
-            line.push_ref(Arc::new(p));
-            line.push_ref(Arc::new(vec));
-        }
-        return Some(Arc::new(line));
-    }
-    Some(Arc::new(StepGeomItem::new("CURVE")))
+    let mk = MakeCurve::from_curve(curve.as_ref(), factors);
+    mk.value()
 }
 
 fn find_typed_edge(fp: &FinderProcess, shape: &TopoShape) -> Option<Arc<StepGeomItem>> {

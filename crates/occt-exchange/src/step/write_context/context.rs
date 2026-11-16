@@ -130,6 +130,13 @@ impl WriteCtx {
             GeometryRegistry::global().edge_curve(&e.0)
         };
         let Some(curve) = curve else {
+            // Degenerate apex edges (same vertex twice) have no 3d curve in OCCT
+            // (`MakeStepEdge` leaves MkCurve null → `$`). Inventing a LINE through
+            // coincident points produces a bogus generator that ruins cone/sphere
+            // apex topology in viewers.
+            if degenerate {
+                return None;
+            }
             // `TopoDSToStep_MakeStepEdge.cxx:263-330` ("edge without 3d curve;
             // creating..."): OCCT builds a `Geom_Line` from the pcurve endpoints
             // when the current face is a plane and the pcurve a line, and
@@ -144,6 +151,9 @@ impl WriteCtx {
             };
             let p1 = GeometryRegistry::global().vertex_point(&v1.0);
             let p2 = GeometryRegistry::global().vertex_point(&v2.0);
+            if p1.distance(&p2) < occt_core::precision::CONFUSION {
+                return None;
+            }
             let d = GpDir::from_vec(&GpVec::from_pnts(&p1, &p2)).unwrap_or(dir_x());
             let pid = self.w.add_cartesian_point(&p1);
             let vid = self.w.add_vector(&d, 1.0);
