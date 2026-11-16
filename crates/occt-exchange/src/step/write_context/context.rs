@@ -2,7 +2,7 @@ use super::super::prelude::*;
 use super::super::*;
 
 use super::bspline_convert::{bounded_bspline_of_curve, bounded_bspline_surface, curve_to_bspline};
-use super::surface_params::{children_of_type, cone_params, cylinder_params, torus_params};
+use super::surface_params::children_of_type;
 
 
 /// Internal writer state: the entity writer plus identity maps so shared
@@ -358,49 +358,54 @@ impl WriteCtx {
                 let pln = surf
                     .gp_pln()
                     .unwrap_or_else(|| GpPln::new(GpAx3::standard()));
-                let pos = pln.position();
-                let ax = self.w.add_axis2_placement_3d(
-                    &pos.location(),
-                    &pos.direction(),
-                    pos.x_direction(),
-                );
+                let ax = self.emit_ax3(&pln.position());
                 self.w.emit(format!("PLANE('',#{ax})"))
             }
             SurfKind::Sphere => {
-                let (u0, _, v0, v1) = surf_bounds(surf.as_ref());
-                let vm = 0.5 * (v0 + v1);
-                let center = sphere_center(surf.as_ref()).unwrap_or_else(GpPnt::zero);
-                let r = surf.d0(u0, vm).distance(&center);
-                let ax = self.w.add_axis2_placement_3d(&center, &dir_z(), &dir_x());
-                self.w.emit(format!("SPHERICAL_SURFACE('',#{ax},{})", step_real(r)))
+                // `GeomToStep_MakeSphericalSurface` / `MakeSurface::from_sphere`.
+                if let Some(sph) = surf.gp_sphere() {
+                    let ax = self.emit_ax3(sph.position());
+                    self.w.emit(format!(
+                        "SPHERICAL_SURFACE('',#{ax},{})",
+                        step_real(sph.radius())
+                    ))
+                } else {
+                    self.emit_plane_fallback()
+                }
             }
             SurfKind::Cylinder => {
-                if let Some((ax2, r)) = cylinder_params(surf.as_ref()) {
-                    let ax = self.emit_ax2(&ax2);
-                    self.w.emit(format!("CYLINDRICAL_SURFACE('',#{ax},{})", step_real(r)))
+                // `GeomToStep_MakeCylindricalSurface` / `MakeSurface::from_cylinder`.
+                if let Some(cyl) = surf.gp_cylinder() {
+                    let ax = self.emit_ax3(&cyl.position());
+                    self.w.emit(format!(
+                        "CYLINDRICAL_SURFACE('',#{ax},{})",
+                        step_real(cyl.radius())
+                    ))
                 } else {
                     self.emit_plane_fallback()
                 }
             }
             SurfKind::Cone => {
-                if let Some((ax2, r, a)) = cone_params(surf.as_ref()) {
-                    let ax = self.emit_ax2(&ax2);
+                // `GeomToStep_MakeConicalSurface` / `MakeSurface::from_cone`.
+                if let Some(cone) = surf.gp_cone() {
+                    let ax = self.emit_ax3(&cone.position());
                     self.w.emit(format!(
                         "CONICAL_SURFACE('',#{ax},{},{})",
-                        step_real(r),
-                        step_real(a)
+                        step_real(cone.radius()),
+                        step_real(cone.semi_angle())
                     ))
                 } else {
                     self.emit_plane_fallback()
                 }
             }
             SurfKind::Torus => {
-                if let Some((ax2, maj, min)) = torus_params(surf.as_ref()) {
-                    let ax = self.emit_ax2(&ax2);
+                // `GeomToStep_MakeToroidalSurface` / `MakeSurface::from_torus`.
+                if let Some(tor) = surf.gp_torus() {
+                    let ax = self.emit_ax3(tor.position());
                     self.w.emit(format!(
                         "TOROIDAL_SURFACE('',#{ax},{},{})",
-                        step_real(maj),
-                        step_real(min)
+                        step_real(tor.major_radius()),
+                        step_real(tor.minor_radius())
                     ))
                 } else {
                     self.emit_plane_fallback()
@@ -420,6 +425,12 @@ impl WriteCtx {
     pub(crate) fn emit_ax2(&mut self, ax2: &GpAx2) -> usize {
         self.w
             .add_axis2_placement_3d(&ax2.location(), &ax2.direction(), &ax2.x_direction())
+    }
+
+    /// `GeomToStep_MakeAxis2Placement3d` from `gp_Ax3` (`MakeSurface` elementary).
+    pub(crate) fn emit_ax3(&mut self, ax3: &GpAx3) -> usize {
+        self.w
+            .add_axis2_placement_3d(&ax3.location(), &ax3.direction(), ax3.x_direction())
     }
 
     pub(crate) fn emit_plane_fallback(&mut self) -> usize {
