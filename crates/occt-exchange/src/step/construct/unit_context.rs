@@ -18,10 +18,18 @@ pub struct UnitContext {
     length_factor: f64,
     plane_angle_factor: f64,
     solid_angle_factor: f64,
+    /// `areaFactor` (`cxx:51`, `cxx:460-461`).
+    area_factor: f64,
+    /// `volumeFactor` (`cxx:52`, `cxx:472-473`).
+    volume_factor: f64,
     has_length: bool,
     has_plane_angle: bool,
     /// `solidAngleDone` (`cxx:445-450`).
     has_solid_angle: bool,
+    /// `areaDone` (`cxx:460`).
+    has_area: bool,
+    /// `volumeDone` (`cxx:472`).
+    has_volume: bool,
     /// `hasUncertainty` (`cxx:54`, `ComputeTolerance`).
     has_uncertainty: bool,
     /// `theUncertainty` (`cxx:56` RealLast until lowered by ComputeTolerance).
@@ -36,9 +44,14 @@ impl Default for UnitContext {
             length_factor: 1.0,
             plane_angle_factor: PI / 180.0,
             solid_angle_factor: 1.0,
+            // `cxx:51-52` ctor defaults.
+            area_factor: 0.0,
+            volume_factor: 0.0,
             has_length: false,
             has_plane_angle: false,
             has_solid_angle: false,
+            has_area: false,
+            has_volume: false,
             has_uncertainty: false,
             uncertainty: f64::MAX,
             status: 0,
@@ -73,6 +86,26 @@ impl UnitContext {
 
     pub fn has_solid_angle(&self) -> bool {
         self.has_solid_angle
+    }
+
+    /// `AreaFactor` (`cxx:641-644`).
+    pub fn area_factor(&self) -> f64 {
+        self.area_factor
+    }
+
+    /// `VolumeFactor` (`cxx:646-649`).
+    pub fn volume_factor(&self) -> f64 {
+        self.volume_factor
+    }
+
+    /// `AreaDone` (`cxx:651-654`).
+    pub fn has_area(&self) -> bool {
+        self.has_area
+    }
+
+    /// `VolumeDone` (`cxx:656-659`).
+    pub fn has_volume(&self) -> bool {
+        self.has_volume
     }
 
     pub fn has_uncertainty(&self) -> bool {
@@ -127,7 +160,7 @@ impl UnitContext {
         }
     }
 
-    /// `ComputeFactors(NamedUnit, localFactors)` (`cxx:306-450`).
+    /// `ComputeFactors(NamedUnit, localFactors)` (`cxx:306-474`).
     ///
     /// `local_length` is `StepData_Factors::CascadeUnit()`
     /// (typically 1.0 when CascadeUnit is mm).
@@ -162,6 +195,20 @@ impl UnitContext {
         if let Some(f) = solid_angle_unit_factor(&unit.members, records) {
             self.solid_angle_factor = f;
             self.has_solid_angle = true;
+            self.status = 0;
+            return 0;
+        }
+        // AreaUnit (`cxx:451-462`): af = parameter * 1000 / cascade; areaFactor = af^2.
+        if let Some(f) = area_unit_factor(&unit.members, records, cascade) {
+            self.area_factor = f;
+            self.has_area = true;
+            self.status = 0;
+            return 0;
+        }
+        // VolumeUnit (`cxx:463-474`): af = parameter * 1000 / cascade; volumeFactor = af^3.
+        if let Some(f) = volume_unit_factor(&unit.members, records, cascade) {
+            self.volume_factor = f;
+            self.has_volume = true;
             self.status = 0;
             return 0;
         }
@@ -203,6 +250,14 @@ impl UnitContext {
                 if tmp.has_solid_angle {
                     self.solid_angle_factor = tmp.solid_angle_factor;
                     self.has_solid_angle = true;
+                }
+                if tmp.has_area {
+                    self.area_factor = tmp.area_factor;
+                    self.has_area = true;
+                }
+                if tmp.has_volume {
+                    self.volume_factor = tmp.volume_factor;
+                    self.has_volume = true;
                 }
             }
         }
@@ -468,29 +523,83 @@ fn plane_angle_unit_factor(
     si_unit_member_scale(members)
 }
 
-/// `ConversionBasedUnitAndSolidAngleUnit` / `SiUnitAndSolidAngleUnit` (`cxx:445-450`).
-fn solid_angle_unit_factor(
-    members: &[(String, Vec<String>)],
-    records: &HashMap<usize, Record>,
-) -> Option<f64> {
-    if !members
-        .iter()
-        .any(|(t, _)| type_upper(t) == "SOLID_ANGLE_UNIT")
-    {
-        return None;
+    /// `ConversionBasedUnitAndSolidAngleUnit` / `SiUnitAndSolidAngleUnit` (`cxx:445-450`).
+    fn solid_angle_unit_factor(
+        members: &[(String, Vec<String>)],
+        records: &HashMap<usize, Record>,
+    ) -> Option<f64> {
+        if !members
+            .iter()
+            .any(|(t, _)| type_upper(t) == "SOLID_ANGLE_UNIT")
+        {
+            return None;
+        }
+        if let Some((_, args)) = members
+            .iter()
+            .find(|(t, _)| type_upper(t) == "CONVERSION_BASED_UNIT")
+        {
+            let conv = args.get(1).and_then(|a| parse_hash_ref(a))?;
+            let conv = records.get(&conv)?;
+            let value = conv.args.first().and_then(|a| measure_value(a))?;
+            let target = conv.args.get(1).and_then(|a| parse_hash_ref(a))?;
+            return Some(si_unit_member_scale(&records.get(&target)?.members)? * value);
+        }
+        si_unit_member_scale(members)
     }
-    if let Some((_, args)) = members
-        .iter()
-        .find(|(t, _)| type_upper(t) == "CONVERSION_BASED_UNIT")
-    {
-        let conv = args.get(1).and_then(|a| parse_hash_ref(a))?;
-        let conv = records.get(&conv)?;
-        let value = conv.args.first().and_then(|a| measure_value(a))?;
-        let target = conv.args.get(1).and_then(|a| parse_hash_ref(a))?;
-        return Some(si_unit_member_scale(&records.get(&target)?.members)? * value);
+
+    /// Linear scale for area/volume named units (`cxx:451-474` `parameter` / `af`).
+    fn area_volume_linear_parameter(
+        members: &[(String, Vec<String>)],
+        records: &HashMap<usize, Record>,
+        cascade: f64,
+    ) -> Option<f64> {
+        let parameter = if let Some((_, args)) = members
+            .iter()
+            .find(|(t, _)| type_upper(t) == "CONVERSION_BASED_UNIT")
+        {
+            let conv = args.get(1).and_then(|a| parse_hash_ref(a))?;
+            let conv = records.get(&conv)?;
+            let value = conv.args.first().and_then(|a| measure_value(a))?;
+            let target = conv.args.get(1).and_then(|a| parse_hash_ref(a))?;
+            si_unit_member_scale(&records.get(&target)?.members)? * value
+        } else {
+            si_unit_member_scale(members)?
+        };
+        // Non-METER build: `af = parameter * 1000. / aCascadeUnit` (`cxx:458-459`, `:470-471`).
+        Some(parameter * 1000.0 / cascade)
     }
-    si_unit_member_scale(members)
-}
+
+    /// `ConversionBasedUnitAndAreaUnit` / `SiUnitAndAreaUnit` (`cxx:451-462`).
+    fn area_unit_factor(
+        members: &[(String, Vec<String>)],
+        records: &HashMap<usize, Record>,
+        cascade: f64,
+    ) -> Option<f64> {
+        if !members
+            .iter()
+            .any(|(t, _)| type_upper(t) == "AREA_UNIT")
+        {
+            return None;
+        }
+        let af = area_volume_linear_parameter(members, records, cascade)?;
+        Some(af * af)
+    }
+
+    /// `ConversionBasedUnitAndVolumeUnit` / `SiUnitAndVolumeUnit` (`cxx:463-474`).
+    fn volume_unit_factor(
+        members: &[(String, Vec<String>)],
+        records: &HashMap<usize, Record>,
+        cascade: f64,
+    ) -> Option<f64> {
+        if !members
+            .iter()
+            .any(|(t, _)| type_upper(t) == "VOLUME_UNIT")
+        {
+            return None;
+        }
+        let af = area_volume_linear_parameter(members, records, cascade)?;
+        Some(af * af * af)
+    }
 
 fn parse_hash_ref(s: &str) -> Option<usize> {
     let t = s.trim();
