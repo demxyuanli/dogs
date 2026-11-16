@@ -99,15 +99,17 @@ impl Builder {
                     self.root.done = true;
                 }
 
-                // Tessellated residual when param requests it (`cxx:179-192`).
+                // Tessellated when param requests it (`cxx:179-192`).
                 if tessellated_geom_param == 1
                     || (tessellated_geom_param == 2 && self.result.is_none())
                 {
-                    // UNPORTED: TopoDSToStep_MakeTessellatedItem for shell.
-                    self.tessellated =
-                        Some(Arc::new(StepGeomItem::new("TESSELLATED_SHELL")));
-                    self.error = BuilderError::BuilderDone;
-                    self.root.done = true;
+                    if let Some(tess) = super::make_tessellated_item::make_tessellated_shell(
+                        &my_shell, my_tool, fp, factors,
+                    ) {
+                        self.tessellated = Some(tess);
+                        self.error = BuilderError::BuilderDone;
+                        self.root.done = true;
+                    }
                 }
             }
             ShapeType::Face => {
@@ -123,10 +125,12 @@ impl Builder {
                 if tessellated_geom_param == 1
                     || (tessellated_geom_param == 2 && !mk_face.is_done())
                 {
-                    // UNPORTED: MakeTessellatedItem face Init.
-                    self.tessellated =
-                        Some(Arc::new(StepGeomItem::new("TRIANGULATED_FACE")));
-                    tess_done = true;
+                    if let Some(tess) = super::make_tessellated_item::make_tessellated_face(
+                        &face, my_tool, fp, false, factors,
+                    ) {
+                        self.tessellated = Some(tess);
+                        tess_done = true;
+                    }
                 }
 
                 if mk_face.is_done() || tess_done {

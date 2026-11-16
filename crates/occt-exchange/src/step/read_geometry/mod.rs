@@ -29,9 +29,13 @@ impl<'a> Resolver<'a> {
                 // `R = SS->Radius() * theLocalFactors.LengthFactor()` (`cxx:1315`),
                 // `Ang = SS->SemiAngle() * theLocalFactors.PlaneAngleFactor()`
                 // (`cxx:1316`). OCCT then floors the angle at
-                // `Precision::Angular()` (`cxx:1319`); that floor is unported here.
+                // `Precision::Angular()` floor (`cxx:1319`).
                 let r = parse_f64(&rec.args[2])? * self.length_factor;
-                let a = parse_f64(&rec.args[3])? * self.plane_angle_factor;
+                let mut a = parse_f64(&rec.args[3])? * self.plane_angle_factor;
+                let ang = occt_core::precision::ANGULAR;
+                if a.abs() < ang {
+                    a = if a < 0.0 { -ang } else { ang };
+                }
                 Arc::new(GeomCone::new(
                     GpCone::new(self.resolve_axis2(ax)?.to_ax3(), r, a)
                         .map_err(|e| format!("CONICAL_SURFACE: {e}"))?,
