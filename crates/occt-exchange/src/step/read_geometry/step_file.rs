@@ -10,7 +10,7 @@ use crate::step::dim_tol::parse_util::collect_refs_in_args;
 /// `XSTEP` default `0.01`).
 const ENCODE_REGULARITY_ANGLE: f64 = 0.01;
 
-/// One `NbRootsForTransfer` entry (`STEPControl_Reader.cxx:327-468`).
+/// One `NbRootsForTransfer` entry (`STEPControl_Reader.cxx:327-604`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TransferRoot {
     /// `ProductDefinition` root (`cxx:363-468`).
@@ -18,6 +18,12 @@ enum TransferRoot {
     /// Orphan `ManifoldSolidBrep` / `ShellBasedSurfaceModel` when
     /// `ReadAllShapes == 1` (`cxx:341-361`).
     OrphanShape(usize),
+    /// `ShapeDefinitionRepresentation` when `ReadProductMode == false`
+    /// (`cxx:473-523`).
+    ShapeDefinitionRepresentation(usize),
+    /// Standalone `ShapeRepresentation` when `ReadProductMode == false`
+    /// (`cxx:525-602`).
+    ShapeRepresentation(usize),
 }
 
 /// `XSControl_Reader::Shape(num)` -> `XSControl_TransferReader::ShapeResult`
@@ -101,6 +107,38 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
                         }
                         Err(e) => resolver.warn(format!("shape #{id}: {e}")),
                     }
+                }
+                TransferRoot::ShapeDefinitionRepresentation(sdr) => {
+                    // ProductMode OFF: transfer SDR UsedRepresentation (`cxx:2207-2212`).
+                    let Some(rep) = sdr_used_representation(&records, sdr) else {
+                        continue;
+                    };
+                    let Some(shape) = composer.rep_shape(rep) else {
+                        continue;
+                    };
+                    let name = names
+                        .rep_name
+                        .get(&rep)
+                        .filter(|n| !n.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| composer.name(rep));
+                    let index = model.add(&name, shape_result(shape));
+                    rep_index.insert(rep, index);
+                    rep_index.insert(sdr, index);
+                }
+                TransferRoot::ShapeRepresentation(rep) => {
+                    // ProductMode OFF: transfer ShapeRepresentation itself (`cxx:525-602`).
+                    let Some(shape) = composer.rep_shape(rep) else {
+                        continue;
+                    };
+                    let name = names
+                        .rep_name
+                        .get(&rep)
+                        .filter(|n| !n.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| composer.name(rep));
+                    let index = model.add(&name, shape_result(shape));
+                    rep_index.insert(rep, index);
                 }
                 TransferRoot::ProductDefinition(pd) => {
                     // `TransferEntity(PD)`'s assembly arm (`cxx:713-758`): the product's
@@ -218,13 +256,20 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
     Ok((model, warnings))
 }
 
-/// `STEPControl_Reader::NbRootsForTransfer` (`cxx:327-468`): entity-order walk
-/// collecting orphan shapes when `read.step.all.shapes == 1` and product
-/// definitions that are not NAUO-related / PDWAD-excluded / context-filtered.
+/// `STEPControl_Reader::NbRootsForTransfer` (`cxx:327-604`): entity-order walk
+/// collecting orphan shapes when `read.step.all.shapes == 1`, product
+/// definitions that are not NAUO-related / PDWAD-excluded / context-filtered,
+/// and when `read.step.product.mode` is OFF also SDR / ShapeRepresentation roots.
 fn roots_for_transfer(records: &HashMap<usize, Record>) -> Vec<TransferRoot> {
     // Ensure the static exists even when StepController was never constructed.
-    let _ = Static::init("read.step.all.shapes", crate::if_select::interface::StaticKind::Integer, "0");
+    let _ = Static::init(
+        "read.step.all.shapes",
+        crate::if_select::interface::StaticKind::Integer,
+        "0",
+    );
     let read_all = Static::ival("read.step.all.shapes") == 1;
+    let prod_mode = Static::cval("read.step.product.mode").eq_ignore_ascii_case("ON")
+        || Static::ival("read.step.product.mode") != 0;
 
     // Reverse sharing map: entity id -> ids that reference it (`Graph::Sharings`).
     let mut sharings: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -276,30 +321,198 @@ fn roots_for_transfer(records: &HashMap<usize, Record>) -> Vec<TransferRoot> {
 
         let is_pd = ty == "PRODUCT_DEFINITION"
             || ty == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS";
-        if !is_pd {
+        if is_pd {
+            // `cxx:365-402`: exclude PDWAD linked through PDF to DocumentProductEquivalence.
+            if ty == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+                && pdwad_excluded_by_document_equivalence(records, &sharings, id, rec)
+            {
+                continue;
+            }
+
+            // `cxx:406-421`: NAUO RelatedProductDefinition drops the PD from roots.
+            if related_via_nauo.contains(&id) {
+                continue;
+            }
+
+            // `cxx:424-448`: ProductContext filter when mode > 1.
+            if prod_ctx_mode > 1 && !product_context_matches(records, id, &prod_ctx_str) {
+                continue;
+            }
+
+            roots.push(TransferRoot::ProductDefinition(id));
             continue;
         }
 
-        // `cxx:365-402`: exclude PDWAD linked through PDF to DocumentProductEquivalence.
-        if ty == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
-            && pdwad_excluded_by_document_equivalence(records, &sharings, id, rec)
-        {
+        // `cxx:470-603`: ProductMode OFF adds SDR / ShapeRepresentation roots.
+        if prod_mode {
             continue;
         }
-
-        // `cxx:406-421`: NAUO RelatedProductDefinition drops the PD from roots.
-        if related_via_nauo.contains(&id) {
+        if ty == "SHAPE_DEFINITION_REPRESENTATION" {
+            if sdr_is_product_mode_off_root(records, id, rec) {
+                roots.push(TransferRoot::ShapeDefinitionRepresentation(id));
+            }
             continue;
         }
-
-        // `cxx:424-448`: ProductContext filter when mode > 1.
-        if prod_ctx_mode > 1 && !product_context_matches(records, id, &prod_ctx_str) {
-            continue;
+        if is_shape_representation_type(ty) {
+            if shape_repr_is_product_mode_off_root(records, &sharings, id) {
+                roots.push(TransferRoot::ShapeRepresentation(id));
+            }
         }
-
-        roots.push(TransferRoot::ProductDefinition(id));
     }
     roots
+}
+
+fn is_shape_representation_type(ty: &str) -> bool {
+    let u = ty.to_ascii_uppercase();
+    u.contains("SHAPE_REPRESENTATION") && !u.contains("RELATIONSHIP")
+}
+
+fn sdr_used_representation(records: &HashMap<usize, Record>, sdr: usize) -> Option<usize> {
+    let rec = records.get(&sdr)?;
+    let rep = parse_ref(rec.args.get(1)?)?;
+    let rty = records.get(&rep)?.type_name.as_str();
+    is_shape_representation_type(rty).then_some(rep)
+}
+
+/// `cxx:473-523`: SDR is a root when its PropertyDefinition is not tied to a
+/// ProductDefinition / ShapeAspect-of-PD / NAUO and UsedRepresentation is a
+/// ShapeRepresentation.
+fn sdr_is_product_mode_off_root(
+    records: &HashMap<usize, Record>,
+    _sdr: usize,
+    rec: &Record,
+) -> bool {
+    let Some(def_ref) = rec.args.first().and_then(|a| parse_ref(a)) else {
+        return true;
+    };
+    let Some(prop) = records.get(&def_ref) else {
+        return true;
+    };
+    let prop_ty = prop.type_name.as_str();
+    let is_prop = prop_ty == "PROPERTY_DEFINITION"
+        || prop_ty == "PRODUCT_DEFINITION_SHAPE"
+        || prop_ty.contains("PROPERTY_DEFINITION");
+    if !is_prop {
+        return true;
+    }
+
+    // PropertyDefinition.definition is typically args[2].
+    let def_sel = prop.args.get(2).and_then(|a| parse_ref(a));
+    if let Some(sel) = def_sel {
+        if let Some(sel_rec) = records.get(&sel) {
+            let sty = sel_rec.type_name.as_str();
+            if sty == "PRODUCT_DEFINITION" || sty == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+            {
+                return false;
+            }
+            if sty.contains("SHAPE_ASPECT") {
+                // ShapeAspect.OfShape -> PDS -> ProductDefinition (`cxx:488-496`).
+                if let Some(pds) = sel_rec.args.iter().find_map(|a| {
+                    let r = parse_ref(a)?;
+                    let t = records.get(&r)?.type_name.as_str();
+                    (t == "PRODUCT_DEFINITION_SHAPE" || t.contains("PRODUCT_DEFINITION_SHAPE"))
+                        .then_some(r)
+                }) {
+                    if let Some(pds_rec) = records.get(&pds) {
+                        if let Some(pd) = pds_rec.args.get(2).and_then(|a| parse_ref(a)) {
+                            if let Some(pd_rec) = records.get(&pd) {
+                                if pd_rec.type_name == "PRODUCT_DEFINITION"
+                                    || pd_rec.type_name
+                                        == "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if sty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+                || sty.contains("PRODUCT_DEFINITION_RELATIONSHIP")
+            {
+                return false;
+            }
+        }
+    }
+
+    // UsedRepresentation must be ShapeRepresentation (`cxx:509-516`).
+    sdr_used_representation(records, _sdr).is_some()
+}
+
+/// `cxx:525-602`: ShapeRepresentation is a root when no SDR / mapped product
+/// chain shares it.
+fn shape_repr_is_product_mode_off_root(
+    records: &HashMap<usize, Record>,
+    sharings: &HashMap<usize, Vec<usize>>,
+    sr: usize,
+) -> bool {
+    let Some(subs) = sharings.get(&sr) else {
+        return true;
+    };
+    for &sub in subs {
+        let Some(sub_rec) = records.get(&sub) else {
+            continue;
+        };
+        let sty = sub_rec.type_name.as_str();
+        if sty == "SHAPE_DEFINITION_REPRESENTATION" {
+            return false;
+        }
+        if sty.contains("REPRESENTATION_RELATIONSHIP") {
+            // Other side of RR: if that SR is shared by an SDR, drop (`cxx:542-567`).
+            let mut others: Vec<usize> = collect_refs_in_args(&sub_rec.args);
+            for (_, margs) in &sub_rec.members {
+                others.extend(collect_refs_in_args(margs));
+            }
+            for other in others {
+                if other == sr {
+                    continue;
+                }
+                if !records
+                    .get(&other)
+                    .map(|r| is_shape_representation_type(r.type_name.as_str()))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                if let Some(s2) = sharings.get(&other) {
+                    for &x in s2 {
+                        if records
+                            .get(&x)
+                            .map(|r| r.type_name == "SHAPE_DEFINITION_REPRESENTATION")
+                            .unwrap_or(false)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        if sty.contains("REPRESENTATION_MAP") {
+            // RM <- MappedItem <- ShapeRepresentation (`cxx:570-595`).
+            if let Some(rm_sharers) = sharings.get(&sub) {
+                for &mi in rm_sharers {
+                    let Some(mi_rec) = records.get(&mi) else {
+                        continue;
+                    };
+                    if !mi_rec.type_name.contains("MAPPED_ITEM") {
+                        continue;
+                    }
+                    if let Some(mi_sharers) = sharings.get(&mi) {
+                        for &sr2 in mi_sharers {
+                            if records
+                                .get(&sr2)
+                                .map(|r| is_shape_representation_type(r.type_name.as_str()))
+                                .unwrap_or(false)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 /// `cxx:365-402`: PDWAD whose formation is shared by a
