@@ -504,8 +504,10 @@ impl WriteCtx {
                     return None;
                 }
             };
+            // GeomToStep_MakeSurface.cxx:61-74 Init: selfIntersect = LFalse.
+            // RWStepGeom_RWOffsetSurface.cxx:65-83 writes 4 attrs.
             return Some(self.w.emit(format!(
-                "OFFSET_SURFACE('',#{basis_id},{})",
+                "OFFSET_SURFACE('',#{basis_id},{},.F.)",
                 step_real(dist)
             )));
         }

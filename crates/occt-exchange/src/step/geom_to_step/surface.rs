@@ -85,9 +85,12 @@ impl MakeSurface {
         if let (Some(basis), Some(dist)) = (s.offset_basis_surface(), s.offset_distance()) {
             let mk_b = Self::from_surface(basis.as_ref(), factors);
             if let Some(b) = mk_b.value() {
+                // GeomToStep_MakeSurface.cxx:61-74 Init: selfIntersect = LFalse.
+                // RWStepGeom_RWOffsetSurface.cxx:65-83 writes 4 attrs.
                 let mut item = StepGeomItem::new("OFFSET_SURFACE");
                 item.push_ref(b);
                 item.reals.push(dist / length_scale(factors));
+                item.reals.push(0.0); // self_intersect .F.
                 return done(item);
             }
         }

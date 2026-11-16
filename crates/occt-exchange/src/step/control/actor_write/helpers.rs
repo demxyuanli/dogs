@@ -442,7 +442,7 @@ fn format_step_real(v: f64) -> String {
     crate::step::format::step_real(v)
 }
 
-/// Trailing attribute is STEP LOGICAL (same_sense / orientation).
+/// Trailing attribute is STEP LOGICAL (same_sense / orientation / self_intersect).
 fn trailing_logical_type(ty: &str) -> bool {
     matches!(
         ty,
@@ -456,6 +456,7 @@ fn trailing_logical_type(ty: &str) -> bool {
             | "EDGE_LOOP"
             | "VERTEX_LOOP"
             | "POLY_LOOP"
+            | "OFFSET_SURFACE"
     )
 }
 
