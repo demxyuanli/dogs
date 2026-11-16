@@ -68,9 +68,33 @@ visual_board:
     url: "http://goalbuddy.localhost:41737/step-ownparams-write-read-loop/"
     command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/step-ownparams-write-read-loop"
 
-active_task: T007
+active_task: T010
 
-packages: []
+packages:
+  - id: P002
+    task: T008
+    commit: "4a87b7f3 Emit VECTOR for SURFACE_OF_LINEAR_EXTRUSION like OCCT MakeVector."
+    title: "WriteCtx+GeomToStep extrusion axis VECTOR (MakeSurfaceOfLinearExtrusion.cxx:41-49)"
+    files:
+      - "crates/occt-exchange/src/step/write_context/context.rs"
+      - "crates/occt-exchange/src/step/geom_to_step/surface.rs"
+    gates:
+      check: "cargo check occt-exchange PASS"
+      elementary_parity: "PASS"
+      box_parity: "PASS"
+  - id: P001
+    task: T007
+    commit: "46e0dac2 Recover null EDGE_CURVE on read so elementary write-read closes."
+    title: "TranslateEdge null EdgeGeometry + elementary OwnParams write→read roundtrip (cyl/sph/cone/torus)"
+    files:
+      - "crates/occt-exchange/src/step/read_topology/translate_edge.rs"
+      - "crates/occt-exchange/src/step/read_topology/translate_edge_loop.rs"
+      - "crates/occt-exchange/src/step/read_topology/translate_face.rs"
+      - "crates/occt-exchange/examples/actor_writectx_elementary_parity.rs"
+      - "docs/goals/step-ownparams-write-read-loop/"
+    gates:
+      check: "cargo check occt-exchange PASS"
+      elementary_parity: "actor_writectx_elementary_parity PASS (OwnParams + write→read)"
 
 tasks:
   - id: T001
@@ -200,7 +224,7 @@ tasks:
   - id: T007
     type: worker
     assignee: Worker
-    status: active
+    status: done
     reasoning_hint: high
     objective: "Port OCCT null EDGE_CURVE EdgeGeometry handling (TranslateEdge Other; EdgeLoop equal-vertex skip cxx:815-836; Face EdgeLoop fail continue cxx:749-761) and finish actor_writectx_elementary_parity write→read for all four solids."
     allowed_files:
@@ -217,6 +241,68 @@ tasks:
       - "Same verify failure twice without new cxx-backed diagnosis"
       - "Cylinder/torus roundtrip or prior elementary OwnParams / cone SEAM regression"
       - "Soft wall 2026-11-17 08:00 Asia/Shanghai reached"
+    receipt:
+      result: done
+      executed_by: "goal-worker a3a5c70a-89fc-40e4-838a-0b544123dad0"
+      summary: "Null EdgeGeometry non-mapped; EdgeLoop equal-vertex skip; Face continue. Elementary OwnParams+roundtrip PASS×4."
+      commit: "46e0dac2"
+
+  - id: T008
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: high
+    objective: "Align SURFACE_OF_LINEAR_EXTRUSION extrusion axis to OCCT VECTOR (MakeSurfaceOfLinearExtrusion.cxx:41-49) on both WriteCtx and ActorWrite/GeomToStep; keep elementary/box/assembly parity green. No new #[test]. Defer OFFSET self_intersect unless same-branch proof already present."
+    allowed_files:
+      - "crates/occt-exchange/src/step/write_context/context.rs"
+      - "crates/occt-exchange/src/step/geom_to_step/surface.rs"
+      - "crates/occt-exchange/src/step/write_context/format.rs"
+    verify:
+      - "rtk cargo check --manifest-path crates/occt-exchange/Cargo.toml --offline"
+      - "rtk cargo run --manifest-path crates/occt-exchange/Cargo.toml --offline --example actor_writectx_elementary_parity"
+      - "rtk cargo run --manifest-path crates/occt-exchange/Cargo.toml --offline --example actor_writectx_box_parity"
+    stop_if:
+      - "Need files outside allowed_files"
+      - "Would invent heuristics or new #[test]"
+      - "Same verify failure twice without cxx diagnosis"
+      - "Elementary/box OwnParams regression"
+      - "Soft wall 2026-11-17 08:00 Asia/Shanghai reached"
+    receipt:
+      result: done
+      executed_by: "goal-worker 471db92d-ef90-4c59-8d5b-0e0c1726f298"
+      summary: "WriteCtx add_vector + GeomToStep MakeVector for extrusion; OFFSET deferred; verifies PASS."
+      commit: "4a87b7f3"
+
+  - id: T009
+    type: judge
+    assignee: Judge
+    status: done
+    objective: "Choose next vertical slice after P002 VECTOR."
+    receipt:
+      result: done
+      executed_by: "goal-judge ba18fa83-1295-4717-b80a-e03feeace00a"
+      decision: approved
+      full_outcome_complete: false
+      rationale: "Box write→read next (not OFFSET-only micro-slice)."
+
+  - id: T010
+    type: worker
+    assignee: Worker
+    status: active
+    reasoning_hint: high
+    objective: "Extend actor_writectx_box_parity so box keeps ActorWrite↔WriteCtx OwnParams parity and proves write_shape_step→read_step solid semantics (Plane/axis/face counts). No new #[test]. No OFFSET/swept in this package."
+    allowed_files:
+      - "crates/occt-exchange/examples/actor_writectx_box_parity.rs"
+    verify:
+      - "rtk cargo check --manifest-path crates/occt-exchange/Cargo.toml --offline"
+      - "rtk cargo run --manifest-path crates/occt-exchange/Cargo.toml --offline --example actor_writectx_box_parity"
+      - "rtk cargo run --manifest-path crates/occt-exchange/Cargo.toml --offline --example actor_writectx_elementary_parity"
+    stop_if:
+      - "Need product edits outside allowed_files"
+      - "Invent heuristics or new #[test]"
+      - "Same verify fail twice without cxx diagnosis"
+      - "Elementary OwnParams/roundtrip or box OwnParams regression"
+      - "Soft wall 2026-11-17 08:00 Asia/Shanghai reached"
     receipt: null
 
   - id: T005
@@ -231,7 +317,9 @@ tasks:
     expected_output:
       - "Package entries in packages[]"
       - "Next active_task"
-    receipt: null
+    receipt:
+      result: done
+      summary: "P001 46e0dac2 + P002 4a87b7f3; activated T010 box write→read."
 
   - id: T999
     type: judge

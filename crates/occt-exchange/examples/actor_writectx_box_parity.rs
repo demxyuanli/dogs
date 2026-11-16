@@ -2,6 +2,8 @@
 //!
 //! Compares type counts plus OwnParams arg/ref schemas and resolved geometry
 //! bags for FACE / EDGE / AXIS / POINT (not only the type histogram).
+//! Also proves write_shape_step -> read_step solid semantics: SurfaceKind::Plane,
+//! axis placements, and face/shell counts vs the pre-write box.
 //!
 //! Run: cargo run --manifest-path crates/occt-exchange/Cargo.toml --example actor_writectx_box_parity --offline
 
@@ -10,8 +12,15 @@ use std::path::PathBuf;
 
 use occt_exchange::if_select::enums::ReturnStatus;
 use occt_exchange::step::control::{StepModelType, Writer};
-use occt_exchange::step::write_shape_step;
+use occt_exchange::step::{read_step, write_shape_step};
+use occt_topo::brep_surface::{classify_surface, SurfaceKind};
 use occt_topo::primitives::BRepPrimBox;
+use occt_topo::shape::TopoShape;
+use occt_topo::tgeometry::GeometryRegistry;
+use occt_topo::topo_tools::{faces_of, shapes_of};
+use occt_topo::ShapeType;
+
+const TOL: f64 = 1e-9;
 
 fn type_hist(step: &str) -> BTreeMap<String, usize> {
     let mut m = BTreeMap::new();
@@ -337,6 +346,134 @@ fn edge_bag(ents: &BTreeMap<usize, String>) -> Vec<String> {
     out
 }
 
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= TOL
+}
+
+fn axis_aligned_unit(dx: f64, dy: f64, dz: f64) -> bool {
+    let ax = dx.abs();
+    let ay = dy.abs();
+    let az = dz.abs();
+    (near(ax, 1.0) && near(ay, 0.0) && near(az, 0.0))
+        || (near(ax, 0.0) && near(ay, 1.0) && near(az, 0.0))
+        || (near(ax, 0.0) && near(ay, 0.0) && near(az, 1.0))
+}
+
+fn plane_loc_on_unit_box(lx: f64, ly: f64, lz: f64, dx: f64, dy: f64, dz: f64) -> bool {
+    if near(dx.abs(), 1.0) {
+        near(lx, 0.0) || near(lx, 1.0)
+    } else if near(dy.abs(), 1.0) {
+        near(ly, 0.0) || near(ly, 1.0)
+    } else if near(dz.abs(), 1.0) {
+        near(lz, 0.0) || near(lz, 1.0)
+    } else {
+        false
+    }
+}
+
+fn check_roundtrip_box(pre: &TopoShape, step: &str, bad: &mut usize) {
+    println!("=== box write->read solid semantics ===");
+    let pre_faces = faces_of(pre).len();
+    let pre_shells = shapes_of(pre, ShapeType::Shell).len();
+
+    let model = match read_step(step) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("BAD box read_step: {e}");
+            *bad += 1;
+            return;
+        }
+    };
+    if model.len() != 1 {
+        println!("BAD box model.len={} expect=1", model.len());
+        *bad += 1;
+        return;
+    }
+
+    let shape = &model.shapes[0].shape;
+    let faces = faces_of(shape);
+    let shells = shapes_of(shape, ShapeType::Shell);
+    if faces.len() != pre_faces {
+        println!(
+            "BAD box faces: read={} pre={}",
+            faces.len(),
+            pre_faces
+        );
+        *bad += 1;
+    } else {
+        println!("OK box faces: {}", faces.len());
+    }
+    if shells.len() != pre_shells {
+        println!(
+            "BAD box shells: read={} pre={}",
+            shells.len(),
+            pre_shells
+        );
+        *bad += 1;
+    } else {
+        println!("OK box shells: {}", shells.len());
+    }
+
+    let mut plane_n = 0usize;
+    let mut axis_bag: Vec<String> = Vec::new();
+    for f in &faces {
+        let Some(surf) = GeometryRegistry::global().face_surface(&f.0) else {
+            println!("BAD box: face missing surface");
+            *bad += 1;
+            continue;
+        };
+        if classify_surface(surf.as_ref()) != SurfaceKind::Plane {
+            println!(
+                "BAD box: face kind={:?} expect=Plane",
+                classify_surface(surf.as_ref())
+            );
+            *bad += 1;
+            continue;
+        }
+        let Some(pln) = surf.gp_pln() else {
+            println!("BAD box: SurfaceKind::Plane but gp_pln missing");
+            *bad += 1;
+            continue;
+        };
+        plane_n += 1;
+        let d = pln.position().direction();
+        let loc = pln.location();
+        let ok_ax = axis_aligned_unit(d.x(), d.y(), d.z());
+        let ok_loc = plane_loc_on_unit_box(loc.x(), loc.y(), loc.z(), d.x(), d.y(), d.z());
+        axis_bag.push(format!(
+            "loc=({:.12},{:.12},{:.12}) axis=({:.12},{:.12},{:.12})",
+            loc.x(),
+            loc.y(),
+            loc.z(),
+            d.x(),
+            d.y(),
+            d.z()
+        ));
+        if !(ok_ax && ok_loc) {
+            *bad += 1;
+            println!(
+                "BAD box plane: loc=({:.12},{:.12},{:.12}) axis=({:.12},{:.12},{:.12})",
+                loc.x(),
+                loc.y(),
+                loc.z(),
+                d.x(),
+                d.y(),
+                d.z()
+            );
+        }
+    }
+    if plane_n != pre_faces {
+        println!("BAD box: plane faces={plane_n} expect={pre_faces}");
+        *bad += 1;
+    } else {
+        println!("OK box: kind=Plane count={plane_n}");
+    }
+    axis_bag.sort();
+    for s in &axis_bag {
+        println!("  {s}");
+    }
+}
+
 fn main() {
     let shape = BRepPrimBox::make_box(1.0, 1.0, 1.0).solid.0.clone();
 
@@ -443,6 +580,8 @@ fn main() {
     let ctx_path = out_dir.join("actor_writectx_box_ctx.stp");
     let _ = std::fs::write(&ctx_path, &writectx);
     println!("wrote {} and {}", actor_path.display(), ctx_path.display());
+
+    check_roundtrip_box(&shape, &writectx, &mut bad);
 
     if bad > 0 {
         eprintln!("FAIL bad={bad}");
