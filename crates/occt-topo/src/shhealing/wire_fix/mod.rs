@@ -174,8 +174,10 @@ pub fn remove_wire_edge(wire: &mut Wire, at: usize) {
 
 /// One junction of `FixConnected(num, prec)` (`ShapeFix_Wire.cxx:1476-1485`).
 pub fn fix_connected_at(wire: &mut Wire, precision: f64, prec: f64, num: usize) -> bool {
-    reorder_connected::fix_connected_one(wire, None, precision, prec, num)
+    reorder_connected::fix_connected_one(wire, None, precision, prec, num).done
 }
+
+pub use reorder_connected::FixConnectedStatus;
 
 /// `ShapeFix_Wire::FixConnected` (`ShapeFix_Wire.cxx:557-569`). `closed` false
 /// stops at junction 1 (`aStop = 1`), which is the free-wire arm when
@@ -186,16 +188,5 @@ pub fn fix_connected_closed(
     max_tolerance: f64,
     closed: bool,
 ) -> bool {
-    let nb = degenerated::wire_edges_nb(wire);
-    if nb == 0 {
-        return false;
-    }
-    let stop = if closed { 0 } else { 1 };
-    let mut done = false;
-    let mut index = nb;
-    while index > stop {
-        done |= reorder_connected::fix_connected_one(wire, None, precision, max_tolerance, index);
-        index -= 1;
-    }
-    done
+    fix_connected_all_in_context(wire, None, precision, max_tolerance, closed).done
 }

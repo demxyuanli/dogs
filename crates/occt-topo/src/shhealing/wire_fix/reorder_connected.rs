@@ -184,7 +184,7 @@ pub(in crate::shhealing) fn apply_wire_order(wire: &Wire, stored: &[Edge], order
 /// `ShapeAnalysis_Wire::CheckConnected(num, prec)` status
 /// (`ShapeAnalysis_Wire.cxx:693-762`). The three `ShapeExtend_DONE` cases are
 /// the only ones `FixConnected` acts on; `FAIL1` / `FAIL2` both return false
-/// before any fix (`cxx:1487-1493`).
+/// before any fix (`cxx:1487-1493`) but still set `StatusConnected(FAIL)`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::shhealing) enum ConnectedCheck {
     None,
@@ -194,6 +194,28 @@ pub(in crate::shhealing) enum ConnectedCheck {
     Done2,
     /// `cxx:733`: `myMin3d <= prec`.
     Done3,
+    /// `cxx:741` / `:750`: gap beyond precision (or single-edge reverse).
+    Fail1,
+    /// `cxx:755`: reverse last-vertex gap within precision but not DONE.
+    Fail2,
+}
+
+impl ConnectedCheck {
+    pub(in crate::shhealing) fn is_done(self) -> bool {
+        matches!(self, Self::Done1 | Self::Done2 | Self::Done3)
+    }
+
+    pub(in crate::shhealing) fn is_fail(self) -> bool {
+        matches!(self, Self::Fail1 | Self::Fail2)
+    }
+}
+
+/// Aggregate of `ShapeFix_Wire::FixConnected(prec)` status bits
+/// (`cxx:557-595`): `StatusConnected(DONE)` / `StatusConnected(FAIL)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixConnectedStatus {
+    pub done: bool,
+    pub fail: bool,
 }
 
 /// `ShapeAnalysis_Wire::CheckConnected(num, prec)`
@@ -226,7 +248,8 @@ pub(in crate::shhealing) fn check_connected(wire: &Wire, precision_par: f64, pre
         return ConnectedCheck::None;
     }
     let (Some(v1), Some(v2)) = (last_vertex(&edges[n1 - 1]), first_vertex(&edges[n2 - 1])) else {
-        return ConnectedCheck::None;
+        // `cxx:711-714`: null vertices -> FAIL2.
+        return ConnectedCheck::Fail2;
     };
     if is_same(&v1.0, &v2.0) {
         return ConnectedCheck::None;
@@ -245,19 +268,18 @@ pub(in crate::shhealing) fn check_connected(wire: &Wire, precision_par: f64, pre
     }
     // `cxx:737-758`: the reverse test on the last vertex of E2.
     if n1 == n2 {
-        return ConnectedCheck::None;
+        return ConnectedCheck::Fail1;
     }
     let Some(v2b) = last_vertex(&edges[n2 - 1]) else {
-        return ConnectedCheck::None;
+        return ConnectedCheck::Fail1;
     };
     let p2b = BRepTool::vertex_point(&v2b);
     let dist = p1.distance(&p2b);
     if dist > precision_par {
-        return ConnectedCheck::None;
+        return ConnectedCheck::Fail1;
     }
-    min3d = dist;
-    let _ = min3d;
-    ConnectedCheck::None
+    let _ = dist;
+    ConnectedCheck::Fail2
 }
 
 /// `ShapeFix_Wire::FixConnected(num, prec, theUpdateWire)`
@@ -275,35 +297,48 @@ pub(in crate::shhealing) fn check_connected(wire: &Wire, precision_par: f64, pre
 /// vertex with a junction. `None` is the null-context tool (the naked
 /// `ShapeFix_Wire` of `IGESControl_IGESBoundary::Transfer`), where the `.cxx`
 /// skips both the `Replace` calls and `UpdateWire`.
+/// Per-junction result of `FixConnected(num, ...)` (`cxx:1476-1493`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shhealing) struct FixConnectedOneStatus {
+    pub done: bool,
+    pub fail: bool,
+}
+
 pub(in crate::shhealing) fn fix_connected_one(
     wire: &mut Wire,
     ctx: Option<&mut SharedReShape>,
     precision: f64,
     prec: f64,
     num: usize,
-) -> bool {
+) -> FixConnectedOneStatus {
     let check = check_connected(wire, precision, prec, num);
-    if check == ConnectedCheck::None {
-        return false;
+    if check.is_fail() {
+        return FixConnectedOneStatus {
+            done: false,
+            fail: true,
+        };
+    }
+    if !check.is_done() {
+        return FixConnectedOneStatus::default();
     }
     let mut ctx = ctx;
     let nb = wire_edges_nb(wire);
     if nb == 0 {
-        return false;
+        return FixConnectedOneStatus::default();
     }
     let n2 = if num > 0 { num } else { nb };
     let n1 = if n2 > 1 { n2 - 1 } else { nb };
     // Same WireData sequence as `CheckConnected` (`ShapeFix_Wire.cxx:1496-1500`).
     let edges = stored_manifold_edges(wire);
     if n1 == 0 || n2 == 0 || n1 > edges.len() || n2 > edges.len() {
-        return false;
+        return FixConnectedOneStatus::default();
     }
     let e1 = edges[n1 - 1].clone();
     let e2 = edges[n2 - 1].clone();
     let v1 = last_vertex(&e1);
     let v2 = first_vertex(&e2);
     let (Some(v1), Some(v2)) = (v1, v2) else {
-        return false;
+        return FixConnectedOneStatus::default();
     };
     // `cxx:1505-1542`: the merged vertex, plus the `Context()->Replace` pair
     // that makes the substitution global.
@@ -364,7 +399,10 @@ pub(in crate::shhealing) fn fix_connected_one(
             wire_set_edge_composed(wire, s1, &tmp_e1);
         }
     }
-    true
+    FixConnectedOneStatus {
+        done: true,
+        fail: false,
+    }
 }
 
 /// `ShapeFix_Wire::FixConnected(prec)` (`ShapeFix_Wire.cxx:557-596`), the API
@@ -381,7 +419,7 @@ pub(in crate::shhealing) fn fix_connected_one(
 /// (`STEPControl_Controller.cxx:204-206`, set from
 /// `STEPControl_ActorRead::myMaxTol` at `cxx:1146`).
 pub fn fix_connected_all(wire: &mut Wire, precision: f64, max_tolerance: f64) -> bool {
-    fix_connected_all_in_context(wire, None, precision, max_tolerance, true)
+    fix_connected_all_in_context(wire, None, precision, max_tolerance, true).done
 }
 
 /// `ShapeFix_Wire::FixConnected(prec)` with `Context()` possibly present
@@ -392,23 +430,28 @@ pub fn fix_connected_all(wire: &mut Wire, precision: f64, max_tolerance: f64) ->
 /// (`cxx:570-588`, `Context()->Apply(aEPrev)` + `WireData()->Set`) and the
 /// closing `UpdateWire()` (`cxx:590-593`, `cxx:4293-4310`), which rewrites
 /// every WireData entry through the recorded substitutions.
+///
+/// Returns `StatusConnected(DONE)` / `StatusConnected(FAIL)` aggregate
+/// (`cxx:559`, `:570`, `:595`).
 pub fn fix_connected_all_in_context(
     wire: &mut Wire,
     mut ctx: Option<&mut SharedReShape>,
     precision: f64,
     max_tolerance: f64,
     closed: bool,
-) -> bool {
+) -> FixConnectedStatus {
     let nb = wire_edges_nb(wire);
     if nb == 0 {
-        return false;
+        return FixConnectedStatus::default();
     }
     // `cxx:565`: `aStop = myClosedMode ? 0 : 1`, `for (aI = NbEdges(); aI > aStop; aI--)`.
     let stop = if closed { 0 } else { 1 };
-    let mut done = false;
+    let mut status = FixConnectedStatus::default();
     let mut a_i = nb;
     while a_i > stop {
-        done |= fix_connected_one(wire, ctx.as_deref_mut(), precision, max_tolerance, a_i);
+        let one = fix_connected_one(wire, ctx.as_deref_mut(), precision, max_tolerance, a_i);
+        status.done |= one.done;
+        status.fail |= one.fail;
         // `cxx:570-588`.
         if ctx.is_some() && a_i - 1 > stop {
             let n1_next = if a_i - 1 > 1 { a_i - 2 } else { nb };
@@ -432,7 +475,7 @@ pub fn fix_connected_all_in_context(
     if let Some(c) = ctx.as_deref_mut() {
         update_wire_from_context(wire, c);
     }
-    done
+    status
 }
 
 /// `ShapeFix_Wire::UpdateWire()` (`ShapeFix_Wire.cxx:4293-4310`): each

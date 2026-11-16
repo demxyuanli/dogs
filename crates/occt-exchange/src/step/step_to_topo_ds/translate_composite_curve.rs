@@ -187,10 +187,12 @@ pub fn translate_composite_curve_on_surface(
     }
     // `cxx:311-315`: `FixConnected(preci)` with Root `Precision()`; ClosedWireMode
     // still holds `isClosed` from the FixReorder setup (`cxx:305`).
-    // StatusConnected(FAIL) warning (`cxx:312-315`) stays UNPORTED: the port's
-    // helper returns whether any junction was fixed, not FAIL.
     let preci = CONFUSION;
-    let _ = fix_connected_all_in_context(&mut wire, None, preci, preci, is_closed);
+    let connected = fix_connected_all_in_context(&mut wire, None, preci, preci, is_closed);
+    // `StatusConnected(ShapeExtend_FAIL)` (`cxx:312-315`).
+    if connected.fail {
+        warnings.push("Segments are not connected".into());
+    }
     Some(TranslateCompositeCurveResult {
         wire,
         infinite_segment,

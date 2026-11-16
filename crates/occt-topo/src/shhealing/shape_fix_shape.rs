@@ -381,7 +381,8 @@ pub fn perform_free_wire(
             precision,
             max_tolerance,
             modes.closed_mode,
-        );
+        )
+        .done;
     }
 
     // `cxx:365-378`: `FixEdgeCurves` under `NeedFix(myFixEdgeCurvesMode)`, with

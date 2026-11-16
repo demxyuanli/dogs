@@ -97,16 +97,16 @@ pub fn perform_wire_first_round(
         // `ShapeFix_Wire::FixConnected(prec)` (`ShapeFix_Wire.cxx:557-596`)
         // runs with this tool's `Context()`, which the face round inherited
         // from `ShapeFix_Shape` (`ShapeFix_Face.cxx:379`).
-        let changed = fix_connected_all_in_context(
+        let connected = fix_connected_all_in_context(
             wire,
             Some(ctx),
             preci,
             SHAPE_FIX_MAX_TOLERANCE,
             modes.closed_mode,
         );
-        status.fixed |= changed;
+        status.fixed |= connected.done;
         if crate::debug_flags::iges_trace_wire() {
-            eprintln!("TRACEWIRE connected-changed={changed}");
+            eprintln!("TRACEWIRE connected-changed={}", connected.done);
             trace_wire("after-connected", wire);
         }
     }
