@@ -202,7 +202,15 @@ impl GeomOffsetSurface {
     }
 
     /// `Geom_OffsetSurface::UIso` (`Geom_OffsetSurface.cxx:601-652`).
+    ///
+    /// OCCT first takes `directRepSurface` / `Surface()` (equivalent non-offset
+    /// surface). A plane offset therefore returns the translated plane's
+    /// `UIso` (a `Geom_Line`). Only when no equivalent exists does it use the
+    /// extrusion translation arm or `AdvApprox` B-spline.
     pub fn u_iso(&self, uu: f64) -> Option<Arc<dyn Curve>> {
+        if let Some(equiv) = self.equivalent_surface() {
+            return equiv.u_iso_curve(uu);
+        }
         if self.basis.is_surface_of_linear_extrusion() {
             return self.u_iso_extrusion(uu);
         }
@@ -211,6 +219,9 @@ impl GeomOffsetSurface {
 
     /// `Geom_OffsetSurface::VIso` (`Geom_OffsetSurface.cxx:657-687`).
     pub fn v_iso(&self, vv: f64) -> Option<Arc<dyn Curve>> {
+        if let Some(equiv) = self.equivalent_surface() {
+            return equiv.v_iso_curve(vv);
+        }
         self.approx_iso(false, vv)
     }
 
