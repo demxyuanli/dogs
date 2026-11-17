@@ -1,9 +1,10 @@
 //! Diff ActorWrite vs WriteCtx OwnParams for swept/offset Face fixtures:
 //! SURFACE_OF_REVOLUTION, SURFACE_OF_LINEAR_EXTRUSION (VECTOR axis),
-//! OFFSET_SURFACE (4th self_intersect .F.). ActorWrite uses
-//! ShellBasedSurfaceModel (Face is rejected by ManifoldSolidBrep).
+//! OFFSET_SURFACE of plane and cylinder (4th self_intersect .F.).
+//! ActorWrite uses ShellBasedSurfaceModel (Face is rejected by ManifoldSolidBrep).
 //! Optional write_shape_step -> read_step Surface trait flag check; if read
 //! fails on synthetic faces, OwnParams write proof alone may PASS with a note.
+//! Also gates that EDGE_CURVE geometry is not `$` (closed viewer boundary).
 //!
 //! Run: cargo run --manifest-path crates/occt-exchange/Cargo.toml --example actor_writectx_swept_offset_parity --offline
 
@@ -12,13 +13,13 @@ use std::f64::consts::PI;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use occt_core::gp::{GpAx1, GpDir, GpLin, GpPln, GpPnt};
+use occt_core::gp::{GpAx1, GpAx3, GpCylinder, GpDir, GpLin, GpPln, GpPnt};
 use occt_core::precision::CONFUSION;
 use occt_exchange::if_select::enums::ReturnStatus;
 use occt_exchange::step::control::{StepModelType, Writer};
 use occt_exchange::step::{read_step, write_shape_step};
 use occt_geom::{
-    GeomLine, GeomOffsetSurface, GeomPlane, GeomSurfaceOfLinearExtrusion,
+    GeomCylinder, GeomLine, GeomOffsetSurface, GeomPlane, GeomSurfaceOfLinearExtrusion,
     GeomSurfaceOfRevolution, Surface,
 };
 use occt_topo::brep_lib_make_face::make_face_uv;
@@ -368,14 +369,15 @@ fn check_ownparams(
         }
     }
 
-    // OFFSET must carry 4th LOGICAL (.F.).
+    // OFFSET must carry 4th LOGICAL (.F.); basis may be PLANE or CYLINDRICAL_SURFACE.
     if surf_ty == "OFFSET_SURFACE" {
-        let want = "OFFSET_SURFACE(STR,@PLANE,REAL,LOG)";
         for (side, schemas) in [("actor", &sa), ("ctx", &sw)] {
             for s in schemas {
-                if s != want && !s.ends_with(",LOG)") {
+                if !s.starts_with("OFFSET_SURFACE(STR,@") || !s.ends_with(",REAL,LOG)") {
                     *bad += 1;
-                    println!("BAD {label} {side} OFFSET schema: {s} (want trailing LOG / {want})");
+                    println!(
+                        "BAD {label} {side} OFFSET schema: {s} (want OFFSET_SURFACE(STR,@*,REAL,LOG))"
+                    );
                 }
             }
         }
@@ -388,6 +390,9 @@ fn check_ownparams(
             }
         }
     }
+
+    check_edge_curves_have_geom(label, &actor, bad);
+    check_edge_curves_have_geom(&format!("{label}_ctx"), &writectx, bad);
 
     writectx
 }
@@ -419,6 +424,46 @@ fn face_offset() -> TopoShape {
     let plane: Arc<dyn Surface> = Arc::new(GeomPlane::new(GpPln::default()));
     let surf: Arc<dyn Surface> = Arc::new(GeomOffsetSurface::new(plane, 2.0));
     make_face_uv(surf, -5.0, 5.0, -5.0, 5.0, CONFUSION).0
+}
+
+/// Case O1: cylinder r=2 offset +0.5 -> larger cylinder via OFFSET_SURFACE.
+fn face_offset_cylinder() -> TopoShape {
+    let cyl: Arc<dyn Surface> = Arc::new(GeomCylinder::new(
+        GpCylinder::new(GpAx3::standard(), 2.0).expect("cylinder r=2"),
+    ));
+    let surf: Arc<dyn Surface> = Arc::new(GeomOffsetSurface::new(cyl, 0.5));
+    // Half period in U, finite height in V.
+    make_face_uv(surf, 0.0, PI, 0.0, 5.0, CONFUSION).0
+}
+
+/// Fail if any EDGE_CURVE has unset (`$`) edge_geometry — that yields gappy
+/// viewer isolines without a closed outer boundary (case S3 / V1).
+fn check_edge_curves_have_geom(label: &str, step: &str, bad: &mut usize) {
+    let ents = entity_map(step);
+    let mut ok = 0usize;
+    let mut unset = 0usize;
+    for (_, body) in entities_of_type(&ents, "EDGE_CURVE") {
+        let attrs = match paren_inner(body).map(split_attrs) {
+            Some(a) => a,
+            None => continue,
+        };
+        // EDGE_CURVE(name, v1, v2, edge_geometry, same_sense)
+        let geom = attrs.get(3).map(|s| s.as_str()).unwrap_or("$");
+        if geom == "$" {
+            unset += 1;
+        } else {
+            ok += 1;
+        }
+    }
+    if unset > 0 {
+        *bad += 1;
+        println!("BAD {label} EDGE_CURVE geom unset: {unset} with $, {ok} with refs");
+    } else if ok == 0 {
+        *bad += 1;
+        println!("BAD {label} EDGE_CURVE: none found");
+    } else {
+        println!("OK {label} EDGE_CURVE geom set: {ok} edges");
+    }
 }
 
 fn check_roundtrip_flag(
@@ -537,6 +582,36 @@ fn main() {
             let dist = s.offset_distance()?;
             if !near(dist, 2.0) {
                 return Some(format!("is_offset_surface dist={dist} (expect 2)"));
+            }
+            Some(format!("is_offset_surface offset_distance={dist:.12}"))
+        },
+        &mut notes,
+    );
+
+    let off_cyl = face_offset_cylinder();
+    let off_cyl_step = check_ownparams("offset_cyl", &off_cyl, "OFFSET_SURFACE", 1, &mut bad);
+    // Payload must name cylindrical basis.
+    {
+        let ents = entity_map(&off_cyl_step);
+        let payloads = offset_payload(&ents);
+        let ok = payloads
+            .iter()
+            .any(|p| p.contains("basis=CYLINDRICAL_SURFACE") && p.contains("dist=0.5"));
+        if ok {
+            println!("OK offset_cyl payload basis=CYLINDRICAL_SURFACE dist=0.5");
+        } else {
+            bad += 1;
+            println!("BAD offset_cyl payload: {payloads:?}");
+        }
+    }
+    check_roundtrip_flag(
+        "offset_cyl",
+        &off_cyl_step,
+        &|s| s.is_offset_surface(),
+        &|s| {
+            let dist = s.offset_distance()?;
+            if !near(dist, 0.5) {
+                return Some(format!("is_offset_surface dist={dist} (expect 0.5)"));
             }
             Some(format!("is_offset_surface offset_distance={dist:.12}"))
         },
