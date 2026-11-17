@@ -13,14 +13,14 @@ use std::f64::consts::PI;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use occt_core::gp::{GpAx1, GpAx3, GpCylinder, GpDir, GpLin, GpPln, GpPnt};
+use occt_core::gp::{GpAx1, GpAx2, GpAx3, GpCirc, GpCylinder, GpDir, GpLin, GpPln, GpPnt};
 use occt_core::precision::CONFUSION;
 use occt_exchange::if_select::enums::ReturnStatus;
 use occt_exchange::step::control::{StepModelType, Writer};
 use occt_exchange::step::{read_step, write_shape_step};
 use occt_geom::{
-    GeomCylinder, GeomLine, GeomOffsetSurface, GeomPlane, GeomSurfaceOfLinearExtrusion,
-    GeomSurfaceOfRevolution, Surface,
+    GeomCircle, GeomCylinder, GeomLine, GeomOffsetSurface, GeomPlane,
+    GeomSurfaceOfLinearExtrusion, GeomSurfaceOfRevolution, Surface,
 };
 use occt_topo::brep_lib_make_face::make_face_uv;
 use occt_topo::shape::TopoShape;
@@ -358,12 +358,11 @@ fn check_ownparams(
 
     // Extrusion must use VECTOR (not DIRECTION) as the 3rd OwnParams attr.
     if surf_ty == "SURFACE_OF_LINEAR_EXTRUSION" {
-        let want = "SURFACE_OF_LINEAR_EXTRUSION(STR,@LINE,@VECTOR)";
         for (side, schemas) in [("actor", &sa), ("ctx", &sw)] {
             for s in schemas {
                 if !s.contains("@VECTOR") {
                     *bad += 1;
-                    println!("BAD {label} {side} axis not VECTOR: {s} (want {want})");
+                    println!("BAD {label} {side} axis not VECTOR: {s}");
                 }
             }
         }
@@ -418,6 +417,35 @@ fn face_extrusion() -> TopoShape {
     let dir = GpDir::new(1.0, 0.0, 0.0).unwrap();
     let surf: Arc<dyn Surface> = Arc::new(GeomSurfaceOfLinearExtrusion::new(basis, dir));
     make_face_uv(surf, 0.0, 5.0, 0.0, 3.0, CONFUSION).0
+}
+
+/// Case O4: circle extruded along Z -> cylindrical extrusion surface.
+fn face_extrusion_circle() -> TopoShape {
+    let ax2 = GpAx2::new(
+        GpPnt::new(0.0, 0.0, 0.0),
+        GpDir::new(0.0, 0.0, 1.0).unwrap(),
+        GpDir::new(1.0, 0.0, 0.0).unwrap(),
+    )
+    .expect("ax2");
+    let basis = Arc::new(GeomCircle::new(GpCirc::new(ax2, 2.0)));
+    let dir = GpDir::new(0.0, 0.0, 1.0).unwrap();
+    let surf: Arc<dyn Surface> = Arc::new(GeomSurfaceOfLinearExtrusion::new(basis, dir));
+    make_face_uv(surf, 0.0, PI, 0.0, 5.0, CONFUSION).0
+}
+
+/// Case O3: circle revolved about Z (offset from axis) -> torus-like SoR.
+fn face_revolution_circle() -> TopoShape {
+    // Circle centered at (3,0,0) in a plane with Y normal, revolved about Z.
+    let ax2 = GpAx2::new(
+        GpPnt::new(3.0, 0.0, 0.0),
+        GpDir::new(0.0, 1.0, 0.0).unwrap(),
+        GpDir::new(1.0, 0.0, 0.0).unwrap(),
+    )
+    .expect("ax2");
+    let gen = Arc::new(GeomCircle::new(GpCirc::new(ax2, 1.0)));
+    let axis = GpAx1::new(GpPnt::new(0.0, 0.0, 0.0), GpDir::new(0.0, 0.0, 1.0).unwrap());
+    let surf: Arc<dyn Surface> = Arc::new(GeomSurfaceOfRevolution::new(gen, axis));
+    make_face_uv(surf, 0.0, PI, 0.0, 2.0 * PI, CONFUSION).0
 }
 
 fn face_offset() -> TopoShape {
@@ -564,6 +592,79 @@ fn main() {
             let d = s.extrusion_direction()?;
             Some(format!(
                 "is_surface_of_linear_extrusion dir=({:.12},{:.12},{:.12})",
+                d.x(),
+                d.y(),
+                d.z()
+            ))
+        },
+        &mut notes,
+    );
+
+    let ext_c = face_extrusion_circle();
+    let ext_c_step = check_ownparams(
+        "extrusion_circ",
+        &ext_c,
+        "SURFACE_OF_LINEAR_EXTRUSION",
+        1,
+        &mut bad,
+    );
+    {
+        let ents = entity_map(&ext_c_step);
+        let payloads = extrusion_payload(&ents);
+        let ok = payloads
+            .iter()
+            .any(|p| p.contains("curve=CIRCLE") && p.contains("axis=VECTOR"));
+        if ok {
+            println!("OK extrusion_circ payload curve=CIRCLE axis=VECTOR");
+        } else {
+            bad += 1;
+            println!("BAD extrusion_circ payload: {payloads:?}");
+        }
+    }
+    check_roundtrip_flag(
+        "extrusion_circ",
+        &ext_c_step,
+        &|s| s.is_surface_of_linear_extrusion(),
+        &|s| {
+            let d = s.extrusion_direction()?;
+            Some(format!(
+                "is_surface_of_linear_extrusion dir=({:.12},{:.12},{:.12})",
+                d.x(),
+                d.y(),
+                d.z()
+            ))
+        },
+        &mut notes,
+    );
+
+    let rev_c = face_revolution_circle();
+    let rev_c_step = check_ownparams(
+        "revolution_circ",
+        &rev_c,
+        "SURFACE_OF_REVOLUTION",
+        1,
+        &mut bad,
+    );
+    {
+        let ents = entity_map(&rev_c_step);
+        let payloads = revolution_payload(&ents);
+        let ok = payloads.iter().any(|p| p.contains("curve=CIRCLE"));
+        let toroidal = entities_of_type(&ents, "TOROIDAL_SURFACE").len();
+        if ok && toroidal == 0 {
+            println!("OK revolution_circ payload curve=CIRCLE (not TOROIDAL_SURFACE)");
+        } else {
+            bad += 1;
+            println!("BAD revolution_circ payload={payloads:?} torus_count={toroidal}");
+        }
+    }
+    check_roundtrip_flag(
+        "revolution_circ",
+        &rev_c_step,
+        &|s| s.is_surface_of_revolution(),
+        &|s| {
+            let d = s.revolution_axis()?.direction().clone();
+            Some(format!(
+                "is_surface_of_revolution axis=({:.12},{:.12},{:.12})",
                 d.x(),
                 d.y(),
                 d.z()
