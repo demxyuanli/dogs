@@ -44,6 +44,7 @@ pub mod tgeometry;
 pub mod tools;
 pub mod topexp;
 pub mod topo_tools;
+pub mod top_tools_shape_set;
 pub mod transform;
 pub mod tshape;
 pub mod tshape_continuity;

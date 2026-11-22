@@ -14,7 +14,7 @@ use occt_core::toploc::TopLocLocation;
 
 use crate::abs::{Orientation, ShapeType};
 use crate::builder::TopoBuilder;
-use crate::shape::{Compound, Edge, Face, Shell, Solid, TopoShape, Wire};
+use crate::shape::{CompSolid, Compound, Edge, Face, Shell, Solid, TopoShape, Wire};
 use crate::tgeometry::GeometryRegistry;
 
 use super::derived_state::{edge_is_degenerated, edge_same_range_and_parameter};
@@ -189,8 +189,8 @@ pub fn reconstruct_node_cached(
             if !id.is_valid_in(storage.nb(NodeKind::CompSolid)) {
                 return null_shape();
             }
-            let mut cs = TopoShape::new(ShapeType::CompSolid);
-            cs.set_free(true);
+            let mut cs = CompSolid::new();
+            cs.0.set_free(true);
             for solid_ref_id in &storage.compsolid_relations(id).solid_ref_ids {
                 let solid_ref = storage.solid_ref(*solid_ref_id);
                 if !solid_ref.child_solid_id.is_valid_in(storage.nb(NodeKind::Solid)) {
@@ -200,10 +200,10 @@ pub fn reconstruct_node_cached(
                     reconstruct_node_cached(graph, solid_ref.child_solid_id.to_node_id(), cache);
                 if !is_null_shape(&solid) {
                     solid.set_orientation(solid_ref.orientation.to_orientation());
-                    bb.add(&mut cs, &solid);
+                    bb.add(&mut cs.0, &solid);
                 }
             }
-            cs
+            cs.0
         }
         NodeKind::CoEdge | NodeKind::Product | NodeKind::Occurrence => {
             return null_shape();

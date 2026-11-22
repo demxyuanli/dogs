@@ -37,8 +37,7 @@ use crate::boptools_2d::curve_on_surface_oriented;
 use crate::brep_tool::BRepTool;
 
 use super::wire_fix::{
-    check_connected, check_degenerated, first_vertex, last_vertex, ConnectedCheck,
-    DegeneratedCheck,
+    check_connected, check_degenerated, first_vertex, last_vertex, DegeneratedCheck,
 };
 use super::wire_self_inter::{
     check_intersecting_edges, check_self_intersecting_edge, point_on_edge, IntersectingEdgesCheck,
@@ -199,8 +198,8 @@ pub fn check_closed(wire: &Wire, face: &Face, prec: f64) -> bool {
     if edges_of_wire(wire).is_empty() {
         return false;
     }
-    // `cxx:478-486`.
-    let connected = !matches!(check_connected(wire, prec, prec, 1), ConnectedCheck::None);
+    // `cxx:403-407`: `LastCheckStatus(DONE)` only. A `FAIL` gap is not closed.
+    let connected = check_connected(wire, prec, prec, 1).is_done();
     // `cxx:488-496`.
     let degenerated = matches!(
         check_degenerated(wire, face, prec, 1),

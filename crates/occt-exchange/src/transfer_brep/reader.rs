@@ -154,12 +154,26 @@ impl TransferBRepReader {
         let Some(model) = self.model.clone() else {
             return;
         };
-        // Transfer every entity as a root stand-in when no Actor transfer graph.
+        // `TransferBRep_Reader::TransferRoots` — ShareFlags roots (entities not
+        // shared), not every model entity (`TransferBRep_Reader.cxx`).
+        let mut flags = crate::if_select::ShareFlags::new();
         let nb = model.nb_entities();
-        for i in 1..=nb {
-            tp.set_root(i);
+        flags.recompute(nb);
+        if let Some(tp_graph) = tp.graph() {
+            for i in 1..=nb {
+                let shareds = tp_graph.shareds(i);
+                for &s in shareds.items() {
+                    flags.set_shared(s, true);
+                }
+            }
+        } else {
+            // No graph: fall back to Graph-equivalent empty sharings => all roots.
+        }
+        flags.compute_roots();
+        for &root in flags.roots() {
+            tp.set_root(root);
             if let Some(actor) = &self.actor {
-                let _ = actor.transfer(i, tp.as_ref());
+                let _ = actor.transfer(root, tp.as_ref());
             }
         }
         self.end_transfer();

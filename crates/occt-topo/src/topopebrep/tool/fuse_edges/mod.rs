@@ -29,12 +29,9 @@
 //! `Builder::End`'s `UpdateSplitAndMerged` then reads. [`IndexedAncestors`]
 //! keeps that order.
 //!
-//! UNPORTED: `GeomLib::ExtendCurveToPoint` (`GeomLib.cxx:1268-1411`), the
-//! fallback of `BuildListResultEdges` (`cxx:334-363`) for a `MakeEdge` that
-//! failed because a new vertex lies outside a bounded support curve. OCCT
-//! extends the curve by a C1 Hermite patch and retries; here the fusion is
-//! reported as [`FuseEdgesError::FusionFailed`], which is the
-//! `Standard_ConstructionError` OCCT throws at `cxx:358` / `cxx:362`.
+//! `BuildListResultEdges` (`cxx:334-363`) retries a failed `MakeEdge` via
+//! `GeomLib::ExtendCurveToPoint` (`GeomLib.cxx:1268-1411`); see
+//! [`result_edges`].
 
 pub mod connex;
 pub mod perform;
@@ -55,7 +52,7 @@ use crate::topo_tools::{
 pub enum FuseEdgesError {
     /// `Standard_ConstructionError("FuseEdges : Fusion failed")` — the new
     /// edge could not be built on the support curve (`cxx:352-363`), including
-    /// the UNPORTED `ExtendCurveToPoint` retry.
+    /// including a failed `ExtendCurveToPoint` retry (`cxx:358` / `cxx:362`).
     FusionFailed,
 }
 

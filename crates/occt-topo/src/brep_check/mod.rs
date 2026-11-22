@@ -212,7 +212,17 @@ fn edge_check(e: &Edge) -> Vec<Status> {
     // counts, as `UpdateCurves` keeps the representation, `BRep_Builder.cxx:85-92`)
     // and `unique` is always true: `Multiple3DCurve` (`cxx:126-128`) is
     // unreachable, not skipped.
-    let exists = geom.is_some();
+    //
+    // `edge_geom` returns `None` when the stored curve Arc is absent even if
+    // `curve3d_null` marks a present null `BRep_Curve3D` (degenerated /
+    // pcurve-only). Count the TShape edge core itself as the representation.
+    let exists = e
+        .0
+        .tshape
+        .read()
+        .ok()
+        .and_then(|ts| ts.edge_core().map(|_| ()))
+        .is_some();
     if !exists {
         lst.push(Status::No3DCurve);
     }

@@ -67,9 +67,15 @@ pub fn perform_wire_first_round(
     modes: &WireFixModes,
 ) -> WireFirstRoundStatus {
     let mut status = WireFirstRoundStatus::default();
-    let (mut reorder_ok, reorder_st) = fix_reorder_wire_3d(wire);
-    if reorder_st != crate::meshing::wire_order::WireOrderStatus::Same {
-        status.reorder_done = true;
+    // `ShapeFix_Wire::Perform` (`cxx:316-328`): CheckOrder first; FixReorder
+    // only under `NeedFix(myFixReorderMode, !ReorderOK)`.
+    let mut reorder_ok = check_order_3d_closed(wire, modes.closed_mode);
+    if need_fix(modes.fix_reorder_mode, !reorder_ok) {
+        let (ok, reorder_st) = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
+        reorder_ok = ok;
+        if reorder_st != crate::meshing::wire_order::WireOrderStatus::Same {
+            status.reorder_done = true;
+        }
     }
     let reorder_before_small = reorder_ok;
     if need_fix(modes.fix_small_mode, modes.topo_mode)
@@ -79,11 +85,12 @@ pub fn perform_wire_first_round(
             preci,
             SHAPE_FIX_MIN_TOLERANCE,
             !modes.topo_mode || !reorder_ok,
+            Some(ctx),
         )
     {
         status.fixed = true;
         if need_fix(modes.fix_reorder_mode, !reorder_before_small) {
-            let (ok2, st2) = fix_reorder_wire_3d(wire);
+            let (ok2, st2) = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
             reorder_ok = ok2;
             if st2 != crate::meshing::wire_order::WireOrderStatus::Same {
                 status.reorder_done = true;
@@ -301,7 +308,12 @@ pub fn perform_wire_second_round(
     modes: &WireFixModes,
 ) -> WireSecondRoundStatus {
     let mut status = WireSecondRoundStatus::default();
-    let reorder_ok = fix_reorder_wire(wire, face);
+    // `cxx:316-328` again at the start of the second `Perform`.
+    let mut reorder_ok = check_order_3d_closed(wire, modes.closed_mode);
+    if need_fix(modes.fix_reorder_mode, !reorder_ok) {
+        let (ok, _) = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
+        reorder_ok = ok;
+    }
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
         && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, SHAPE_FIX_MAX_TOLERANCE)
@@ -338,7 +350,10 @@ pub fn perform_wire_second_round(
     status.fixed |= inter.done;
     status.removed_segment = inter.removed_segment;
     // `cxx:441`: `FixReorder()` runs again before `FixLacking`.
-    let _ = fix_reorder_wire(wire, face);
+    if need_fix(modes.fix_reorder_mode, !reorder_ok) {
+        let (ok, _) = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
+        reorder_ok = ok;
+    }
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
         status.fixed |= fix_lacking_all(wire, face, false, preci, SHAPE_FIX_MAX_TOLERANCE);
     }

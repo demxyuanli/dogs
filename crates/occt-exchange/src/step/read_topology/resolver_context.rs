@@ -6,8 +6,12 @@ impl<'a> Resolver<'a> {
         Self {
             records,
             precision: step_precision(records),
-            plane_angle_factor: context_plane_angle_factor(records),
-            length_factor: context_length_factor(records),
+            // `ResetUnits` (`ActorRead.cxx:2397-2403`): factors start at 1; per-rep
+            // `PrepareUnits` / `prepare_units_for_rep` switches ContextOfItems GUAC
+            // (no invented file-wide GUAC bake-in).
+            plane_angle_factor: 1.0,
+            length_factor: 1.0,
+            units_override: RefCell::new(None),
             b: TopoBuilder::new(),
             shape_cache: RefCell::new(HashMap::new()),
             vertex_bind: RefCell::new(HashMap::new()),
@@ -36,6 +40,52 @@ impl<'a> Resolver<'a> {
 
     pub(in crate::step) fn warn(&self, msg: String) {
         self.warnings.borrow_mut().push(msg);
+    }
+
+    /// Effective length factor (`units_override` or file-wide).
+    pub(in crate::step) fn length_factor_of(&self) -> f64 {
+        self.units_override
+            .borrow()
+            .map(|(l, _)| l)
+            .unwrap_or(self.length_factor)
+    }
+
+    /// Effective plane-angle factor (`units_override` or file-wide).
+    pub(in crate::step) fn plane_angle_factor_of(&self) -> f64 {
+        self.units_override
+            .borrow()
+            .map(|(_, a)| a)
+            .unwrap_or(self.plane_angle_factor)
+    }
+
+    /// `PrepareUnits` switch for one representation context (`cxx:1536-1539`).
+    pub(in crate::step) fn prepare_units_for_rep(&self, rep_id: usize) {
+        use crate::step::construct::{context_has_guac, UnitContext};
+        use crate::step::dim_tol::parse_util::opt_ref;
+        let Some(rec) = self.records.get(&rep_id) else {
+            return;
+        };
+        // ContextOfItems = third attribute (`name, items, context`).
+        let Some(ctx_fid) = opt_ref(rec.args.get(2).map(String::as_str)) else {
+            return;
+        };
+        let Some(ctx_rec) = self.records.get(&ctx_fid) else {
+            return;
+        };
+        if !context_has_guac(ctx_rec) {
+            return;
+        }
+        let mut my_unit = UnitContext::default();
+        let cascade = 1.0_f64;
+        if my_unit.compute_factors_context(self.records, ctx_fid, cascade) != 0 {
+            return;
+        }
+        *self.units_override.borrow_mut() =
+            Some((my_unit.length_factor(), my_unit.plane_angle_factor()));
+    }
+
+    pub(in crate::step) fn clear_units_override(&self) {
+        *self.units_override.borrow_mut() = None;
     }
 
     /// The `ShapeBuild_ReShape` handle of the `FixShape` pass currently running

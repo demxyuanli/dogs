@@ -18,7 +18,7 @@ use crate::bop_maker_volume::BopMakerVolume;
 use crate::bop_occt_util::{explore, shape_key, treat_compound};
 use crate::builder::TopoBuilder;
 use crate::builder_solid::BuilderSolid;
-use crate::shape::TopoShape;
+use crate::shape::{Solid, TopoShape};
 use crate::shhealing::UnifySameDomain;
 use crate::topo_tools::{faces_of, map_shapes_and_ancestors, ShapeMapKey};
 
@@ -503,12 +503,9 @@ impl RemoveFeatures {
         if input_ty == ShapeType::Compound {
             self.shape = Some(bb.make_compound_of(&solids).0);
         } else {
-            // CompSolid: build via empty CompSolid + Add.
-            let mut cs = TopoShape::new(ShapeType::CompSolid);
-            for s in &solids {
-                bb.add(&mut cs, s);
-            }
-            self.shape = Some(cs);
+            // CompSolid: `TopoBuilder::make_compsolid` (empty CompSolid + Add).
+            let typed: Vec<Solid> = solids.iter().filter_map(|s| Solid::wrap(s.clone())).collect();
+            self.shape = Some(bb.make_compsolid(&typed).0);
         }
     }
 

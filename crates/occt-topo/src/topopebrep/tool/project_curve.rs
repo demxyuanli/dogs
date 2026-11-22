@@ -4,6 +4,7 @@
 //! - `FUN_tool_bounds` (`TKBool/TopOpeBRepTool/TopOpeBRepTool_PROJECT.cxx:33-38`)
 //! - `FUN_tool_getindex` (`TopOpeBRepTool_PROJECT.cxx:41-75`)
 //! - `FUN_tool_projPonC` (`TopOpeBRepTool_PROJECT.cxx:75-144`)
+//! - `FUN_tool_projPonC2D` (`TopOpeBRepTool_PROJECT.cxx:146-222`)
 //! - `FUN_tool_projPonE` (declared in `TopOpeBRepTool_PROJECT.hxx:108-118`; its
 //!   body is the `BAC` overload applied to `BRepAdaptor_Curve(E)`)
 //! - `FUN_tool_value`, `FUN_tool_parE` (`TopOpeBRepTool_TOPOLOGY.cxx:313-325`,
@@ -14,13 +15,16 @@
 //! free-form arm can report `false` with a non-empty list
 //! (`Extrema_GGExtPC.hxx:468`).
 
-use occt_core::gp::GpPnt;
+use occt_core::gp::{GpPnt, GpPnt2d};
 use occt_geom::extrema_pc::{extrema_ext_pc_range_done, ExtPcSolution};
+use occt_geom2d::extrema2d::{ExtPc2dSolution, ExtremaExtPC2d};
 
+use crate::brep_adaptor_curve2d::Curve2dAdaptor;
 use crate::brep_tool::BRepTool;
 use crate::shape::{Edge, TopoShape};
 
 use super::adaptor::CurveAdaptor;
+use super::project::fun_tool_proj_pon_f;
 
 /// `FUN_tool_bounds(E, f, l)` (`TopOpeBRepTool_PROJECT.cxx:33-38`).
 pub fn fun_tool_bounds(e: &TopoShape) -> (f64, f64) {
@@ -41,6 +45,75 @@ pub(crate) fn fun_tool_getindex(sols: &[ExtPcSolution]) -> Option<usize> {
         }
     }
     best
+}
+
+/// `FUN_tool_getindex(const Extrema_ExtPC2d&)` (`PROJECT.cxx:59-74`), 0-based.
+pub(crate) fn fun_tool_getindex_pc2d(sols: &[ExtPc2dSolution]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (i, s) in sols.iter().enumerate() {
+        match best {
+            None => best = Some(i),
+            Some(b) if s.sq_dist < sols[b].sq_dist => best = Some(i),
+            _ => {}
+        }
+    }
+    best
+}
+
+/// `FUN_tool_projPonC2D(P, tole, BAC2D, pmin, pmax, param, dist)`
+/// (`TopOpeBRepTool_PROJECT.cxx:146-194`).
+pub fn fun_tool_proj_pon_c2d_range(
+    p: &GpPnt,
+    tole: f64,
+    bac2d: &Curve2dAdaptor,
+    pmin: f64,
+    pmax: f64,
+) -> Option<(f64, f64)> {
+    // `cxx:158-163`: `FUN_tool_projPonF(P, F, P2D, dist)` then ExtPC2d.
+    let (u, v, _face_dist) = fun_tool_proj_pon_f(p, bac2d.face())?;
+    let p2d = GpPnt2d::new(u, v);
+    let c = bac2d.curve()?;
+    let ponc = ExtremaExtPC2d::new_range(c.as_ref(), &p2d, pmin, pmax);
+    let mut ok = ponc.is_done();
+    if ok {
+        ok = ponc.nb_ext() > 0;
+    }
+    if ok {
+        let i0 = fun_tool_getindex_pc2d(ponc.solutions())?;
+        let i = i0 + 1;
+        let (param, _) = ponc.point(i);
+        let dist = ponc.square_distance(i).sqrt();
+        return Some((param, dist));
+    }
+    for par in [pmin, pmax] {
+        let pt2d = bac2d.d0(par)?;
+        let d2 = pt2d.square_distance(&p2d);
+        if d2 < tole * tole {
+            return Some((par, d2.sqrt()));
+        }
+    }
+    None
+}
+
+/// `FUN_tool_projPonC2D(P, BAC2D, pmin, pmax, param, dist)` (`cxx:197-208`).
+pub fn fun_tool_proj_pon_c2d_tol(
+    p: &GpPnt,
+    bac2d: &Curve2dAdaptor,
+    pmin: f64,
+    pmax: f64,
+) -> Option<(f64, f64)> {
+    let tole = BRepTool::edge_tolerance(bac2d.edge());
+    fun_tool_proj_pon_c2d_range(p, tole, bac2d, pmin, pmax)
+}
+
+/// `FUN_tool_projPonC2D(P, BAC2D, param, dist)` (`cxx:211-222`).
+pub fn fun_tool_proj_pon_c2d(p: &GpPnt, bac2d: &Curve2dAdaptor) -> Option<(f64, f64)> {
+    fun_tool_proj_pon_c2d_tol(
+        p,
+        bac2d,
+        bac2d.first_parameter(),
+        bac2d.last_parameter(),
+    )
 }
 
 /// `FUN_tool_projPonC(P, tole, BAC, pmin, pmax, param, dist)`

@@ -11,7 +11,7 @@
 //!
 //! `FUNKP_KPiskolesh` (`kpkole.cxx:1033-1075`) is translated here because
 //! `KPiskoletgesh` calls it; `KPiskolesh` / `KPiskole` / `MergeKPartiskole`
-//! (`kpkole.cxx:1085-1157`, `:576-732`, `:56-572`) stay UNPORTED.
+//! live in `iskole.rs` / `merge_iskole.rs`.
 
 use std::collections::HashSet;
 

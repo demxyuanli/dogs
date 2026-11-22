@@ -5,9 +5,11 @@ use occt_geom::extrema_pc::LocateExtPC;
 use crate::meshing::edge_discret::CurveOnSurface;
 
 /// True when `check_pcurve_rep_range` runs the `cxx:175`
-/// `XSAlgo_ShapeProcessor::CheckPCurve` call. ENABLED (t336); see the call site
-/// for the on/off measurements that replaced the earlier block on it.
-pub(in crate::shhealing) const T312_WIRE_XSALGO_CHECKPCURVE: bool = false;
+/// `XSAlgo_ShapeProcessor::CheckPCurve` call (`TranslateEdgeLoop.cxx:175`).
+/// ENABLED (t336 / P022): prior blockers (Offset reversed-pcurve, cost soft-wall)
+/// cleared; verify on `step_obj_gates` (bbox/area). See call-site notes in
+/// `pcurve_range.rs` for linkrods / Shape-1 v/f measurements.
+pub(in crate::shhealing) const T312_WIRE_XSALGO_CHECKPCURVE: bool = true;
 
 /// `Extrema_LocateExtPC::Perform` + `IsDone` + `SquareDistance`
 /// (`BRepLib_ValidateEdge.cxx:188-190`, `:204-206`, `:209-211`, `:219-221`):
@@ -267,55 +269,79 @@ pub(in crate::shhealing) fn fix_vertex_tolerance_edge_on_face(edge: &Edge, face:
     grown.v2.set_tolerance(BRepTool::vertex_tolerance(&grown.v2).max(grown.toler2));
 }
 
-/// `ShapeBuild_Edge::CopyReplaceVertices` (`ShapeBuild_Edge.cxx:59-140`): a new
-/// edge over the same 3D curve and location, carrying the source vertices
-/// (`cxx:99-119`, first FORWARD and last REVERSED) and the source
-/// tolerance/flags/ranges/pcurves (`BRep_TEdge::EmptyCopy`, `BRep_TEdge.cxx:104-129`,
-/// appends a `Copy()` of every `BRep_GCurve` including its pcurve).
-/// `EmptyCopied` also keeps the source orientation (`TopoDS_Shape.hxx:294-302`)
-/// and `CopyRanges` (`cxx:125`) re-ranges every representation.
+/// `ShapeBuild_Edge::CopyReplaceVertices` (`ShapeBuild_Edge.cxx:68-152`): a new
+/// edge from `edge.EmptyCopied()` carrying replacement endpoints
+/// (`cxx:112-123`, first FORWARD and last REVERSED), any INTERNAL/EXTERNAL
+/// vertices collected when both args are null (`cxx:102-130`), and
+/// `CopyRanges(E, edge)` (`cxx:134`) over every curve representation.
 pub fn copy_replace_vertices(edge: &Edge) -> Edge {
     copy_replace_vertices_with(edge, None, None)
 }
 
 /// `ShapeBuild_Edge::CopyReplaceVertices(edge, V1, V2)`
-/// (`ShapeBuild_Edge.cxx:59-140`). A null argument keeps the edge's own
-/// endpoint (`cxx:65-96`), which is the `TopExp` FORWARD / REVERSED vertex
-/// (`cxx:78-93`) and, in this port, `first_vertex` / `last_vertex`.
+/// (`ShapeBuild_Edge.cxx:68-152`). A null argument keeps the edge's own
+/// endpoint from the `TopoDS_Iterator` walk (`cxx:74-107`).
 pub fn copy_replace_vertices_with(edge: &Edge, v1: Option<&Vertex>, v2: Option<&Vertex>) -> Edge {
-    let reg = GeometryRegistry::global();
-    let Some(geom) = reg.edge_geom(&edge.0) else {
-        return edge.clone();
-    };
-    let builder = TopoBuilder::new();
-    let mut copy = builder.make_edge(geom.curve.clone(), geom.first, geom.last);
-    // `TopoDS_Shape::EmptyCopied` (`TopoDS_Shape.hxx:294-302`) keeps the source
-    // orientation, and `BRep_TEdge::EmptyCopy` (`BRep_TEdge.cxx:104-129`) keeps
-    // the tolerance, the `SameParameter` / `SameRange` / `Degenerated` flags and
-    // a `Copy()` of every curve representation - the 3D curve and the pcurves.
-    // Registering the source `geom` reproduces all of that (see `EdgeGeom`).
-    //
-    // Order matters: `ShapeBuild_Edge.cxx:103` runs `edge.EmptyCopied()`, which
-    // keeps the source orientation and location (`TopoDS_Shape.hxx:297-302`),
-    // *before* the two `B.Add(E, V)` calls (`cxx:107-114`).
-    // `TopoDS_Builder::Add` (`TopoDS_Builder.cxx:74-91`) composes E's own
-    // orientation into each child: for a REVERSED E the stored children are V1
-    // with REVERSED and V2 with FORWARD storage orientation.
-    // `TopExp::Vertices(E, V1, V2, true)` (`TopExp.cxx:214-253`) iterates with
-    // `CumOri = true` (`TopoDS_Iterator.cxx:26-83`, `Compose` at :73-82), so the
-    // cumulated orientation is V1 FORWARD / V2 REVERSED again and
-    // `TopExp::FirstVertex` is V1, `TopExp::LastVertex` is V2 - independent of
-    // E's orientation. Setting the orientation and the location first reproduces
-    // exactly that; `first_vertex` / `last_vertex` below are the cumulated
-    // accessors.
-    copy.0.set_orientation(edge.0.orientation());
-    copy.0.set_location(edge.0.location());
-    let fv = v1.cloned().or_else(|| first_vertex(edge));
-    let lv = v2.cloned().or_else(|| last_vertex(edge));
-    if let (Some(v1), Some(v2)) = (fv, lv) {
-        builder.add_edge_vertices(&mut copy, &v1, &v2);
+    // `cxx:72-73`: `newV1 = V1`, `newV2 = V2`.
+    let both_args_null = v1.is_none() && v2.is_none();
+    let mut new_v1 = v1.cloned();
+    let mut new_v2 = v2.cloned();
+    let mut nm_vertices: Vec<Vertex> = Vec::new();
+    // `cxx:74-107`: fill a null end from the edge's children; collect NM
+    // vertices only when both arguments were null.
+    if new_v1.is_none() || new_v2.is_none() {
+        let kids = match edge.0.orientation() {
+            // `cxx:77-79`: `it.Initialize(edge, true, true)`.
+            Orientation::Forward | Orientation::Reversed => {
+                crate::iterator::cumulated_children(&edge.0)
+            }
+            // `cxx:81-83`: `it.Initialize(edge, false, true)`.
+            _ => crate::topo_tools::children_keep_orientation(&edge.0),
+        };
+        for child in kids {
+            if child.shape_type() != ShapeType::Vertex {
+                continue;
+            }
+            match child.orientation() {
+                Orientation::Forward => {
+                    if new_v1.is_none() {
+                        new_v1 = Some(Vertex(child));
+                    }
+                }
+                Orientation::Reversed => {
+                    if new_v2.is_none() {
+                        new_v2 = Some(Vertex(child));
+                    }
+                }
+                // `cxx:102-105`: INTERNAL / EXTERNAL when both args null.
+                _ if both_args_null => nm_vertices.push(Vertex(child)),
+                _ => {}
+            }
+        }
     }
-    reg.set_edge(&copy.0, geom);
+    // `cxx:108-109`: force endpoint orientations before Add.
+    if let Some(ref mut v) = new_v1 {
+        v.0.set_orientation(Orientation::Forward);
+    }
+    if let Some(ref mut v) = new_v2 {
+        v.0.set_orientation(Orientation::Reversed);
+    }
+    // `cxx:112-113`: `edge.EmptyCopied()` keeps ori/loc and every curve rep.
+    let mut copy = Edge(crate::shape_fix_compose_shell::empty_copied_edge(&edge.0));
+    let builder = TopoBuilder::new();
+    // `cxx:116-123`.
+    if let Some(ref v) = new_v1 {
+        builder.add(&mut copy.0, &v.0);
+    }
+    if let Some(ref v) = new_v2 {
+        builder.add(&mut copy.0, &v.0);
+    }
+    // `cxx:126-130`.
+    for v in &nm_vertices {
+        builder.add(&mut copy.0, &v.0);
+    }
+    // `cxx:134`: `CopyRanges(E, edge)` (alpha=0, beta=1 defaults).
+    crate::shhealing::transfer_params::copy_ranges(&copy, edge, 0.0, 1.0);
     copy
 }
 

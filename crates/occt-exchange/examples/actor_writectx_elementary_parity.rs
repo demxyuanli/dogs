@@ -282,7 +282,8 @@ fn check_ownparams(
     expect_n: usize,
     bad: &mut usize,
 ) -> String {
-    println!("=== {label} OwnParams ({surf_ty}) ===");
+    // Spec = OCCT GeomToStep OwnParams, not Actor↔Ctx agreement alone.
+    println!("=== {label} OwnParams vs OCCT schema ({surf_ty}) ===");
     let (actor, writectx) = write_both(shape, label);
     let ea = entity_map(&actor);
     let ew = entity_map(&writectx);
@@ -295,13 +296,11 @@ fn check_ownparams(
         .into_iter()
         .map(|(_, b)| schema_of(b, &ew))
         .collect();
-    if sa.len() != expect_n || sw.len() != expect_n {
-        println!(
-            "BAD {label} count: actor={} ctx={} expect={expect_n}",
-            sa.len(),
-            sw.len()
-        );
-        *bad += 1;
+    for (side, n) in [("actor", sa.len()), ("ctx", sw.len())] {
+        if n != expect_n {
+            println!("BAD {label} {side} {surf_ty} count={n} expect={expect_n} (OCCT schema)");
+            *bad += 1;
+        }
     }
     compare_sorted(&format!("{label} {surf_ty} schema"), &sa, &sw, bad);
     compare_sorted(

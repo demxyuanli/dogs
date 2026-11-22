@@ -10,11 +10,7 @@
 //! every DS curve and the faces of every DS surface, splits the section edges
 //! and finally filters and reduces the face interferences of `mySplitON`.
 //!
-//! UNPORTED, with their OCCT location — the step of `perform_with_shapes` that
-//! cannot run yet:
-//! - `FindIsKPart` (`TopOpeBRepBuild_KPart.cxx:111-166`) and `MergeKPart`
-//!   (`:176-220`): need the five `KP*` predicates of `KPart.cxx`.
-//!
+//! `perform_with_shapes` calls [`Builder::find_is_k_part`] after `Perform`.
 //! Every step of `Perform` itself is ported: `BuildEdges` runs at `cxx:126`
 //! (`build/builder/build_edges.rs`) and fills `myNewEdges`, which
 //! `BuildFaces` at `cxx:127` consumes.

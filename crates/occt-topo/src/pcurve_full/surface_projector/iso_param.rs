@@ -15,10 +15,8 @@ use super::*;
 ///
 /// Returns `(other, dist)` - OCCT's `param` / `distmin`.
 ///
-/// UNPORTED (reported): `Geom_Curve::IsClosed()` is approximated by
-/// `Curve::is_periodic()` plus coincident ends, because the trait exposes no
-/// `IsClosed` (`Geom_Curve.hxx:155` is pure virtual and each curve implements
-/// it, e.g. `Geom_BSplineCurve` through its first/last pole).
+/// Range widening uses `Geom_Curve::IsClosed()` via [`Curve::is_closed`]
+/// (`cxx:192`), not the projection interval's endpoint coincidence.
 pub(crate) fn project_on_curve_range(
     iso: &dyn Curve,
     p: &GpPnt,
@@ -38,8 +36,8 @@ pub(crate) fn project_on_curve_range(
         return Some((u_max, d_high));
     }
     let (mut a, mut b) = (u_min, u_max);
-    let closed = iso.is_periodic() || low.distance(&high) <= occt_core::precision::CONFUSION;
-    if !closed {
+    // `cxx:192-197`: widen only when `!C3D->IsClosed()`.
+    if !iso.is_closed() {
         let delta = iso.resolution(preci).min((u_max - u_min) * 0.1);
         a -= delta;
         b += delta;
@@ -81,10 +79,8 @@ pub(crate) fn next_project_on_curve_range(
             return Some((u_max, d_high));
         }
     }
-    let low = iso.d0(u_min);
-    let high = iso.d0(u_max);
-    let closed = iso.is_periodic() || low.distance(&high) <= occt_core::precision::CONFUSION;
-    if !closed {
+    // `cxx:551-555`: widen only when `!C3D->IsClosed()` (same as Project).
+    if !iso.is_closed() {
         let delta = iso.resolution(preci).min((u_max - u_min) * 0.1);
         u_min -= delta;
         u_max += delta;

@@ -27,12 +27,16 @@ use super::super::write_params::{StepDataFactors, StepWriteParams};
 /// Carries nested refs and numeric fields so TopoDSToStep makers emit real
 /// geometry trees (CARTESIAN_POINT / DIRECTION / EDGE_CURVE / ...) instead of
 /// bare type-name drafts.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct StepGeomItem {
     pub type_name: String,
     pub entity_id: Option<EntityId>,
     /// Nested STEP items (Init attributes that are entity refs).
     pub refs: Vec<Arc<StepGeomItem>>,
+    /// `SURFACE_CURVE` / `SEAM_CURVE` associated_geometry slots filled later by
+    /// `MakeStepFace` without replacing the Arc EdgeCurve already holds
+    /// (`MakeStepFace.cxx:447-458` mutates the same handle).
+    pub assoc_geom: std::sync::Mutex<Vec<Arc<StepGeomItem>>>,
     /// Numeric / boolean payload (coords, scale, same_sense as 0/1).
     pub reals: Vec<f64>,
     pub name: String,
@@ -41,12 +45,27 @@ pub struct StepGeomItem {
     pub args: Vec<String>,
 }
 
+impl Clone for StepGeomItem {
+    fn clone(&self) -> Self {
+        Self {
+            type_name: self.type_name.clone(),
+            entity_id: self.entity_id,
+            refs: self.refs.clone(),
+            assoc_geom: std::sync::Mutex::new(self.assoc_geom.lock().unwrap().clone()),
+            reals: self.reals.clone(),
+            name: self.name.clone(),
+            args: self.args.clone(),
+        }
+    }
+}
+
 impl StepGeomItem {
     pub fn new(type_name: impl Into<String>) -> Self {
         Self {
             type_name: type_name.into(),
             entity_id: None,
             refs: Vec::new(),
+            assoc_geom: std::sync::Mutex::new(Vec::new()),
             reals: Vec::new(),
             name: String::new(),
             args: Vec::new(),
@@ -58,10 +77,30 @@ impl StepGeomItem {
             type_name: type_name.into(),
             entity_id: Some(id),
             refs: Vec::new(),
+            assoc_geom: std::sync::Mutex::new(Vec::new()),
             reals: Vec::new(),
             name: String::new(),
             args: Vec::new(),
         }
+    }
+
+    /// Push a PCURVE into associated_geometry (shared-handle safe).
+    pub fn push_assoc(&self, r: Arc<StepGeomItem>) {
+        self.assoc_geom.lock().unwrap().push(r);
+    }
+
+    /// Replace associated_geometry slot `i` (0-based among assoc slots).
+    pub fn set_assoc(&self, i: usize, r: Arc<StepGeomItem>) {
+        let mut g = self.assoc_geom.lock().unwrap();
+        if i < g.len() {
+            g[i] = r;
+        } else if i == g.len() {
+            g.push(r);
+        }
+    }
+
+    pub fn assoc_len(&self) -> usize {
+        self.assoc_geom.lock().unwrap().len()
     }
 
     pub fn with_refs(mut self, refs: Vec<Arc<StepGeomItem>>) -> Self {
@@ -368,11 +407,15 @@ pub fn add_geom_item_with_refs(
     if let Some(&n) = seen.get(&key) {
         return n;
     }
-    let shared: Vec<i32> = item
+    let mut shared: Vec<i32> = item
         .refs
         .iter()
         .map(|r| add_geom_item_with_refs(model, r, seen))
         .collect();
+    let assoc = item.assoc_geom.lock().unwrap().clone();
+    for r in &assoc {
+        shared.push(add_geom_item_with_refs(model, r, seen));
+    }
     let mut ent = item.as_entity();
     ent.shared = shared;
     let n = model.add_entity(ent);
@@ -448,7 +491,6 @@ fn trailing_logical_type(ty: &str) -> bool {
         ty,
         "EDGE_CURVE"
             | "ORIENTED_EDGE"
-            | "SEAM_CURVE"
             | "ADVANCED_FACE"
             | "FACE_SURFACE"
             | "FACE_BOUND"
@@ -457,6 +499,7 @@ fn trailing_logical_type(ty: &str) -> bool {
             | "VERTEX_LOOP"
             | "POLY_LOOP"
             | "OFFSET_SURFACE"
+            | "ORIENTED_CLOSED_SHELL"
     )
 }
 
@@ -540,9 +583,21 @@ pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> 
             }
             parts.extend(trailing(&item.reals, true));
         }
+        // `RWStepShape_RWOrientedClosedShell`: name, *, closed_shell, orientation
+        // (`TopoDSToStep_MakeBrepWithVoids.cxx:197-203` voids use `.F.`).
+        "ORIENTED_CLOSED_SHELL" => {
+            parts.push(name);
+            parts.push("*".into());
+            if let Some(&e) = shared.first() {
+                parts.push(format!("#{e}"));
+            } else {
+                parts.push("$".into());
+            }
+            parts.extend(trailing(&item.reals, true));
+        }
         // EDGE_CURVE: name, vertex1, vertex2, edge_geometry, same_sense.
         // Degenerate apex edges omit geometry (`TopoDSToStep` null MkCurve) → `$`.
-        "EDGE_CURVE" | "SEAM_CURVE" => {
+        "EDGE_CURVE" => {
             parts.push(name);
             match shared.len() {
                 0 => {
@@ -567,6 +622,30 @@ pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> 
                 }
             }
             parts.extend(trailing(&item.reals, true));
+        }
+        // SURFACE_CURVE / SEAM_CURVE (`RWStepGeom_RWSurfaceCurve`):
+        // name, curve_3d, associated_geometry LIST[1:2], master_representation.
+        // MakeStepEdge seeds `($,$)`; MakeStepFace fills PCURVE slots later.
+        "SURFACE_CURVE" | "SEAM_CURVE" => {
+            parts.push(name);
+            if let Some(&c) = shared.first() {
+                parts.push(format!("#{c}"));
+            } else {
+                parts.push("$".into());
+            }
+            if shared.len() > 1 {
+                let mut slots: Vec<String> = shared[1..]
+                    .iter()
+                    .map(|s| format!("#{s}"))
+                    .collect();
+                while slots.len() < 2 {
+                    slots.push("$".into());
+                }
+                parts.push(format!("({})", slots.join(",")));
+            } else {
+                parts.push("($,$)".into());
+            }
+            parts.push(".PCURVE_S1.".into());
         }
         // name + SET/LIST of entities
         "EDGE_LOOP"
@@ -663,17 +742,19 @@ pub fn make_geom_rep_context_with_units() -> Arc<StepGeomItem> {
         StepGeomItem::new("DIMENSIONAL_EXPONENTS")
             .with_args(vec!["0.,0.,0.,1.,0.,0.,0.".into()]),
     );
-    // WriteCtx `emit_si_units`: SI_UNIT(#dim,*,.METRE./.RADIAN.)
-    let mut len_unit = StepGeomItem::new("SI_UNIT");
+    // Match WriteCtx / data/Cylinder.step / Shape-1.step: milli-metre cascade
+    // so LengthFactor=1 on read. Bare SI_UNIT(*,.METRE.) yields factor 1000.
+    // Emit LENGTH_UNIT complex (not a lone SI_UNIT) so ComputeFactors sees it.
+    let mut len_unit = StepGeomItem::new("COMPLEX_INSTANCE");
     len_unit.refs = vec![len_dim];
-    len_unit.args = vec!["#1".into(), "*".into(), ".METRE.".into()];
+    len_unit.args = vec!["(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))".into()];
     let len_unit = Arc::new(len_unit);
-    let mut ang_unit = StepGeomItem::new("SI_UNIT");
+    let mut ang_unit = StepGeomItem::new("COMPLEX_INSTANCE");
     ang_unit.refs = vec![ang_dim];
-    ang_unit.args = vec!["#1".into(), "*".into(), ".RADIAN.".into()];
+    ang_unit.args = vec!["(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))".into()];
     let ang_unit = Arc::new(ang_unit);
 
-    let body = "(GEOMETRIC_REPRESENTATION_CONTEXT('','',3) \
+    let body = "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
                 GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2)) \
                 REPRESENTATION_CONTEXT('',''))"
         .to_string();

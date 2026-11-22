@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::if_select::graph::EntityId;
+use crate::if_select::interface::SharedModelTable;
 use crate::transfer::actor::ActorOfFinderProcess;
 use crate::transfer::binder::{BinderHandle, SimpleBinderOfTransient};
 use crate::transfer::finder::{FinderHandle, ShapeMapper, TransientMapper};
@@ -56,17 +57,21 @@ impl ActorOfFinderProcess for ActorWrite {
         if !(0..=1).contains(&mode) {
             return None;
         }
-        if fp.model().is_none() {
+        let Some(model) = fp.model() else {
             return None;
-        }
+        };
         if let Some(shmap) = start.as_any().downcast_ref::<ShapeMapper>() {
             let shape = shmap.value();
-            // BR0 / BR1 TransferShape — bind placeholder entity id; full
-            // BRepToIGES lives in `crate::iges`.
-            let ent: EntityId = shape.shape_id() as EntityId;
+            // BR0 / BR1 TransferShape (`cxx:70-140`): BRepToIGES then
+            // `Model()->AddWithRefs(ent)`. Prefer SharedModelTable (E9);
+            // fall back to root-DE-only when the session still holds EmptyModel.
+            let ent = if let Some(table) = model.as_any().downcast_ref::<SharedModelTable>() {
+                crate::iges::transfer_shape_add_with_refs(shape, mode, table)?
+            } else {
+                crate::iges::transfer_shape_root_de(shape, mode)?
+            };
             let binder = SimpleBinderOfTransient::new();
-            binder.set_result(Arc::new(ent));
-            let _ = mode;
+            binder.set_result(Arc::new(ent as EntityId));
             return Some(binder);
         }
         if start.as_any().downcast_ref::<TransientMapper>().is_some() {

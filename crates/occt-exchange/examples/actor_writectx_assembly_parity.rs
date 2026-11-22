@@ -16,7 +16,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use occt_core::gp::{GpPnt, GpTrsf, GpVec};
+use occt_core::gp::{GpAx1, GpDir, GpPnt, GpTrsf, GpVec};
+use std::f64::consts::FRAC_PI_2;
 use occt_core::toploc::TopLocLocation;
 use occt_exchange::if_select::enums::ReturnStatus;
 use occt_exchange::step::control::{StepModelType, StepWriteParams, Writer};
@@ -609,6 +610,154 @@ fn main() {
 
     // WriteCtx assembly path: read_step_assembly recovers pre-write tree/trsf.
     check_roundtrip_assembly(&asm, &writectx, "WriteCtx", &mut bad);
+
+    // A1: Asm → SubAsm → Part two-level NAUO chain + cumulative translation.
+    {
+        println!("=== A1 nested Asm→SubAsm→Part ===");
+        let part = BRepPrimBox::make_box(1.0, 1.0, 1.0).solid.0.clone();
+        let mut tr_sub = GpTrsf::identity();
+        tr_sub.set_translation_vec(&GpVec::new(3.0, 0.0, 0.0));
+        let mut tr_part = GpTrsf::identity();
+        tr_part.set_translation_vec(&GpVec::new(7.0, 0.0, 0.0));
+        let nested = StepAssembly {
+            name: "Asm".into(),
+            products: vec![
+                ("SubAsm".into(), TopoBuilder::new().make_compound_of(&[]).0),
+                ("PartLeaf".into(), part),
+            ],
+            children: vec![
+                (
+                    "Asm".into(),
+                    vec![AssemblyOccurrence::placed("SubAsm", tr_sub.clone())],
+                ),
+                (
+                    "SubAsm".into(),
+                    vec![AssemblyOccurrence::placed("PartLeaf", tr_part.clone())],
+                ),
+            ],
+        };
+        match write_step_assembly_with_scaling_trsf(&nested) {
+            Ok(step) => {
+                let ha = type_hist(&step);
+                let nauo = *ha.get("NEXT_ASSEMBLY_USAGE_OCCURRENCE").unwrap_or(&0);
+                let idt = *ha.get("ITEM_DEFINED_TRANSFORMATION").unwrap_or(&0);
+                if nauo >= 2 && idt >= 2 {
+                    println!("OK a1 NAUO={nauo} IDT={idt}");
+                } else {
+                    bad += 1;
+                    println!("BAD a1 NAUO={nauo} IDT={idt} (expect >=2 each)");
+                }
+                let got = read_step_assembly(&step);
+                match got {
+                    Ok(a) => {
+                        let root_kids = a
+                            .children
+                            .iter()
+                            .find(|(p, _)| p == "Asm")
+                            .map(|(_, k)| k.as_slice())
+                            .unwrap_or(&[]);
+                        let sub_kids = a
+                            .children
+                            .iter()
+                            .find(|(p, _)| p == "SubAsm")
+                            .map(|(_, k)| k.as_slice())
+                            .unwrap_or(&[]);
+                        let sub_ok = root_kids.iter().any(|o| o.name == "SubAsm");
+                        let leaf_ok = sub_kids.iter().any(|o| {
+                            o.name == "PartLeaf"
+                                && o.trsf
+                                    .as_ref()
+                                    .map(|t| (t.translation_part().x() - 7.0).abs() < 1.0e-6)
+                                    .unwrap_or(false)
+                        });
+                        if sub_ok && leaf_ok {
+                            println!("OK a1 read tree Asm→SubAsm→PartLeaf trsf x=7");
+                        } else {
+                            bad += 1;
+                            println!("BAD a1 read tree sub_ok={sub_ok} leaf_ok={leaf_ok}");
+                        }
+                    }
+                    Err(e) => {
+                        bad += 1;
+                        println!("BAD a1 read_step_assembly: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                bad += 1;
+                println!("BAD a1 write: {e}");
+            }
+        }
+    }
+
+    // A2: rotation 90° about Z + non-uniform scale via CTO (scaling.trsf ON).
+    {
+        println!("=== A2 rotation+scale CARTESIAN_TRANSFORMATION ===");
+        let part = BRepPrimBox::make_box(1.0, 1.0, 1.0).solid.0.clone();
+        let mut tr_rot = GpTrsf::identity();
+        tr_rot
+            .set_rotation_ax1(
+                &GpAx1::new(
+                    GpPnt::new(0.0, 0.0, 0.0),
+                    GpDir::new(0.0, 0.0, 1.0).unwrap(),
+                ),
+                FRAC_PI_2,
+            )
+            .expect("rot");
+        let mut tr_scale = GpTrsf::identity();
+        tr_scale
+            .set_scale(&GpPnt::new(0.0, 0.0, 0.0), 2.0)
+            .expect("scale");
+        let asm2 = StepAssembly {
+            name: "AsmRot".into(),
+            products: vec![
+                ("PartRot".into(), part.clone()),
+                ("PartScale".into(), part),
+            ],
+            children: vec![(
+                "AsmRot".into(),
+                vec![
+                    AssemblyOccurrence::placed("PartRot", tr_rot),
+                    AssemblyOccurrence::placed("PartScale", tr_scale),
+                ],
+            )],
+        };
+        match write_step_assembly_with_scaling_trsf(&asm2) {
+            Ok(step) => {
+                let ents = entity_map(&step);
+                let cto = entities_of_type(&ents, "CARTESIAN_TRANSFORMATION_OPERATOR_3D");
+                let idt = entities_of_type(&ents, "ITEM_DEFINED_TRANSFORMATION");
+                if !cto.is_empty() && !idt.is_empty() {
+                    println!(
+                        "OK a2 CTO={} IDT={} (rotation IDT + scale CTO)",
+                        cto.len(),
+                        idt.len()
+                    );
+                } else {
+                    bad += 1;
+                    println!("BAD a2 CTO={} IDT={}", cto.len(), idt.len());
+                }
+                // CTO scale OwnParams last real == 0.5 (inverse of 2).
+                let mut scale_ok = false;
+                for (_, body) in &cto {
+                    if let Some(g) = cto_geom(&ents, body) {
+                        if g.contains("s=0.5") {
+                            scale_ok = true;
+                            println!("OK a2 CTO geom {g}");
+                        }
+                    }
+                }
+                if !scale_ok {
+                    bad += 1;
+                    println!("BAD a2 CTO missing s=0.5");
+                }
+            }
+            Err(e) => {
+                bad += 1;
+                println!("BAD a2 write: {e}");
+            }
+        }
+    }
 
     // Restore shared actor defaults for other examples in the same process.
     writer.actor().set_group_mode(0);

@@ -97,6 +97,7 @@ pub(in crate::shhealing) fn fix_small_one(
     precsmall: f64,
     lockvtx: bool,
     num: usize,
+    context: Option<&crate::shape_fix_compose_shell::SharedReShape>,
 ) -> bool {
     let nb = wire_edges_nb(wire);
     // `cxx:1407-1417`: `!IsLoaded() || NbEdges() <= 1`, then the null analyzer
@@ -116,13 +117,15 @@ pub(in crate::shhealing) fn fix_small_one(
     if check.done2 && lockvtx {
         return false;
     }
-    // `cxx:1449-1456`: `Context()->Remove(WireData()->Edge(n))` then
-    // `WireData()->Remove(n)`, plus the `FixAdvWire.FixSmall.MSG0` warning.
-    // UNPORTED: this port has no `ShapeBuild_ReShape` context at read time, so
-    // only the wire removal is applied (same convention as `fix_degenerated`);
-    // `SendWarning` needs `Message_Msg`, which is not ported either.
+    // `cxx:1459-1467`: `Context()->Remove(WireData()->Edge(n))` then
+    // `WireData()->Remove(n)`. `SendWarning` / `Message_Msg` is unported.
+    if let Some(ctx) = context {
+        if let Some(e) = edges_of_wire(wire).get(n - 1) {
+            ctx.remove(&e.0);
+        }
+    }
     wire_remove_edge(wire, n);
-    // `cxx:1459-1468`: `FixConnected(n <= NbEdges() ? n : 1, precsmall)` when the
+    // `cxx:1469-1479`: `FixConnected(n <= NbEdges() ? n : 1, precsmall)` when the
     // removed edge had two distinct vertices. A `FAIL` there only sets `FAIL3`
     // in `myLastFixStatus`, which the driver ignores, so the result is dropped.
     if check.done2 {
@@ -139,12 +142,16 @@ pub(in crate::shhealing) fn fix_small_one(
 /// "-1" (`STEPControl_Controller.cxx:233`), so with `myTopoMode` true on the
 /// face path (`ShapeFix_Shape.cxx:200`) the pass runs on every read-in wire,
 /// with `lockvtx = !myTopoMode || !ReorderOK` and `precsmall = MinTolerance()`.
+///
+/// `context` is `ShapeFix_Wire::Context()` (`cxx:1460-1463`); pass `None` when
+/// the caller has no `ShapeBuild_ReShape` (same as OCCT's null-context guard).
 pub fn fix_small_all(
     wire: &mut Wire,
     face: &Face,
     precision: f64,
     precsmall: f64,
     lockvtx: bool,
+    context: Option<&crate::shape_fix_compose_shell::SharedReShape>,
 ) -> bool {
     // `cxx:546-550`: `for (int i = NbEdges(); i > 0; i--)`. `i` is initialised
     // only once, so after a removal the following indices address the shrunken
@@ -152,7 +159,7 @@ pub fn fix_small_all(
     let mut done = false;
     let mut i = wire_edges_nb(wire);
     while i > 0 {
-        done |= fix_small_one(wire, face, precision, precsmall, lockvtx, i);
+        done |= fix_small_one(wire, face, precision, precsmall, lockvtx, i, context);
         i -= 1;
     }
     done

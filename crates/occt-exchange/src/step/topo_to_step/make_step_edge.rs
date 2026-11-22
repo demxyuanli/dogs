@@ -123,8 +123,28 @@ impl MakeStepEdge {
             return;
         };
 
-        // GeomToStep_MakeCurve (`cxx:260-261`): null geometry when not done.
-        let curve_item = emit_edge_curve_geom(a_edge, factors);
+        // GeomToStep_MakeCurve (`cxx:260-261`): null geometry when not done;
+        // `cxx:263-309` synthesizes from pcurve when 3d is absent.
+        let mut curve_item = emit_edge_curve_geom(a_edge, a_tool, factors);
+
+        // `MakeStepEdge.cxx:332-353`: when `PCurveMode() != 0`, wrap the 3d
+        // curve in `SURFACE_CURVE` / `SEAM_CURVE` with an empty associated
+        // geometry array (filled later by MakeStepFace). Master is
+        // `pscrPcurveS1`.
+        if a_tool.pcurve_mode() != 0 {
+            if let Some(c3d) = curve_item.take() {
+                let ty = if is_seam {
+                    "SEAM_CURVE"
+                } else {
+                    "SURFACE_CURVE"
+                };
+                // Refs only: format_step_geom_entity pads associated_geometry
+                // to `($,$)`; MakeStepFace pushes PCURVE refs into slots.
+                let mut sc = StepGeomItem::new(ty);
+                sc.push_ref(c3d);
+                curve_item = Some(Arc::new(sc));
+            }
+        }
 
         let mut ec = StepGeomItem::new("EDGE_CURVE");
         ec.push_ref(v1);
@@ -133,12 +153,6 @@ impl MakeStepEdge {
             ec.push_ref(c);
         }
         ec.reals.push(1.0); // same_sense .T.
-
-        // Seam edges stay `EDGE_CURVE` in the physical file. OCCT's
-        // `StepGeom_SeamCurve` is a SELECT enrichment with two pcurves; emitting
-        // a bare `SEAM_CURVE(...)` with EDGE_CURVE arity is not valid STEP and
-        // breaks cone/cylinder viewers. Full SeamCurve OwnParams is UNPORTED.
-        let _ = is_seam;
 
         let item = Arc::new(ec);
         a_tool.bind(&a_edge.0, item.clone());
@@ -162,13 +176,62 @@ impl MakeStepEdge {
     }
 }
 
-fn emit_edge_curve_geom(edge: &Edge, factors: &StepDataFactors) -> Option<Arc<StepGeomItem>> {
+fn emit_edge_curve_geom(
+    edge: &Edge,
+    a_tool: &Tool,
+    factors: &StepDataFactors,
+) -> Option<Arc<StepGeomItem>> {
     if BRepTool::is_degenerated(edge) {
         return None;
     }
-    let curve = BRepTool::edge_curve(edge)?;
-    let mk = MakeCurve::from_curve(curve.as_ref(), factors);
-    mk.value()
+    if let Some(curve) = BRepTool::edge_curve(edge) {
+        let mk = MakeCurve::from_curve(curve.as_ref(), factors);
+        return mk.value();
+    }
+    // `MakeStepEdge.cxx:263-309`: synthesize from pcurve on CurrentFace.
+    emit_curve_from_pcurve(edge, a_tool, factors)
+}
+
+/// `MakeStepEdge.cxx:274-308` — plane+line → LINE; else degree-1 BSpline Nbpt=21.
+fn emit_curve_from_pcurve(
+    edge: &Edge,
+    a_tool: &Tool,
+    factors: &StepDataFactors,
+) -> Option<Arc<StepGeomItem>> {
+    use occt_geom::bspline_curve::GeomBSplineCurve;
+    use occt_topo::boptools_2d::curve_on_surface_oriented;
+
+    const NBPT: usize = 21;
+    let face = a_tool.current_face()?;
+    let surf = BRepTool::face_surface(face)?;
+    let (c2d, u1, u2) = curve_on_surface_oriented(edge, face, false)?;
+    if surf.gp_pln().is_some() && c2d.gp_lin2d().is_some() {
+        let p1 = {
+            let uv = c2d.d0(u1);
+            surf.value(uv.x(), uv.y())
+        };
+        let p2 = {
+            let uv = c2d.d0(u2);
+            surf.value(uv.x(), uv.y())
+        };
+        let dir = occt_core::gp::GpDir::from_vec(&occt_core::gp::GpVec::from_pnts(&p1, &p2))
+            .unwrap_or_else(|_| occt_core::gp::GpDir::default_dir());
+        let line = occt_geom::line::GeomLine::new(occt_core::gp::GpLin::from_pnt_dir(p1, dir));
+        return MakeCurve::from_curve(&line, factors).value();
+    }
+    let mut poles = Vec::with_capacity(NBPT);
+    let mut knots = Vec::with_capacity(NBPT);
+    let mut mults = vec![1i32; NBPT];
+    for i in 0..NBPT {
+        let u = u1 + (i as f64) * (u2 - u1) / ((NBPT - 1) as f64);
+        let uv = c2d.d0(u);
+        poles.push(surf.value(uv.x(), uv.y()));
+        knots.push(u);
+    }
+    mults[0] = 2;
+    mults[NBPT - 1] = 2;
+    let bs = GeomBSplineCurve::from_poles_knots_mults(poles, knots, mults, 1).ok()?;
+    MakeCurve::from_curve(&bs, factors).value()
 }
 
 fn find_typed_edge(fp: &FinderProcess, shape: &TopoShape) -> Option<Arc<StepGeomItem>> {

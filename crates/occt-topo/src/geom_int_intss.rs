@@ -156,7 +156,10 @@ impl IntSS {
             PatchIntersection::prepare_surfaces(hs1, &dom1, hs2, &dom2, tol)
         };
 
+        // `cxx:151-157`: when `myIntersector.IsDone()`, always `MakeCurve` for
+        // every line — no `TangentFaces` gate (that flag is still recorded).
         let mut inter = PatchIntersection::new();
+        let mut last_done = false;
         for a_hs1 in &a_vec_hs1 {
             for a_hs2 in &a_vec_hs2 {
                 let a_dom1 = TopolTool::from_surface(a_hs1.as_ref());
@@ -175,14 +178,6 @@ impl IntSS {
                 if Arc::ptr_eq(a_hs1, a_hs2) {
                     // `cxx:130-132`: `myIntersector.Perform(aHS1, aDom1, TolArc, TolTang)`.
                     inter.perform_self(a_hs1.as_ref(), &a_dom1, tol_arc, tol_tang);
-                    if inter.is_done() {
-                        self.tangent_faces = inter.tangent_faces();
-                        if !inter.tangent_faces() {
-                            for line in inter.lines() {
-                                self.make_curve(line, approx, approx_s1, approx_s2, tol);
-                            }
-                        }
-                    }
                 } else if !use_start {
                     // `cxx:134-136`.
                     inter.perform(
@@ -193,14 +188,6 @@ impl IntSS {
                         tol_arc,
                         tol_tang,
                     );
-                    if inter.is_done() {
-                        self.tangent_faces = inter.tangent_faces();
-                        if !inter.tangent_faces() {
-                            for line in inter.lines() {
-                                self.make_curve(line, approx, approx_s1, approx_s2, tol);
-                            }
-                        }
-                    }
                 } else {
                     // `cxx:138-147`.
                     let st1 = a_dom1.classify(GpPnt2d::new(u1, v1), tol);
@@ -220,19 +207,20 @@ impl IntSS {
                             tol_arc,
                             tol_tang,
                         );
-                        if inter.is_done() {
-                            self.tangent_faces = inter.tangent_faces();
-                            if !inter.tangent_faces() {
-                                for line in inter.lines() {
-                                    self.make_curve(line, approx, approx_s1, approx_s2, tol);
-                                }
-                            }
-                        }
+                    }
+                }
+
+                // `cxx:151-157` + `IsDone` = last `myIntersector.IsDone()` (`lxx:86-88`).
+                last_done = inter.is_done();
+                if inter.is_done() {
+                    self.tangent_faces = inter.tangent_faces();
+                    for line in inter.lines() {
+                        self.make_curve(line, approx, approx_s1, approx_s2, tol);
                     }
                 }
             }
         }
-        self.done = true;
+        self.done = last_done;
     }
 
     /// `GeomInt_IntSS::MakeCurve`.

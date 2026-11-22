@@ -34,12 +34,8 @@
 //! - `BuildEdges` / `BuildEdges(HDS)` (`BuildEdges.cxx:38-218`): see
 //!   `build_edges.rs`.
 //!
-//! UNPORTED, with their OCCT location:
-//! - Every `KPart*` / `KP*` member (`TopOpeBRepBuild_KPart.cxx:1-2670`,
-//!   including `FindIsKPart` `:111-166` and `MergeKPart` `:176-220`).
-//! - Every `G*` member (`TopOpeBRepBuild_GTool.cxx` and the `G*` files),
-//!   `End` (`End.cxx:45-125`), `Section*` (`Section.cxx:1-247`),
-//!   `SplitSectionEdge` (`Section.cxx:928-1248`).
+//! KPart / G* / End / Section families live in the sibling modules under
+//! `builder/` (`k_part/`, `end.rs`, `section_edge*.rs`, `grid_*.rs`, …).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};

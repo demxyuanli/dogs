@@ -104,22 +104,16 @@ pub(super) fn offset_convex_polyhedron(shape: &TopoShape, faces: &[Face], distan
     }
 }
 
-/// Offset a shell or solid. Convex planar-face shapes (boxes, prisms) are
-/// rebuilt by intersecting the offset face planes; a single curved face (a
-/// sphere) offsets in place. Other shapes return an error rather than a
-/// broken result.
+/// Offset a shell or solid.
 ///
-/// UNPORTED (registered by P045 / T999): the general offset lives in
-/// `BRepOffset_MakeOffset::MakeOffsetShape` (`BRepOffset_MakeOffset.cxx:837-1082`),
-/// driven by `BuildOffsetByInter` (`:1277-1824`, the iterative 3-D/2-D
-/// intersection of the offset images with `Intersection3D` `:2855-2940`,
-/// `Intersection2D` `:2941-2990`, `MakeLoops` `:2991-3058`) and
-/// `BuildOffsetByArc` (`:1893-2153`), then welded by `MakeMissingWalls`
-/// (`:3148-3690`) / `MakeShells` (`:3691-3793`) / `MakeSolid` (`:3794-3895`).
-/// None of that is ported here: `offset_convex_polyhedron` reconstructs the
-/// result by intersecting the offset planes of a convex planar-face solid, and
-/// a non-convex or curved input is rejected with `Err` instead of being run
-/// through the OCCT algorithm. No heuristic substitutes the missing branch.
+/// Fast paths (kept for the existing G4/offset gate instances):
+/// - convex planar polyhedra via [`offset_convex_polyhedron`];
+/// - a single face via [`offset_face`].
+///
+/// Everything else goes through
+/// [`crate::brep_offset_api_make_offset_shape::BRepOffsetApiMakeOffsetShape::perform_by_join`]
+/// (`BRepOffsetAPI_MakeOffsetShape.cxx:29-53` → `MakeOffsetShape`
+/// `BRepOffset_MakeOffset.cxx:837-1082`), matching the OCCT public API.
 pub fn offset_shell(shape: &TopoShape, distance: f64) -> Result<TopoShape, String> {
     let faces = faces_of(shape);
     if faces.is_empty() {
@@ -145,5 +139,29 @@ pub fn offset_shell(shape: &TopoShape, distance: f64) -> Result<TopoShape, Strin
         }
         return Ok(shell.into());
     }
-    Err("offset_shell: non-convex or curved offset unsupported".into())
+
+    // `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` defaults
+    // (`hxx:109-116`): Skin, Inter=false, SelfInter=false, Join=Arc,
+    // RemoveIntEdges=false; Tol = Confusion.
+    let mut api =
+        crate::brep_offset_api_make_offset_shape::BRepOffsetApiMakeOffsetShape::new();
+    api.perform_by_join(
+        shape,
+        distance,
+        occt_core::precision::CONFUSION,
+        Mode::Skin,
+        false,
+        false,
+        occt_core::kernel::geomabs::JoinType::Arc,
+        false,
+    );
+    if !api.is_done() {
+        return Err(format!(
+            "offset_shell: MakeOffsetShape failed ({:?})",
+            api.make_offset().error()
+        ));
+    }
+    api.shape()
+        .cloned()
+        .ok_or_else(|| "offset_shell: MakeOffsetShape produced no shape".to_string())
 }

@@ -120,12 +120,10 @@ impl FacesFiller {
 
     /// `VP_PositionOnR(L)` (`cxx:466-555`).
     ///
-    /// The `BRepAdaptor_Curve2d` arm (`cxx:479-491`) and the 2D projection of
-    /// `FUN_projPonL` (`TopOpeBRep_FacesFiller.cxx:59-70`) are UNPORTED: they
-    /// need `FC2D_HasC3D`'s p-curve build plus `FUN_tool_projPonC2D`
-    /// (`TopOpeBRepTool_PROJECT.cxx:146-224`). A restriction arc without a 3D
-    /// curve is therefore treated as `isline = false` and its points are
-    /// unkept, which is the `VP.ChangeKeep(false)` arm of `cxx:532-535`.
+    /// `cxx:473-491`: `FC2D_HasC3D` selects `FUN_tool_line` on the 3D curve or
+    /// `BRepAdaptor_Curve2d::GetType() == GeomAbs_Line` on the restriction
+    /// p-curve. Projection without a 3D curve uses `FUN_tool_projPonC2D`
+    /// (`PROJECT.cxx:146-222`) via [`fun_proj_pon_l`].
     fn vp_position_on_r(
         &mut self,
         facint: &mut FacesIntersector,
@@ -147,13 +145,21 @@ impl FacesFiller {
             .cloned()
             .ok_or_else(|| "TopOpeBRep_FacesFiller::VP_PositionOnR : no arc".to_string())?;
 
-        let isline = match crate::brep_tool::BRepTool::edge_curve(&crate::shape::Edge(
-            earc.clone(),
-        )) {
-            Some(c) => crate::topopebrep::tool::geometry::fun_tool_line(c.as_ref()),
-            // UNPORTED: `BRepAdaptor_Curve2d::GetType() == GeomAbs_Line`
-            // (`cxx:480-491`); see the note above.
-            None => false,
+        // `cxx:473-491`
+        let isline = if crate::topopebrep::tool::c2d::fc2d_has_c3d(&earc) {
+            crate::brep_tool::BRepTool::edge_curve(&crate::shape::Edge(earc.clone()))
+                .map(|c| crate::topopebrep::tool::geometry::fun_tool_line(c.as_ref()))
+                .unwrap_or(false)
+        } else {
+            let face = facint.face(e_si)?;
+            let bac2d = crate::brep_adaptor_curve2d::Curve2dAdaptor::of_edge_face(
+                &crate::shape::Edge(earc.clone()),
+                face,
+            );
+            bac2d
+                .curve()
+                .map(|c| crate::topopebrep::tool::geometry::fun_tool_line_2d(c.as_ref()))
+                .unwrap_or(false)
         };
 
         let nb = facint.change_line(index).nb_v_point();
@@ -414,26 +420,39 @@ impl FacesFiller {
 
 /// `FUN_projPonL(P, L, FF, paramL)` (`TopOpeBRep_FacesFiller.cxx:45-74`).
 ///
-/// The 3D arm projects on `BRepAdaptor_Curve(E)`; the 2D arm
-/// (`BRepAdaptor_Curve2d` + `FUN_tool_projPonC2D`) is UNPORTED — see
-/// [`FacesFiller::vp_position_on_r`] — and answers `None`, i.e. the
-/// `paramLdef = false` arm of `cxx:56`.
+/// `FC2D_HasC3D` (`cxx:51`) selects `FUN_tool_projPonC` on
+/// `BRepAdaptor_Curve(E)`, else `FUN_tool_projPonC2D` on
+/// `BRepAdaptor_Curve2d(E, Face(Esi))` (`cxx:58-69`).
 fn fun_proj_pon_l(
     p: &GpPnt,
     facint: &mut FacesIntersector,
     index: i32,
 ) -> Result<Option<f64>, String> {
+    let e_si = {
+        let l = facint.change_line(index);
+        if l.arc_is_edge(1) {
+            1
+        } else {
+            2
+        }
+    };
     let e = facint
         .change_line(index)
         .arc()
         .cloned()
         .ok_or_else(|| "TopOpeBRep_FacesFiller::FUN_projPonL : no arc".to_string())?;
     let e = crate::shape::Edge(e);
-    if crate::brep_tool::BRepTool::edge_curve(&e).is_none() {
-        // UNPORTED: `FUN_tool_projPonC2D` (`TopOpeBRepTool_PROJECT.cxx:146-224`).
-        return Ok(None);
+    if crate::topopebrep::tool::c2d::fc2d_has_c3d(&e.0) {
+        let bac = crate::topopebrep::tool::adaptor::CurveAdaptor::of_edge(&e);
+        return Ok(
+            crate::topopebrep::tool::project_curve::fun_tool_proj_pon_c(p, &bac)
+                .map(|(par, _dist)| par),
+        );
     }
-    let bac = crate::topopebrep::tool::adaptor::CurveAdaptor::of_edge(&e);
-    Ok(crate::topopebrep::tool::project_curve::fun_tool_proj_pon_c(p, &bac)
-        .map(|(par, _dist)| par))
+    let face = facint.face(e_si)?;
+    let bac2d = crate::brep_adaptor_curve2d::Curve2dAdaptor::of_edge_face(&e, face);
+    Ok(
+        crate::topopebrep::tool::project_curve::fun_tool_proj_pon_c2d(p, &bac2d)
+            .map(|(par, _dist)| par),
+    )
 }

@@ -217,26 +217,51 @@ pub(crate) fn fixshape(ctx: &mut ShapeProcessShapeContext) -> bool {
     params.fix_edge_same_parameter_mode = ctx.integer_val("FixEdgeSameParameterMode", -1);
     params.fix_notched_edges_mode = ctx.integer_val("FixNotchedEdgesMode", -1);
     params.fix_tail_mode = ctx.integer_val("FixTailMode", 0);
-    // MaxTailAngle / MaxTailWidth stored as ints in ShapeFixParameters.
-    params.max_tail_angle = ctx.real_val("MaxTailAngle", 0.0) as i32;
-    params.max_tail_width = ctx.real_val("MaxTailWidth", -1.0) as i32;
+    // `OperLibrary.cxx:860-861`: RealVal degrees / width — keep as f64 through
+    // WireFixModes; ShapeFixParameters still stores truncated FixMode-ish ints.
+    let max_tail_angle_deg = ctx.real_val("MaxTailAngle", 0.0);
+    let max_tail_width = ctx.real_val("MaxTailWidth", -1.0);
+    params.max_tail_angle = max_tail_angle_deg as i32;
+    params.max_tail_width = max_tail_width as i32;
     params.fix_self_intersecting_edge_mode = ctx.integer_val("FixSelfIntersectingEdgeMode", -1);
     params.fix_intersecting_edges_mode = ctx.integer_val("FixIntersectingEdgesMode", -1);
     params.fix_non_adjacent_intersecting_edges_mode =
         ctx.integer_val("FixNonAdjacentIntersectingEdgesMode", -1);
 
-    // TailMode==1 two-pass (`cxx:868-884`): first pass with FixTailMode=0, then
-    // FixTailMode=1. The port's ShapeFixShape takes modes from parameters at
-    // construction; run once with the configured modes.
+    let fix_tail_mode = params.fix_tail_mode;
+    // TailMode==1 two-pass (`cxx:868-884`): first pass FixTailMode=0, then =1.
+    if fix_tail_mode == 1 {
+        let mut pass0 = params.clone();
+        pass0.fix_tail_mode = 0;
+        let mut sfs = ShapeFixShape::with_parameters(&result, &pass0);
+        sfs.fix_shell_tool()
+            .set_non_manifold_flag(ctx.is_non_manifold());
+        sfs.set_precision(params.tolerance_3d);
+        sfs.set_min_tolerance(params.min_tolerance_3d);
+        sfs.set_max_tolerance(params.max_tolerance_3d);
+        sfs.wire_modes_mut()
+            .set_max_tail_angle_deg(max_tail_angle_deg);
+        sfs.wire_modes_mut().max_tail_width = max_tail_width;
+        let _ = sfs.perform();
+        let mid = sfs.shape().clone();
+        if !is_same(&mid, &result) {
+            ctx.set_result(mid);
+        }
+    }
+
+    let Some(result) = super::apply_modifier::require_result(ctx) else {
+        return false;
+    };
     let mut sfs = ShapeFixShape::with_parameters(&result, &params);
     // `cxx:822-824`: FixFaceMode / SetNonManifoldFlag / FixOrientationMode.
-    // NonManifold is not a FixShape.* IntegerVal key; it comes from the
-    // ShapeProcess context (`XSAlgo_ShapeProcessor.cxx:98-102`).
     sfs.fix_shell_tool()
         .set_non_manifold_flag(ctx.is_non_manifold());
     sfs.set_precision(params.tolerance_3d);
     sfs.set_min_tolerance(params.min_tolerance_3d);
     sfs.set_max_tolerance(params.max_tolerance_3d);
+    sfs.wire_modes_mut()
+        .set_max_tail_angle_deg(max_tail_angle_deg);
+    sfs.wire_modes_mut().max_tail_width = max_tail_width;
     let _ = sfs.perform();
     let out = sfs.shape().clone();
     if !is_same(&out, &result) {

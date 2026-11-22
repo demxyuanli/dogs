@@ -24,28 +24,35 @@
 //! follows a re-orientation in OCCT reads the clone here.
 //!
 //! UNPORTED:
-//! - the `Geom_RectangularTrimmedSurface` window widening (`cxx:706-733`):
-//!   `hrts->SetTrim` mutates the surface shared by every new face of this
-//!   call, and the port keeps surfaces immutable behind `Arc<dyn Surface>`
-//!   (`GeomRectangularTrimmedSurface::set_trim_uv` needs `&mut self`). No
-//!   branch is substituted.
 //! - the `OCCT_DEBUG` traces (`cxx:370-381`, `:652-655`, `:739-748`).
 //!
-//! The `GF2D_CurveOnSurface(newEdge, newFace, f2, l2, tolpc, theUFront = true)`
-//! overload (`cxx:471`) is reached through the port's get-or-build
-//! [`crate::boptools_2d::make_2d`], which has no `theUFront` switch; the
-//! tolerance `max(tolE, tolpc)` of `BRep_Builder::UpdateEdge` is not stored,
-//! because the port's p-curve side table keeps no per-curve tolerance.
+//! `cxx:706-733` widens a shared `Geom_RectangularTrimmedSurface` via
+//! `SetTrim`. The port cannot mutate through `Arc<dyn Surface>`; it rebuilds
+//! a widened RTS, rebinds it on `newFace` with [`GeometryRegistry::set_face`],
+//! and updates the loop-local `Surf` handle so later faces of the same call
+//! see the widened window (same shared-handle effect as OCCT).
+//!
+//! `cxx:464-478` uses `FC2D_HasCurveOnSurface` then
+//! `FC2D_CurveOnSurface(..., trim3d = true)` and
+//! `UpdateEdge(..., max(tolE, tolpc))` — see the body of
+//! [`Builder::g_fabumake_faces`].
 
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use occt_geom::rectangular_trimmed::GeomRectangularTrimmedSurface;
+use occt_geom::surface::Surface;
 
 use crate::abs::{Orientation, ShapeType};
-use crate::boptools_2d;
 use crate::brep_tool::BRepTool;
 use crate::builder::TopoBuilder;
 use crate::shape::{Compound, Edge, Face, TopoShape, Wire};
+use crate::tgeometry::{FaceGeom, GeometryRegistry};
 use crate::topo_tools::{explorer_shapes, is_same, shape_map_key, ShapeMapKey};
 use crate::topopebrep::build::face_builder::map_shapes_and_ancestors_ordered;
+use crate::topopebrep::tool::c2d::{
+    fc2d_curve_on_surface, fc2d_has_curve_on_surface,
+};
 use crate::topopebrep::tool::purge::fun_tool_closed_w;
 
 use super::super::face_builder::FaceBuilder;
@@ -61,7 +68,7 @@ impl Builder {
         m_wis_old: &mut HashMap<ShapeMapKey, i32>,
     ) {
         // `cxx:386-395`: `Surf = BRep_Tool::Surface(FF, Loc)`
-        let surf = BRepTool::face_surface_world(&Face(ff.clone()));
+        let mut surf = BRepTool::face_surface_world(&Face(ff.clone()));
         // `cxx:398`
         let tol_ff = BRepTool::face_tolerance(&Face(ff.clone()));
         let td_f = ff.clone();
@@ -116,22 +123,31 @@ impl Builder {
                             ne_external += 1;
                         }
 
-                        // `cxx:464-478`
-                        if !boptools_2d::has_curve_on_surface(
-                            &Edge(new_edge.clone()),
-                            &Face(new_face.clone()),
-                        ) {
-                            // `cxx:472` throws `Standard_ProgramError` on a null
-                            // p-curve; the edge is left without one here.
-                            if let Ok(c2d) = boptools_2d::make_2d(
-                                &Edge(new_edge.clone()),
-                                &Face(new_face.clone()),
-                            ) {
-                                let _ = boptools_2d::attach_existing_pcurve(
-                                    &Edge(new_edge.clone()),
-                                    &Face(new_face.clone()),
-                                    c2d,
-                                );
+                        // `cxx:464-478`: `FC2D_HasCurveOnSurface` then
+                        // `FC2D_CurveOnSurface(..., trim3d=true)` and
+                        // `UpdateEdge(E, C2D, F, max(tolE, tolpc))`.
+                        if !fc2d_has_curve_on_surface(&new_edge, &new_face) {
+                            // `cxx:472` throws `Standard_ProgramError` on a
+                            // null p-curve; the edge is left without one here.
+                            if let Some(c2df) =
+                                fc2d_curve_on_surface(&new_edge, &new_face, true)
+                            {
+                                if let Some(c2d) = c2df.curve {
+                                    let edge = Edge(new_edge.clone());
+                                    let face = Face(new_face.clone());
+                                    let tol_e = BRepTool::edge_tolerance(&edge);
+                                    let tol = tol_e.max(c2df.tol);
+                                    let reg = GeometryRegistry::global();
+                                    let face_key =
+                                        GeometryRegistry::shape_key(&face.0);
+                                    reg.set_edge_pcurve(&edge.0, face_key, c2d);
+                                    reg.set_pcurve_range(
+                                        &edge.0, face_key, c2df.first, c2df.last,
+                                    );
+                                    if tol > 0.0 {
+                                        reg.raise_edge_tolerance(&edge.0, tol);
+                                    }
+                                }
                             }
                         }
                         fabu.next_edge();
@@ -338,7 +354,46 @@ impl Builder {
                 continue;
             }
 
-            // `cxx:706-733` UNPORTED: the trimmed-surface window widening.
+            // `cxx:706-733`: widen a RectangularTrimmedSurface to cover UVBounds.
+            if let Some(su) = surf.clone() {
+                if let Some((mut oumin, mut oumax, mut ovmin, mut ovmax, _, _)) =
+                    su.rectangular_trimmed_spec()
+                {
+                    let (umin, umax, vmin, vmax) =
+                        BRepTool::uv_bounds(&Face(new_face.clone()));
+                    if umin < oumin {
+                        oumin = umin;
+                    }
+                    if umax > oumax {
+                        oumax = umax;
+                    }
+                    if vmin < ovmin {
+                        ovmin = vmin;
+                    }
+                    if vmax > ovmax {
+                        ovmax = vmax;
+                    }
+                    let basis = su
+                        .rectangular_trimmed_basis()
+                        .unwrap_or_else(|| su.clone());
+                    if let Ok(widened) =
+                        GeomRectangularTrimmedSurface::uv(basis, oumin, oumax, ovmin, ovmax)
+                    {
+                        let arc: Arc<dyn Surface> = Arc::new(widened);
+                        let mut geom = FaceGeom::new(arc.clone());
+                        if let Some(old) = GeometryRegistry::global().face_geom(&new_face) {
+                            geom.tolerance = old.tolerance;
+                            geom.natural_restriction = old.natural_restriction;
+                        } else {
+                            geom.tolerance = tol_ff;
+                        }
+                        GeometryRegistry::global().set_face(&new_face, geom);
+                        // OCCT mutates the shared `Surf` handle; keep the loop
+                        // local handle on the widened surface for later faces.
+                        surf = Some(arc);
+                    }
+                }
+            }
 
             // `cxx:734`
             lof.push(new_face);

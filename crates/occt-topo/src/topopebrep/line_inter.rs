@@ -422,11 +422,10 @@ impl LineInter {
 
     /// `WPoint(IW)` (`cxx:462-476`).
     ///
-    /// The `RESTRICTION` arm (`cxx:468-469`) reads
-    /// `IntPatch_RLine::Point(IW)`, i.e. the `IntSurf_LineOn2S` an
-    /// `IntPatch_PointLine` stores; the port's `RLine` keeps the arc's p-curve
-    /// and the vertices but not that point list: UNPORTED, `myCurrentWP` is
-    /// left as it was.
+    /// OCCT's `NbWPoint` (`cxx:450-458`) only answers for `WALKING`, so every
+    /// live caller gated on that count never enters the `RESTRICTION` arm
+    /// (`cxx:468-469`). The port mirrors that: only the walking arm writes
+    /// `myCurrentWP`.
     pub fn w_point(&mut self, iw: i32) -> &WPointInter {
         match self.line.as_ref() {
             Some(GeomIntLine::Walking(w)) => {

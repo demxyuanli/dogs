@@ -46,9 +46,9 @@ impl DsFiller {
         hds: &mut HDataStructure,
         orient_forward: bool,
     ) -> Result<(), String> {
-        // `cxx:448-449`: `FBOX_Prepare()` (`TopOpeBRepTool_box.cxx:22`) and
-        // `FC2D_Prepare(aS1, aS2)` (`TopOpeBRepTool_2d.cxx:96`) are UNPORTED
-        // process-wide preparations, see the module note.
+        // `cxx:448-449`: `FBOX_Prepare()` stays per-intersector (module note);
+        // `FC2D_Prepare(aS1, aS2)` clears the new-curve store (`2d.cxx:96-135`).
+        crate::topopebrep::tool::c2d::fc2d_prepare(s1, s2);
 
         // `cxx:451-454` / `cxx:910-914`
         let psc = self.ensure_p_shape_classifier();

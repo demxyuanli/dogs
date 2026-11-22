@@ -1,5 +1,7 @@
 //! Topology location — nested datum transforms. Source: `TopLoc/`
 pub mod datum;
+pub mod location_set;
+pub use location_set::LocationSet;
 use std::sync::{Arc, OnceLock};
 use crate::gp::{GpPnt, GpTrsf};
 

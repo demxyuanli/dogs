@@ -147,6 +147,16 @@ impl Curve for GeomBSplineCurve {
     fn first_parameter(&self) -> f64 { self.knots[self.degree] }
     fn last_parameter(&self) -> f64 { self.knots[self.knots.len() - 1 - self.degree] }
     fn is_periodic(&self) -> bool { self.periodic }
+    /// `Geom_BSplineCurve::IsClosed()` (`Geom_BSplineCurve_1.cxx:146-149`).
+    fn is_closed(&self) -> bool {
+        // Same predicate as the inherent `GeomBSplineCurve::is_closed`
+        // (Computational square distance); do not call `self.is_closed()` here
+        // or the trait method recurses.
+        let d = self
+            .d0(self.first_parameter())
+            .square_distance(&self.d0(self.last_parameter()));
+        d <= occt_core::precision::COMPUTATIONAL
+    }
     fn continuity(&self) -> u8 {
         occt_core::bspl::local_continuity(
             &self.knots,

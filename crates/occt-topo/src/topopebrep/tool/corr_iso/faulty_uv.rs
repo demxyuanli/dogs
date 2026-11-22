@@ -9,8 +9,8 @@ impl CorrIso {
     /// pcurve of `E` leave the `Fref` window along `x`, and how far?
     ///
     /// Answers `(recadre, parspE)`. `parspE` starts at `-1.e7` (`cxx:759`) and
-    /// is only set by the `SPLITEDGE` arm of an `x`-crossing non-iso pcurve
-    /// (`cxx:826-828`).
+    /// is set by the `SPLITEDGE` arm of an iso pcurve (`cxx:817-821`); the
+    /// non-iso `NYIxpu271198` arm (`cxx:839-846`) leaves it unset.
     pub fn edge_out_of_bounds_uv(&self, e: &TopoShape, on_u: bool, tolx: f64) -> (i32, f64) {
         let mut parsp_e = -1.0e7;
         let mut recadre = INIT;
@@ -91,10 +91,10 @@ impl CorrIso {
             let (rec, _maxsup) = fun_tool_recadre(xmin, xmax, xfirst, xlast, tolx);
             recadre = rec;
             if recadre == SPLITEDGE {
-                // `cxx:845-851` (`NYIxpu271198`): the intersection of the
-                // p-curve with the `x`-iso seam is not computed, the arm
-                // answers the `INIT` sentinel instead.
-                return (INIT, parsp_e);
+                // `cxx:839-846` (`NYIxpu271198`): intersection of the p-curve
+                // with the `x`-iso seam is not computed; `parspE` stays at the
+                // INIT sentinel and the arm still returns `SPLITEDGE`.
+                return (SPLITEDGE, parsp_e);
             }
             return (recadre, parsp_e);
         }

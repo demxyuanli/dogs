@@ -218,14 +218,15 @@ impl ShapeFixSolid {
             }
             self.solid = Some(self.context.apply(&tmp_shape));
         } else {
-            // `cxx:577-640`.
+            // `cxx:577-640`: only set mySolid when CreateSolids succeeds.
             let a_res_shape = self.context.apply(&my_shape);
-            replace_multi_shell(
+            if replace_multi_shell(
                 &a_res_shape,
                 &mut self.context,
                 self.modes.create_open_solid_mode,
-            );
-            self.solid = Some(self.context.apply(&a_res_shape));
+            ) {
+                self.solid = Some(self.context.apply(&a_res_shape));
+            }
         }
 
         // `cxx:642-643`.

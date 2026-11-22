@@ -28,17 +28,12 @@ use crate::topopebrep::build::tools::geom::get_normal_to_face_on_edge;
 use crate::topopebrep::ds::data_structure::{IndexedShapeData, IndexedShapeSet};
 
 /// `FC2D_CurveOnSurface(E, F, f2, l2, tolpc, true)`
-/// (`TopOpeBRepTool_2d.cxx:356-376`): the p-curve and its `BRep_GCurve` range.
-///
-/// UNPORTED: `TolReached2d` from the `FC2D_make2d` projection arm
-/// (`TopOpeBRepTool_2d.cxx:301`, `TopOpeBRepTool_CurveTool::MakePCurveOnFace`)
-/// — the port's projection has no tolerance output (see the same note in
-/// `topopebrep/interf/hctxee2d.rs:23-31`). Every caller folds it into
-/// `max(tolE, tolpc)`, and the stored-p-curve arm sets `tol = Tolerance(E)`
-/// (`2d.cxx:165`), so the tolerance written below is `Tolerance(E)`.
-fn fc2d_curve_on_surface(e: &Edge, f: &Face) -> Option<(Arc<dyn Curve2d>, f64, f64)> {
-    crate::boptools_2d::build_pcurve_for_edge_on_face(e, f).ok()?;
-    crate::boptools_2d::curve_on_surface_range(e, f)
+/// (`TopOpeBRepTool_2d.cxx:356-376`): the p-curve, its range, and `tolpc`.
+fn fc2d_curve_on_surface(e: &Edge, f: &Face) -> Option<(Arc<dyn Curve2d>, f64, f64, f64)> {
+    let c2df =
+        crate::topopebrep::tool::c2d::fc2d_curve_on_surface(&e.0, &f.0, true)?;
+    let curve = c2df.curve?;
+    Some((curve, c2df.first, c2df.last, c2df.tol))
 }
 
 /// `UpdatePCurves(aWire, fromFace, toFace)` (`cxx:664-677`): recomputes the
@@ -83,11 +78,10 @@ pub fn update_edge_on_face(a_edge_to_update: &Edge, from_face: &Face, to_face: &
     if BRepTool::is_degenerated(a_edge_to_update) {
         // A degenerated edge has no computable p-curve on `toFace`; keep the one
         // of `fromFace` as a trimmed copy (`cxx:689-699`).
-        let Some((c2d, f2, l2)) = fc2d_curve_on_surface(a_edge_to_update, from_face) else {
+        let Some((c2d, f2, l2, tolpc)) = fc2d_curve_on_surface(a_edge_to_update, from_face) else {
             return;
         };
-        // `tolpc` — see the UNPORTED note on [`fc2d_curve_on_surface`].
-        let tol = tol_e;
+        let tol = tol_e.max(tolpc);
         let c2dn: Arc<dyn Curve2d> = Arc::from(c2d.transformed(&GpTrsf2d::identity()));
         let new_c2d: Arc<dyn Curve2d> =
             Arc::new(occt_geom2d::trimmed::Geom2dTrimmedCurve::new(c2dn, f2, l2));
@@ -95,10 +89,11 @@ pub fn update_edge_on_face(a_edge_to_update: &Edge, from_face: &Face, to_face: &
     } else if BRepTool::is_closed_edge_face(a_edge_to_update, from_face) {
         update_edge_on_periodical_face(a_edge_to_update, from_face, to_face);
     } else {
-        let Some((c2d, _f2, _l2)) = fc2d_curve_on_surface(a_edge_to_update, to_face) else {
+        let Some((c2d, _f2, _l2, tolpc)) = fc2d_curve_on_surface(a_edge_to_update, to_face)
+        else {
             return;
         };
-        write_edge_pcurve(a_edge_to_update, c2d, to_face, tol_e);
+        write_edge_pcurve(a_edge_to_update, c2d, to_face, tol_e.max(tolpc));
     }
 }
 
@@ -123,13 +118,12 @@ pub fn update_edge_on_periodical_face(a_edge_to_update: &Edge, from_face: &Face,
     };
 
     let tol_e = BRepTool::edge_tolerance(a_edge_to_update);
-    // `tol = max(tolpc, tolE)` with `tolpc` unported — see [`fc2d_curve_on_surface`].
-    let tol = tol_e;
 
-    // First p-curve (`cxx:751-757`).
-    let Some((c2d, f2, l2)) = fc2d_curve_on_surface(a_edge_to_update, to_face) else {
+    // First p-curve (`cxx:751-757`); `tol = max(tolpc, tolE)`.
+    let Some((c2d, f2, l2, tolpc)) = fc2d_curve_on_surface(a_edge_to_update, to_face) else {
         return;
     };
+    let tol = tol_e.max(tolpc);
 
     // `cxx:766-778`: the p-curves of both edge orientations on `fFace`.
     let Some((old_c2d_for, ff, _lf)) =

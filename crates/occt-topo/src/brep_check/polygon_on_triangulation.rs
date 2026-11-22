@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use occt_core::bnd::BndBox;
+use occt_core::gp::GpTrsf;
 use occt_geom::curve::Curve;
 
 use crate::brep_tool::BRepTool;
@@ -27,6 +28,7 @@ pub(super) fn check_polygon_on_triangulation(edge: &Edge) -> Result<Status, ()> 
         return Ok(Status::NoError);
     }
 
+    // `BRepAdaptor_Curve::Initialize(theEdge)` — curve in edge-located space.
     let curve: Arc<dyn Curve> = if edge.0.location().is_identity() {
         curve
     } else {
@@ -59,10 +61,17 @@ fn check_representation(
     let tolerance = polygon.deflection() + BRepTool::edge_tolerance(edge);
     let tolerance2 = tolerance * tolerance;
 
+    // `cxx:763-764`: `aLL = theEdge.Location() * aPT->Location()`.
+    let node_trsf = edge
+        .0
+        .location()
+        .multiplied(&representation.location)
+        .transformation();
+
     if let Some(parameters) = &polygon.parameters {
         for (i, &parameter) in parameters.iter().enumerate() {
             let node_index = *polygon.nodes.get(i).ok_or(())?;
-            let point = triangulation_node(triangulation, node_index)?;
+            let point = triangulation_node(triangulation, node_index, &node_trsf)?;
             if curve.value(parameter).square_distance(&point) > tolerance2 {
                 return Ok(true);
             }
@@ -72,7 +81,7 @@ fn check_representation(
 
     let mut bounds = BndBox::new();
     for &node_index in &polygon.nodes {
-        bounds.add_point(&triangulation_node(triangulation, node_index)?);
+        bounds.add_point(&triangulation_node(triangulation, node_index, &node_trsf)?);
     }
     bounds.enlarge(tolerance);
 
@@ -90,7 +99,10 @@ fn check_representation(
 fn triangulation_node(
     triangulation: &occt_core::poly::Triangulation,
     one_based_index: usize,
+    trsf: &GpTrsf,
 ) -> Result<occt_core::gp::GpPnt, ()> {
     let index = one_based_index.checked_sub(1).ok_or(())?;
-    triangulation.nodes.get(index).copied().ok_or(())
+    let p = triangulation.nodes.get(index).copied().ok_or(())?;
+    // `cxx:781` / `cxx:805`: `Node(...).Transformed(aTrsf)` (identity is a no-op).
+    Ok(p.transformed(trsf))
 }

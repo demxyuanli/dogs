@@ -17,15 +17,8 @@
 //!   `TopoDS::Face(BDS.Shape(I))` are the `Err` arms of the port.
 //! - `FUN_stateedgeface` (`cxx:344-361`) classifies the UV of a point in the
 //!   face with `TopOpeBRepTool_SC::FSC_GetPSC(F)` +
-//!   `TopOpeBRepTool_ShapeClassifier::StateP2DReference` (`ShapeClassifier.cxx:585-637`).
-//!   That method has two arms: the `mymren == 1` one (`:596-621`) and
-//!   `BRepTopAdaptor_FClass2d(F, 1e-8).Perform(P2D)` (`:622-632`). Only the
-//!   second is ported here (`FClass2d::perform_tab_orien`, the same
-//!   `BRepTopAdaptor_FClass2d::Perform` body at `BRepTopAdaptor_FClass2d.cxx:525-665`);
-//!   the `mymren == 1` arm is UNPORTED because `mymren` is the edge count of the
-//!   referenced face *conditioned on the classifier singleton's `mySameDomain`
-//!   being 1* (`ShapeClassifier.cxx:118-139`), and `TopOpeBRepTool_ShapeClassifier`
-//!   itself is not ported (it also needs `BRepClass3d_SolidClassifier`).
+//!   `TopOpeBRepTool_ShapeClassifier::StateP2DReference` (`ShapeClassifier.cxx:585-637`),
+//!   including the `mymren == 1` arm when `mySameDomain == 1`.
 //! - The `FUN_reduceEDGEgeometry1` "reverse the transitions" blocks
 //!   (`cxx:231-292`, `:300-305`) are commented out in OCCT and stay commented
 //!   out here; `FUN_reduceEDGEgeometry1` therefore starts from
@@ -36,7 +29,6 @@ use occt_core::gp::{GpPnt, GpPnt2d};
 
 use crate::abs::{ShapeType, State};
 use crate::brep_tool::BRepTool;
-use crate::fclass2d::{FaceState, FClass2d};
 use crate::shape::{Edge, Face, TopoShape, Vertex};
 use crate::topo_tools::{shape_map_key, ShapeMapKey};
 use crate::topopebrep::tool::adaptor::CurveAdaptor;
@@ -387,9 +379,7 @@ fn fun_gmap_s(
 /// `FUN_stateedgeface(E, F, P)` (`cxx:344-361`): the state of the point of `E`
 /// at `FUN_tool_findPinE`'s parameter in the face `F`.
 ///
-/// `TopOpeBRepTool_ShapeClassifier::StateP2DReference` (`ShapeClassifier.cxx:585-637`)
-/// is reproduced by the `BRepTopAdaptor_FClass2d(F, 1e-8).Perform(P2D)` arm;
-/// the `mymren == 1` arm (`:596-621`) is UNPORTED (see the module note).
+/// `FSC_GetPSC(F)` + `StateP2DReference(Puv)` (`cxx:355-358`).
 pub fn fun_state_edge_face(e: &TopoShape, f: &TopoShape) -> Result<State, String> {
     let (p, _par) = fun_tool_find_p_in_e(e).ok_or_else(|| "FUN_tool_findPinE".to_string())?;
     let face = face_at_shape(f)?;
@@ -397,15 +387,14 @@ pub fn fun_state_edge_face(e: &TopoShape, f: &TopoShape) -> Result<State, String
         // `bool Pok = FUN_Parameters(P, F, u, v); if (Pok) {...}` (`cxx:354-359`)
         return Ok(State::Unknown);
     };
-    // UNPORTED: the `mymren == 1` arm of
-    // `TopOpeBRepTool_ShapeClassifier::StateP2DReference` (`ShapeClassifier.cxx:596-621`).
-    let classifier = FClass2d::new(&face, 1e-8)?;
-    Ok(match classifier.perform_tab_orien(GpPnt2d::new(u, v)) {
-        FaceState::In => State::In,
-        FaceState::Out => State::Out,
-        FaceState::On => State::On,
-        FaceState::Unknown => State::Unknown,
-    })
+    let mut psc = crate::topopebrep::tool::fsc_get_psc(f);
+    if psc
+        .state_p2d_reference(&GpPnt2d::new(u, v))
+        .is_err()
+    {
+        return Ok(State::Unknown);
+    }
+    Ok(psc.state())
 }
 
 /// `TopoDS::Face(F)` on an already-held shape (`cxx:351`).

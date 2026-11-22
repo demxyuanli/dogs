@@ -297,6 +297,12 @@ pub fn project_curve_on_plane(curve: &dyn Curve, pln: &GpPln) -> Option<Arc<dyn 
 }
 
 fn pln_from_surface(surf: &dyn Surface) -> Option<GpPln> {
+    // `BRep_Tool::CurveOnPlane` / `GeomAdaptor_Surface(GP)` use the plane's own
+    // `Position()` (`BRep_Tool.cxx:421-438`, `:469-479`), not a frame rebuilt
+    // from `D1(0,0)`. Prefer `gp_pln` so left-handed / placed Ax3 stay intact.
+    if let Some(pln) = surf.gp_pln() {
+        return Some(pln);
+    }
     let o = surf.d0(0.0, 0.0);
     let (_, du, dv) = surf.d1(0.0, 0.0);
     let z = GpDir::from_vec(&du.crossed(&dv)).ok()?;

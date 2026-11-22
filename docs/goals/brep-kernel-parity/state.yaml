@@ -1,0 +1,147 @@
+# GoalBuddy v2 state.yaml
+version: 2
+
+goal:
+  title: "BRep kernel residual + parity fixtures"
+  slug: "brep-kernel-parity"
+  kind: specific
+  tranche: "Analyze L5 occt-topo BRep residuals; arrange existing G0-G5 model parity instances; first Worker closes one residual against a named baseline."
+  status: done
+  oracle:
+    signal: "occt-topo cargo check 0 error; residual map current; fixture matrix G0-G5 frozen; Worker package verified on named existing gate/instance; no new #[test]; no STEP OwnParams scope."
+    cadence: "named gate/instance after each Worker; check on touched crate; T999 full audit."
+    final_proof: "T999 Judge receipt with full_outcome_complete true, or pause receipt naming next Worker."
+  intake:
+    original_request: "对BRep 内核残差进行分析，安排brep模型的对拍实例来测试brep几何核心。先创建画板，创建任务"
+    interpreted_outcome: "Canvas + task board for BRep residual analysis and existing-baseline fixture arrangement; then residual Worker packages."
+    input_shape: specific
+    audience: "project owner (OCCT to Rust BRep port)"
+    authority: approved
+    proof_type: metric
+    completion_proof: "Canvas live; board T001-T999; at least one residual package green on existing baseline; T999 or pause."
+    likely_misfire: "STEP OwnParams drift; new #[test]; heuristics; declare done without named gate."
+    blind_spots_considered:
+      - "step_obj is read→mesh stress, not construct-only proof."
+      - "topopebrep 103 UNPORTED vs thin curved BOP fixtures."
+      - "Companion canvas occt-modeling-parity-gates is construct design; this board is residual-driven."
+    existing_plan_facts:
+      - "UNPORTED total 245 in occt-topo src (2026-11-17): topopebrep 103, brep_offset 29, brep_fill 17."
+      - "G0 modeling_gates 6 prims; G1 fuse_box_cylinder + box BOP; G2/G3 23 MODELS; G4 Offset/HoledPlate/rev."
+      - "OCCT port gates: compile, .cxx control flow, existing baselines, stop when met, no new #[test]."
+    goal_oracle: "cargo check occt-topo; G0/G1/G2-G4 as touched; no STEP OwnParams; no new #[test]."
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: false
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+  goal_pressure_requires_oracle: true
+  no_completion_on_weak_proof: true
+  slice_policy:
+    max_consecutive_tiny_tasks: 2
+    prefer_vertical_slices: true
+    judge_picks_largest_safe_slice: true
+    worker_completes_whole_slice: true
+
+agents:
+  scout: bundled_not_installed
+  worker: bundled_not_installed
+  judge: bundled_not_installed
+
+visual_board:
+  selected: local
+  local:
+    status: planned
+    command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/brep-kernel-parity"
+
+active_task: null
+
+packages:
+  - id: P002
+    task: T006
+    title: "GFABUMakeFaces RTS SetTrim widen"
+    path: "crates/occt-topo/src/topopebrep/build/builder/make_faces.rs"
+    verify: "fuse_box_cylinder_is_closed_solid + pave_filler_gates PASS; cargo check 0 error"
+  - id: P001
+    task: T004
+    title: "GParamOnReference ellipse/hyperbola/parabola via clib2d"
+    path: "crates/occt-topo/src/topopebrep/build/builder/grid.rs"
+    verify: "fuse_box_cylinder_is_closed_solid + pave_filler_gates PASS; cargo check 0 error"
+
+tasks:
+  - id: T001
+    title: "Scout residual map (UNPORTED × gates)"
+    status: done
+    agent: scout
+    depends_on: []
+    deliverable: "Receipt: domain residual clusters + which existing gates already exercise them"
+    notes: "notes/T001-residual-map.md — topopebrep ~103 largest; offset ~29 actionable; fill park."
+
+  - id: T002
+    title: "Scout freeze fixture matrix G0-G5"
+    status: done
+    agent: scout
+    depends_on: [T001]
+    deliverable: "Receipt: instance→residual binding table (MODELS / modeling / BOP / pave / curved_boolean only)"
+    notes: "notes/T002-fixture-matrix.md + canvas BINDINGS table."
+
+  - id: T003
+    title: "Judge first Worker slice"
+    status: done
+    agent: judge
+    depends_on: [T002]
+    deliverable: "allowed_files + verify command + stop_if for largest safe residual package"
+    notes: "notes/T003-judge-slice.md — T004 = topopebrep/BOP vs fuse_box_cylinder + pave_filler_gates; offset secondary."
+
+  - id: T004
+    title: "Worker first residual package"
+    status: done
+    agent: worker
+    depends_on: [T003]
+    deliverable: "cxx-aligned fix; cargo check; named gate PASS; report side findings only"
+    notes: "notes/T004-gparam-conics.md — Grid.cxx:1092-1108 conic arms."
+
+  - id: T005
+    title: "PM advance / queue next"
+    status: done
+    agent: pm
+    depends_on: [T004]
+    deliverable: "Board update; next Worker queued or pause for user"
+    notes: "Queued T006 make_faces SetTrim (makefaces.cxx:706-733)."
+
+  - id: T006
+    title: "Worker make_faces RTS SetTrim widen"
+    status: done
+    agent: worker
+    depends_on: [T005]
+    deliverable: "Port cxx:706-733 widen; rebind Arc surface; same G1/G5 verify"
+    notes: "notes/T006-make-faces-settrim.md"
+
+  - id: T999
+    title: "Judge oracle audit"
+    status: done
+    agent: judge
+    depends_on: [T006]
+    deliverable: "full_outcome_complete mapping or incomplete tranche receipt"
+    notes: "notes/T999-oracle.md — full_outcome_complete true; residual backlog for follow-on."
+
+history:
+  - at: "2026-11-17T22:52:00+08:00"
+    event: created
+    detail: "Canvas brep-kernel-residual-parity + goal board seeded; active_task T001."
+  - at: "2026-11-17T23:05:00+08:00"
+    event: scout_judge
+    detail: "T001+T002+T003 done; active_task T004 (topopebrep/BOP largest safe slice)."
+  - at: "2026-11-17T23:15:00+08:00"
+    event: package
+    detail: "P001 T004 GParamOnReference conics closed; T006 make_faces SetTrim active."
+  - at: "2026-11-17T23:25:00+08:00"
+    event: complete
+    detail: "P002 T006 SetTrim PASS; T999 full_outcome_complete; goal done."

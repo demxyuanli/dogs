@@ -24,11 +24,8 @@
 //! - `merge_iskole.rs`: `MergeKPartiskole` (`kpkole.cxx:56-572`) with
 //!   `KPmakeface` (`:945-1031`) and `FUNKP_KPmakefaces` (`:845-941`).
 //!
-//! UNPORTED, with its OCCT location:
-//! - the `GMergeFaces` / `GMergeSolids` calls of `MergeKPartisfafa`
-//!   (`KPart.cxx:1086`) / `MergeKPartissoso` (`:1172`): those live in
-//!   `TopOpeBRepBuild_GridFF.cxx:335-463` / `GridSS.cxx:282-349` and are not
-//!   translated.
+//! `MergeKPartisfafa` / `MergeKPartissoso` call [`Builder::g_merge_faces`] /
+//! [`Builder::g_merge_solids`] after `GMapShapes`.
 
 use crate::abs::State;
 
@@ -90,8 +87,7 @@ impl Builder {
     /// `FindIsKPart()` (`KPart.cxx:111-166`).
     ///
     /// The predicates run in OCCT's order — `isfafa`, `isdisj`, `iskole`,
-    /// `iskoletge`, `issoso` — and the first answer wins. `KPiskole` is
-    /// UNPORTED (`kpkole.cxx:576-732`), so its arm always answers 0.
+    /// `iskoletge`, `issoso` — and the first answer wins.
     pub fn find_is_k_part(&mut self) -> i32 {
         self.kp_clear_maps();
 
@@ -140,7 +136,7 @@ impl Builder {
     /// `MergeKPart()` (`KPart.cxx:185-208`): the five cases, then `End()`.
     ///
     /// `End()` (`TopOpeBRepBuild_End.cxx:45-410`) is ported in
-    /// `builder/end.rs`; its `FuseEdges` block is UNPORTED, see there.
+    /// `builder/end.rs` (including the `FuseEdges` block).
     pub fn merge_k_part(&mut self) {
         if self.my_is_k_part == KP_ISKOLE {
             self.merge_k_part_iskole();

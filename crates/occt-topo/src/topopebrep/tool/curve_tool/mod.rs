@@ -271,7 +271,9 @@ impl CurveTool {
 
 /// The local `MakePCurve(const ProjLib_ProjectedCurve&)` (`cxx:111-139`): hand
 /// the projector's analytic result to the matching `Geom2d_*` class.
-fn make_pcurve(pc: &ProjectedCurve) -> Option<Arc<dyn Curve2d>> {
+///
+/// Also used by the no-C3D arm of `FC2D_make2d` (`TopOpeBRepTool_2d.cxx:316-324`).
+pub(crate) fn make_pcurve(pc: &ProjectedCurve) -> Option<Arc<dyn Curve2d>> {
     let st = &pc.result;
     match pc.get_type() {
         CurveType::Line => Some(Arc::new(Geom2dLine::new(st.lin.pos))),

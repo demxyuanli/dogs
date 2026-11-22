@@ -34,7 +34,8 @@ pub(crate) fn emit_si_units(w: &mut StepWriter, units: &StepUnits) {
     let _ = units;
     let len_dim = w.emit("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)".into());
     let ang_dim = w.emit("DIMENSIONAL_EXPONENTS(0.,0.,0.,1.,0.,0.,0.)".into());
-    w.emit(format!("SI_UNIT(#{len_dim},*,.METRE.)"));
+    // Match WriteCtx / data/Cylinder.step: milli-metre cascade (LengthFactor=1).
+    w.emit(format!("SI_UNIT(#{len_dim},.MILLI.,.METRE.)"));
     w.emit(format!("SI_UNIT(#{ang_dim},*,.RADIAN.)"));
 }
 

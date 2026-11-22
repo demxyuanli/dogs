@@ -130,30 +130,19 @@ pub(super) fn check_t1d(
     (reversed || forward, new_t)
 }
 
-/// `FC2D_CurveOnSurface` (`2d.cxx:356-376`): the stored p-curve when there is
-/// one, otherwise the `FC2D_make2d` projection (`2d.cxx:279-305`).
+/// `FC2D_CurveOnSurface` (`2d.cxx:356-376`).
 fn fc2d_curve_on_surface(e: &Edge, f: &Face) -> Option<(std::sync::Arc<dyn Curve2d>, f64, f64)> {
-    if let Some(r) = crate::boptools_2d::curve_on_surface_range(e, f) {
-        return Some(r);
-    }
-    let (first, last) = BRepTool::edge_parameters(e);
-    let pc = crate::pcurve::make_pcurve_on_face(e, f).ok()?;
-    Some((pc, first, last))
+    let c2df = crate::topopebrep::tool::c2d::fc2d_curve_on_surface(&e.0, &f.0, true)?;
+    Some((c2df.curve?, c2df.first, c2df.last))
 }
 
-/// `FC2D_MakeCurveOnSurface` (`2d.cxx:342-353`): `FC2D_make2d` followed by
-/// `FC2D_AddNewCurveOnSurface` (`2d.cxx:236-254`), i.e. the built p-curve is
-/// registered on the edge.
+/// `FC2D_MakeCurveOnSurface` (`2d.cxx:342-353`).
 fn fc2d_make_curve_on_surface(
     e: &Edge,
     f: &Face,
 ) -> Option<(std::sync::Arc<dyn Curve2d>, f64, f64)> {
-    if let Some(r) = crate::boptools_2d::curve_on_surface_range(e, f) {
-        return Some(r);
-    }
-    let (first, last) = BRepTool::edge_parameters(e);
-    let pc = crate::boptools_2d::build_pcurve_for_edge_on_face(e, f).ok()?;
-    Some((pc, first, last))
+    let c2df = crate::topopebrep::tool::c2d::fc2d_make_curve_on_surface(&e.0, &f.0, true)?;
+    Some((c2df.curve?, c2df.first, c2df.last))
 }
 
 impl EdgesIntersector {

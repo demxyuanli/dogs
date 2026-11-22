@@ -58,7 +58,9 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
         }
     }
 
-    /// `TransferEntity(ShapeRepresentation, …)` (`cxx:2048-2092`).
+    /// `TransferEntity(ShapeRepresentation, …)` (`cxx:985-1259`) plus the
+    /// PD/MappedItem `TransferRelatedSRR` composition (`cxx:822-833`,
+    /// `cxx:2070-2089`).
     pub(in crate::step) fn rep_shape(&self, rep_id: usize) -> Option<TopoShape> {
         if let Some(hit) = self.cache.borrow().get(&rep_id) {
             return hit.clone();
@@ -69,9 +71,27 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
         if !self.in_progress.borrow_mut().insert(rep_id) {
             return self.own_shape(rep_id);
         }
+        // `PrepareUnits(sr, TP, aLocalFactors)` (`cxx:1014`): ContextOfItems
+        // GUAC (e.g. Inventor `degree`) must be active before items or related
+        // SRR reps resolve conical / circular geometry.
+        self.resolver.prepare_units_for_rep(rep_id);
         let own = self.own_shape(rep_id);
         let mut cund: Vec<TopoShape> = own.into_iter().collect();
-        let new_result = self.transfer_related_srr(rep_id, &mut cund);
+        // `cxx:822-833` / `cxx:2070-2089`: only when
+        // `read.step.shape.relationship` is on (DESTEP default ON).
+        let _ = crate::if_select::interface::Static::init(
+            "read.step.shape.relationship",
+            crate::if_select::interface::StaticKind::Enum,
+            "ON",
+        );
+        let read_srr = crate::if_select::interface::Static::cval("read.step.shape.relationship")
+            .eq_ignore_ascii_case("ON")
+            || crate::if_select::interface::Static::ival("read.step.shape.relationship") != 0;
+        let new_result = if read_srr {
+            self.transfer_related_srr(rep_id, &mut cund)
+        } else {
+            None
+        };
         let result = if cund.is_empty() {
             None
         } else if cund.len() == 1 {
@@ -79,6 +99,9 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
         } else {
             Some(TopoBuilder::new().make_compound_of(&cund).0)
         };
+        // `PrepareUnits(oldSRContext, …)` (`cxx:1259`): restore default factors
+        // when this call opened the context (nested callers re-prepare).
+        self.resolver.clear_units_override();
         self.in_progress.borrow_mut().remove(&rep_id);
         self.cache.borrow_mut().insert(rep_id, result.clone());
         result
@@ -89,6 +112,12 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
     fn own_shape(&self, rep_id: usize) -> Option<TopoShape> {
         match self.resolver.resolve_representation(rep_id) {
             Ok((name, shapes)) => {
+                if occt_topo::debug_flags::zzstep_dbg() {
+                    eprintln!(
+                        "DBG own_shape#{rep_id} name={name:?} n={}",
+                        shapes.len()
+                    );
+                }
                 self.names.borrow_mut().insert(rep_id, name);
                 match shapes.len() {
                     0 => None,
@@ -97,6 +126,9 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
                 }
             }
             Err(e) => {
+                if occt_topo::debug_flags::zzstep_dbg() {
+                    eprintln!("DBG own_shape#{rep_id} ERR {e}");
+                }
                 self.resolver.warn(format!("representation #{rep_id}: {e}"));
                 None
             }
@@ -150,6 +182,12 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
         rel_ids.sort_unstable_by_key(|(id, _)| *id);
 
         let mut last: Option<TopoShape> = None;
+        if occt_topo::debug_flags::zzstep_dbg() {
+            eprintln!(
+                "DBG TransferRelatedSRR rep={rep_id} rels={} read_cgrr={read_cgrr}",
+                rel_ids.len()
+            );
+        }
         for (rel_id, kind) in rel_ids {
             let shape = match kind {
                 "srr" => {
@@ -158,12 +196,24 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
                     };
                     let rep1 = rec.args.get(2).and_then(|a| parse_ref(a));
                     let nb_rep = if rep1 == Some(rep_id) { 2 } else { 1 };
+                    if occt_topo::debug_flags::zzstep_dbg() {
+                        eprintln!(
+                            "DBG SRR#{rel_id} from_rep={rep_id} nb_rep={nb_rep} rep1={rep1:?} rep2={:?}",
+                            rec.args.get(3).and_then(|a| parse_ref(a))
+                        );
+                    }
                     self.transfer_srr(rel_id, nb_rep)
                 }
                 "mdadr" => self.transfer_mdadr(rel_id),
                 "cgrr" => self.transfer_cgrr(rel_id),
                 _ => None,
             };
+            if occt_topo::debug_flags::zzstep_dbg() {
+                eprintln!(
+                    "DBG related {kind}#{rel_id} -> {}",
+                    if shape.is_some() { "shape" } else { "None" }
+                );
+            }
             if let Some(shape) = shape {
                 cund.push(shape.clone());
                 last = Some(shape);
@@ -190,9 +240,14 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
             {
                 continue;
             }
+            // `cxx:1536-1539`: PrepareUnits when ContextOfItems differs.
+            self.resolver.prepare_units_for_rep(rep);
+            // Bust cache so this rep resolves under the switched factors.
+            self.cache.borrow_mut().remove(&rep);
             if let Some(shape) = self.rep_shape(rep) {
                 parts.push(shape);
             }
+            self.resolver.clear_units_override();
         }
         match parts.len() {
             0 => None,
@@ -262,10 +317,21 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
                 continue;
             }
             let rep = if i == 1 { rep1 } else { rep2 };
+            // `TransferEntity(anitem)` inside the SRR loop (`cxx:1384-1390`)
+            // runs `PrepareUnits` on that representation (`cxx:1014`).
+            self.resolver.prepare_units_for_rep(rep);
+            // Bust a cache filled under a previous factor set.
+            self.cache.borrow_mut().remove(&rep);
             if let Some(shape) = self.rep_shape(rep) {
+                if occt_topo::debug_flags::zzstep_dbg() {
+                    eprintln!("DBG transfer_srr#{srr_id} nb_rep={nb_rep} got rep={rep}");
+                }
                 one_result = Some(shape.clone());
                 children.push(shape);
+            } else if occt_topo::debug_flags::zzstep_dbg() {
+                eprintln!("DBG transfer_srr#{srr_id} nb_rep={nb_rep} miss rep={rep}");
             }
+            self.resolver.clear_units_override();
         }
         if children.is_empty() {
             return None;

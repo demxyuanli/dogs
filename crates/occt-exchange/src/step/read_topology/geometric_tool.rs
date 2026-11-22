@@ -205,8 +205,8 @@ impl<'a> Resolver<'a> {
             return Ok(());
         };
         let factors = StepDataFactors {
-            length_factor: self.length_factor,
-            plane_angle_factor: self.plane_angle_factor,
+            length_factor: self.length_factor_of(),
+            plane_angle_factor: self.plane_angle_factor_of(),
             solid_angle_factor: 1.0,
             cascade_unit: 1.0,
         };

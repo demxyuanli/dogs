@@ -41,7 +41,7 @@ pub use occt_topology::{
 
 pub use abs::{ShapeType, Orientation};
 pub use tshape::{TShape, VertexShape, EdgeShape, WireShape, FaceShape, ShellShape, SolidShape, CompoundShape};
-pub use shape::{TopoShape, Vertex, Edge, Wire, Face, Shell, Solid, Compound};
+pub use shape::{TopoShape, Vertex, Edge, Wire, Face, Shell, Solid, CompSolid, Compound};
 pub use builder::TopoBuilder;
 pub use iterator::{ShapeIterator, cumulated_children};
 
@@ -53,7 +53,10 @@ pub mod chfi3d;
 pub mod chfi_k_part;
 pub mod local_analysis;
 
+pub mod bin_tools;
 pub mod brep_tools_write;
+pub mod brep_tools_shape_set;
+pub mod brep_tools_io;
 pub mod brep_check;
 pub mod brep_adaptor_curve2d;
 pub mod brep_top_adaptor_hvertex;

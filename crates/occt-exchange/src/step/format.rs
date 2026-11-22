@@ -220,6 +220,38 @@ impl Default for StepHeader {
 /// `StepLong` (`StepData_StepWriter.hxx`): max characters per physical line.
 pub(super) const STEP_LONG: usize = 72;
 
+/// Largest prefix of `bytes[start..start+max]` that ends on a STEP-safe break
+/// (after `,` / `(` / `)` / ASCII space). Returns 0 when no separator exists in
+/// the window — the caller then flushes or force-cuts.
+fn step_break_at(bytes: &[u8], start: usize, max: usize) -> usize {
+    if max == 0 {
+        return 0;
+    }
+    let slice = &bytes[start..start + max];
+    // Track quote parity so we do not break inside a string on a comma that is
+    // part of the literal (rare) — still allow break after a space inside a
+    // long string, which Part 21 permits via ignorable LF.
+    let mut in_str = false;
+    let mut last_break = 0usize;
+    for (i, &b) in slice.iter().enumerate() {
+        if b == b'\'' {
+            in_str = !in_str;
+            last_break = i + 1;
+            continue;
+        }
+        if in_str {
+            if b == b' ' {
+                last_break = i + 1;
+            }
+            continue;
+        }
+        if matches!(b, b',' | b'(' | b')' | b' ') {
+            last_break = i + 1;
+        }
+    }
+    last_break
+}
+
 /// Incremental STEP writer — emits `#N=...;` records with an internal counter.
 pub struct StepWriter {
     pub(super) next_id: usize,
@@ -247,6 +279,12 @@ impl StepWriter {
 
     /// `StepData_StepWriter::AddString` (`StepData_StepWriter.cxx:1229-1285`,
     /// OCCT 8.0.1 #1318): chunk an oversized string across physical lines.
+    ///
+    /// Part 21 treats LF as ignorable, so a mid-token wrap is formally legal —
+    /// but many CAD viewers treat newlines as whitespace separators and reject
+    /// splits inside keywords (`GLOBAL_UNIT_ASSIGNED_CONTE`/`XT`) or reals
+    /// (`1.000000000`/`000069`). Prefer breaking after `,` / `(` / `)` / space;
+    /// only force a mid-token cut when a single token exceeds [`STEP_LONG`].
     pub(super) fn add_string(&mut self, astr: &str, more: usize) {
         let lnstr = astr.len();
         let flush_line = |this: &mut Self, the_required: usize| {
@@ -285,12 +323,28 @@ impl StepWriter {
                 flush_line(self, if a_rest + more <= STEP_LONG { a_rest + more } else { 0 });
                 continue;
             }
-            let a_chunk = a_rest.min(a_room);
-            self.curr.push_str(
-                std::str::from_utf8(&bytes[a_start..a_start + a_chunk]).unwrap_or(""),
-            );
-            a_start += a_chunk;
-            a_rest -= a_chunk;
+            let max = a_rest.min(a_room);
+            let a_chunk = step_break_at(bytes, a_start, max);
+            if a_chunk == 0 {
+                // No separator in the window: flush and retry on a fresh line.
+                // If the next token itself is longer than STEP_LONG, force a cut.
+                if self.curr.chars().any(|c| !c.is_whitespace()) {
+                    flush_line(self, if a_rest + more <= STEP_LONG { a_rest + more } else { 0 });
+                    continue;
+                }
+                let forced = a_rest.min(a_room).max(1).min(a_rest);
+                self.curr.push_str(
+                    std::str::from_utf8(&bytes[a_start..a_start + forced]).unwrap_or(""),
+                );
+                a_start += forced;
+                a_rest -= forced;
+            } else {
+                self.curr.push_str(
+                    std::str::from_utf8(&bytes[a_start..a_start + a_chunk]).unwrap_or(""),
+                );
+                a_start += a_chunk;
+                a_rest -= a_chunk;
+            }
             if a_rest > 0 {
                 flush_line(self, if a_rest + more <= STEP_LONG { a_rest + more } else { 0 });
             }
@@ -329,6 +383,21 @@ impl StepWriter {
             }
         }
         id
+    }
+
+    /// Replace an already-emitted entity body (`MakeStepFace` mutates
+    /// `SURFACE_CURVE` associated_geometry after edges are written).
+    /// Only single-line records produced by [`Self::emit`] are rewritten.
+    pub fn rewrite(&mut self, id: usize, entity: String) {
+        let prefix = format!("#{id}=");
+        let record = format!("#{id}={entity};");
+        if let Some(line) = self
+            .lines
+            .iter_mut()
+            .find(|l| l.starts_with(&prefix) && !l.starts_with("/*"))
+        {
+            *line = record;
+        }
     }
 
     pub fn add_cartesian_point(&mut self, p: &GpPnt) -> usize {
@@ -549,24 +618,42 @@ pub fn write_bspline_curve(step: &mut StepWriter, curve: &GeomBSplineCurve) -> R
         .collect();
     let mults = knot_multiplicities(&curve.knots);
     let knots = unique_knots(&curve.knots);
-    let weights = match &curve.weights {
-        Some(w) => format!(
-            "({})",
-            w.iter().map(|wi| step_real(*wi)).collect::<Vec<_>>().join(",")
-        ),
-        None => "SELF".to_string(),
-    };
     let closed = if curve.is_closed() { ".T." } else { ".F." };
-    Ok(step.emit(format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',{},({}),{},UNSPECIFIED,{},.F.,({}),({}),{})",
-        curve.degree,
-        join_refs(&pole_refs),
-        weights,
-        closed,
-        knots.iter().map(|k| step_real(*k)).collect::<Vec<_>>().join(","),
-        mults.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(","),
-        knot_spec_token(curve.knot_distribution()),
-    )))
+    let poles = join_refs(&pole_refs);
+    let mults_s = mults
+        .iter()
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let knots_s = knots
+        .iter()
+        .map(|k| step_real(*k))
+        .collect::<Vec<_>>()
+        .join(",");
+    let knot_spec = knot_spec_token(curve.knot_distribution());
+    // ISO 10303-42 / OCCT (`data/Shape-2.step:204`):
+    // name, degree, poles, curve_form, closed, self_intersect, mults, knots, knot_spec.
+    // No `SELF` weights slot — rational curves use a complex instance.
+    match &curve.weights {
+        None => Ok(step.emit(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',{},({}),.UNSPECIFIED.,{},.F.,({mults_s}),({knots_s}),{knot_spec})",
+            curve.degree, poles, closed,
+        ))),
+        Some(w) => {
+            let weights = w
+                .iter()
+                .map(|wi| step_real(*wi))
+                .collect::<Vec<_>>()
+                .join(",");
+            Ok(step.emit(format!(
+                "(BOUNDED_CURVE() B_SPLINE_CURVE({},({poles}),.UNSPECIFIED.,{closed},.F.) \
+                 B_SPLINE_CURVE_WITH_KNOTS(({mults_s}),({knots_s}),{knot_spec}) \
+                 GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({weights})) \
+                 REPRESENTATION_ITEM('') CURVE())",
+                curve.degree,
+            )))
+        }
+    }
 }
 
 /// The STEP `knot_spec` token for a `GeomAbs_BSplKnotDistribution`
@@ -682,7 +769,7 @@ pub fn write_trimmed_curve(step: &mut StepWriter, curve_ref: usize, a: f64, b: f
 /// Emit an `OFFSET_CURVE_3D` entity: `curve_ref` shifted by `offset` along the
 /// constant direction `dir_ref`.
 ///
-/// `self_intersect` and `curve_form` are left `UNSPECIFIED` (a caller that
+/// `self_intersect` and `curve_form` are left `.UNSPECIFIED.` (a caller that
 /// knows the basis's analytic form may override them).
 pub fn write_offset_curve(
     step: &mut StepWriter,
@@ -691,7 +778,7 @@ pub fn write_offset_curve(
     dir_ref: usize,
 ) -> Result<usize, String> {
     Ok(step.emit(format!(
-        "OFFSET_CURVE_3D('',#{curve_ref},#{dir_ref},{},UNSPECIFIED,UNSPECIFIED)",
+        "OFFSET_CURVE_3D('',#{curve_ref},#{dir_ref},{},.UNSPECIFIED.,.UNSPECIFIED.)",
         step_real(offset)
     )))
 }

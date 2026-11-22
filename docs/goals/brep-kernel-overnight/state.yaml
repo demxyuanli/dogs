@@ -1,0 +1,167 @@
+# GoalBuddy v2 state.yaml
+version: 2
+
+goal:
+  title: "Overnight BRep geometry-core residual closure"
+  slug: "brep-kernel-overnight"
+  kind: specific
+  tranche: "Auto-advance Scout/Judge/Worker until actionable BRep-core residuals closed or parked; soft wall 2026-11-18 08:00 Asia/Shanghai."
+  status: complete
+  oracle:
+    signal: "Actionable UNPORTED with cxx branch + G0-G5 baseline closed or parked with cite; cargo check 0; named gates PASS; no new #[test]/STEP OwnParams. Post-T999: G2/G3 step_obj_gates restored via P020."
+    cadence: "named gate after each Worker; T999 or soft wall."
+    final_proof: "T999 full_outcome_complete true, or soft-wall incomplete tranche receipt."
+  intake:
+    original_request: "开始夜间任务，启动一个自动推进任务，自动按照一步一步推进，直到所有关于brep核心的任务闭环完成"
+    interpreted_outcome: "Overnight continuous BRep core residual closure until actionable backlog empty or soft wall."
+    input_shape: specific
+    audience: "project owner"
+    authority: approved
+    proof_type: metric
+    completion_proof: "Actionable backlog closed/parked; gates green; T999 or soft-wall receipt."
+    likely_misfire: "Count debug parks as must-fix; invent tests; STEP OwnParams; heuristics."
+    blind_spots_considered:
+      - "Prior brep-kernel-parity closed analysis+P001/P002; backlog remains."
+      - "Soft wall is pause."
+      - "BOPAlgo vs TopOpeBRep verify nuance."
+    existing_plan_facts:
+      - "G0-G5 fixture matrix frozen in brep-kernel-parity notes/canvas."
+      - "OCCT five gates."
+      - "Soft wall 2026-11-18 08:00 +08."
+    goal_oracle: "cargo check; G0-G5 as touched; actionable backlog empty or soft-wall."
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+  goal_pressure_requires_oracle: true
+  no_completion_on_weak_proof: true
+  soft_wall:
+    at: "2026-11-18T08:00:00+08:00"
+    behavior: "pause with incomplete tranche receipt; do not set full_outcome_complete true"
+  slice_policy:
+    max_consecutive_tiny_tasks: 2
+    prefer_vertical_slices: true
+    judge_picks_largest_safe_slice: true
+    worker_completes_whole_slice: true
+
+agents:
+  scout: bundled_not_installed
+  worker: bundled_not_installed
+  judge: bundled_not_installed
+
+visual_board:
+  selected: local
+  local:
+    status: planned
+    command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/brep-kernel-overnight"
+
+active_task: null
+
+packages:
+  - id: P023
+    title: "Project range-widen uses Geom_Curve::IsClosed"
+    path: "crates/occt-topo/src/pcurve_full/surface_projector/iso_param.rs"
+    verify: "step_obj_gates 4/4 PASS"
+  - id: P022
+    title: "Enable T312 XSAlgo CheckPCurve (cxx:175)"
+    path: "crates/occt-topo/src/shhealing/wire_fix/same_parameter.rs"
+    verify: "step_obj_gates 4/4 PASS"
+  - id: P021
+    title: "actor_read transfer_srr aNbRep (cxx:2704)"
+    path: "crates/occt-exchange/src/step/control/actor_read/transfer_shape.rs"
+    verify: "step_obj_gates 4/4 PASS"
+  - id: P020
+    title: "SsrComposer PrepareUnits on SR/SRR (Inventor T0M/acs10)"
+    path: "crates/occt-exchange/src/step/read_geometry/srr_composer.rs"
+    verify: "step_obj_gates 4/4 PASS"
+  - id: P019
+    title: "offset_shell PerformByJoin fallback"
+    path: "crates/occt-topo/src/brep_offset/shell_offset.rs"
+    verify: "G0+G1+G4+G5 PASS"
+  - id: P018
+    title: "Wire GMergeFaces/GMergeSolids into MergeKPart isfafa/issoso"
+    path: "crates/occt-topo/src/topopebrep/build/builder/k_part/merge_same.rs"
+    verify: "G0+G1+G5 PASS"
+  - id: P017
+    title: "GFABUMakeFaces FC2D + max(tolE,tolpc)"
+    path: "crates/occt-topo/src/topopebrep/build/builder/make_faces.rs"
+    verify: "G0+G1+G5 PASS"
+  - id: P016
+    title: "CORRISO non-iso SPLITEDGE returns SPLITEDGE"
+    path: "crates/occt-topo/src/topopebrep/tool/corr_iso/faulty_uv.rs"
+    verify: "G0+G1+G5 PASS"
+  - id: P015
+    title: "FC2D_make2d no-C3D ProjLib arm"
+    path: "crates/occt-topo/src/topopebrep/tool/c2d.rs"
+    verify: "G1+G5 PASS"
+  - id: P014
+    title: "FUN_tool_pcurveonF with C2d rebuild face"
+    path: "crates/occt-topo/src/topopebrep/tool/topology.rs"
+    verify: "G1+G5 PASS"
+
+tasks:
+  - id: T001
+    title: "Scout actionable BRep residual backlog"
+    status: done
+    agent: scout
+    depends_on: []
+    deliverable: "Ranked actionable list (exclude OCCT_DEBUG/Message_Msg/intentional parks) + G0-G5 binding"
+    notes: "notes/T001-actionable-backlog.md"
+
+  - id: T002
+    title: "Judge largest overnight Worker slice"
+    status: done
+    agent: judge
+    depends_on: [T001]
+    deliverable: "allowed_files + verify + stop_if"
+
+  - id: T003
+    title: "Worker residual package N (loop)"
+    status: done
+    agent: worker
+    depends_on: [T002]
+    deliverable: "cxx-aligned fix; check; named gate PASS; receipt"
+    notes: "P001-P019 landed; actionable backlog empty."
+
+  - id: T999
+    title: "Judge overnight oracle / soft wall"
+    status: done
+    agent: judge
+    depends_on: [T003]
+    deliverable: "full_outcome_complete or soft-wall incomplete receipt"
+    notes: "notes/T999-oracle.md — full_outcome_complete true before soft wall."
+
+history:
+  - at: "2026-11-17T23:30:00+08:00"
+    event: created
+    detail: "Overnight board seeded; soft wall 2026-11-18 08:00; active T001."
+  - at: "2026-11-18T00:16:00+08:00"
+    event: packages
+    detail: "P014-P019; stale UNPORTED cleanup; actionable backlog empty."
+  - at: "2026-11-18T00:16:30+08:00"
+    event: oracle
+    detail: "T999 full_outcome_complete true; G0/G1/G4/G5 PASS; cargo check 0."
+  - at: "2026-11-18T06:30:00+08:00"
+    event: package
+    detail: "P020 PrepareUnits on SsrComposer SR/SRR; step_obj_gates 4/4 PASS; T312 stays false."
+  - at: "2026-11-21T16:30:00+08:00"
+    event: package
+    detail: "P021 actor_read transfer_srr aNbRep; step_obj_gates 4/4 PASS."
+  - at: "2026-11-21T17:00:00+08:00"
+    event: package
+    detail: "P022 T312_WIRE_XSALGO_CHECKPCURVE=true; step_obj_gates 4/4 PASS (~332s)."
+  - at: "2026-11-21T17:15:00+08:00"
+    event: package
+    detail: "P023 Project widen via Curve::is_closed; BSpline Computational; step_obj_gates 4/4."
+  - at: "2026-11-21T17:45:00+08:00"
+    event: oracle
+    detail: "Re-Scout actionable empty; G0/G1/G2-G3/G4/G5 all PASS; T999 full_outcome_complete true."

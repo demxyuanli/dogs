@@ -10,14 +10,11 @@
 //! `FUN_ds_PURGEforE9` / `FUN_ds_PointToVertex` / `FUN_ds_redusamsha`
 //! family lives in [`super::complete_ds`], keyed by its own `.cxx` lines.
 //!
-//! Still UNPORTED in this file's source range: `FDS_HasSameDomain3d`'s
-//! geometry branch is in [`fds_has_same_domain3d`]; `FDS_SIisGIofIofSBAofTofI`
-//! is [`fds_si_is_gi_of_i_of_sba_of_t_of_i`]. `FUN_ds_hasFEI` (`:3279`),
-//! `FUN_ds_ONesd` (`:3308`), `FUN_ds_unkeepEVIonGb1` (`:3364`),
-//! `FDS_LOIinfsup`'s 2d half (`:3427`), `FDS_parbefaft` (`:3571`),
-//! `FDS_stateEwithF2d` (`:3598`) and `FUN_ds_FEIGb1TO0` (`:3647`) are the
-//! remaining entry points of the file; `FUN_ds_unkeepEVIonGb1` is only
-//! called from commented-out code in `TopOpeBRep_DSFiller.cxx:769`.
+//! `FDS_HasSameDomain3d` / `FDS_SIisGIofIofSBAofTofI` /
+//! `FUN_ds_hasFEI` / `FUN_ds_ONesd` / `FDS_LOIinfsup` / `FDS_parbefaft` /
+//! `FDS_stateEwithF2d` live in the sibling modules re-exported below.
+//! `FUN_ds_unkeepEVIonGb1` / `FUN_ds_FEIGb1TO0` stay parked: their only OCCT
+//! call sites are commented out (`DSFiller.cxx:768`, `Reducer.cxx:44`).
 //!
 //! OCCT's `bool(a, b)` output pairs become `Option`/tuple returns, and the
 //! `bool FDS_data(it, I, ...)` overload becomes [`fds_data_is_unknown`].

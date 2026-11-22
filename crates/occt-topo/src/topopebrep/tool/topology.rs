@@ -20,6 +20,8 @@
 //! - `FUN_tool_Eshared(V, F1, F2, Eshared)` (`:843-883`)
 //! - `FUN_tool_EtgF` (`:541-558`) and `FUN_tool_EtgOOE` (`:561-583`)
 
+use std::sync::Arc;
+
 use occt_core::bnd::BndBox;
 use occt_core::gp::{GpDir, GpPnt, GpPnt2d, GpVec};
 use occt_core::precision::CONFUSION;
@@ -605,32 +607,127 @@ pub fn fun_tool_comparebndkole(sh1: &TopoShape, sh2: &TopoShape) -> i32 {
     }
 }
 
+/// `FUN_tool_typ(E)` (`TOPOLOGY.cxx:674-679`): `BRepAdaptor_Curve(E).GetType()`.
+pub fn fun_tool_typ(e: &TopoShape) -> crate::geom_abs_curve_type::GeomAbsCurveType {
+    CurveAdaptor::of_edge(&Edge(e.clone())).get_type()
+}
+
+/// `FUN_tool_line(E)` (`TOPOLOGY.cxx:682-687`).
+pub fn fun_tool_line_edge(e: &TopoShape) -> bool {
+    fun_tool_typ(e) == crate::geom_abs_curve_type::GeomAbsCurveType::Line
+}
+
+/// `FUN_tool_quad(E)` (`TOPOLOGY.cxx:1077-1083`).
+pub fn fun_tool_quad_edge(e: &TopoShape) -> bool {
+    super::geometry::fun_quad_ct(fun_tool_typ(e))
+}
+
+/// `FUN_tool_line(const BRepAdaptor_Curve&)` (`TOPOLOGY.cxx:1070-1074`).
+pub fn fun_tool_line_bac(bac: &CurveAdaptor) -> bool {
+    bac.get_type() == crate::geom_abs_curve_type::GeomAbsCurveType::Line
+}
+
 /// `FUN_tool_pcurveonF(F, E)` (`TopOpeBRepTool_TOPOLOGY.cxx:1347-1367`):
 /// project `E`'s 3-D curve on `F` and attach the resulting p-curve to `E`.
 ///
-/// OCCT calls `TopOpeBRepTool_CurveTool::MakePCurveOnFace` (`CurveTool.cxx:1040-1160`),
-/// which is `ProjLib_ProjectedCurve` plus the UV-window shifting of
-/// `CurveTool.cxx:1071-1152`; the port uses
-/// [`crate::pcurve::make_pcurve_on_face`], the same projection, and writes the
-/// range and the p-curve the way `BRep_Builder::UpdateEdge(E, C2d, F, Tol)`
-/// does. The UV-window shift is UNPORTED.
+/// OCCT calls `TopOpeBRepTool_CurveTool::MakePCurveOnFace(F, C3d, tolReached2d,
+/// f, l)` (`CurveTool.cxx:1040-1156`) — `ProjLib_ProjectedCurve` plus the
+/// sphere / periodic UV-window shift — then
+/// `BRep_Builder::UpdateEdge(E, C2d, F, Tolerance(E))` (`cxx:1363-1365`).
 pub fn fun_tool_pcurveon_f(f: &TopoShape, e: &TopoShape) -> bool {
     let (Some(face), Some(edge)) = (Face::wrap(f.clone()), Edge::wrap(e.clone())) else {
         return false;
     };
     // cxx:1350-1354: `BRep_Tool::Curve(E, f, l)` null.
-    if BRepTool::edge_curve(&edge).is_none() {
-        return false;
-    }
-    let Ok(c2d) = crate::pcurve::make_pcurve_on_face(&edge, &face) else {
+    let Some(c3d) = BRepTool::edge_curve(&edge) else {
         return false;
     };
+    let (fpar, lpar) = BRepTool::edge_parameters(&edge);
+    let Some(surface) = BRepTool::face_surface(&face) else {
+        return false;
+    };
+    let bounds = BRepTool::uv_bounds(&face);
+    let (Some(c2d), _tol_reached_2d) =
+        super::curve_tool::CurveTool::make_pcurve_on_face(surface, c3d, fpar, lpar, Some(bounds))
+    else {
+        return false;
+    };
+    // cxx:1363-1365: `UpdateEdge(E, C2D, F, tolE)` — keep edge tolerance.
     let reg = crate::tgeometry::GeometryRegistry::global();
     let face_key = crate::tgeometry::GeometryRegistry::shape_key(&face.0);
-    let (fpar, lpar) = BRepTool::edge_parameters(&edge);
     reg.set_edge_pcurve(&edge.0, face_key, c2d);
     reg.set_pcurve_range(&edge.0, face_key, fpar, lpar);
     true
+}
+
+/// `FUN_tool_pcurveonF(fF, faultyE, C2d, newf)` (`TOPOLOGY.cxx:1370-1438`):
+/// rebuild `fF` so `faultyE` carries `C2d` on that face; `newf` is the rebuilt
+/// face when any wire changed.
+pub fn fun_tool_pcurveon_f_with_c2d(
+    f_f: &TopoShape,
+    faulty_e: &TopoShape,
+    c2d: Arc<dyn occt_geom2d::curve::Curve2d>,
+    new_f: &mut Option<TopoShape>,
+) -> bool {
+    *new_f = None;
+    let Some(face) = Face::wrap(f_f.clone()) else {
+        return false;
+    };
+    let mut low: Vec<TopoShape> = Vec::new();
+    let mut has_new_f = false;
+    let mut exw = Explorer::new(f_f, ShapeType::Wire);
+    while exw.more() {
+        let w = exw.current().clone();
+        exw.next();
+        let mut loe: Vec<TopoShape> = Vec::new();
+        let mut has_new_w = false;
+        let mut exe = Explorer::new(&w, ShapeType::Edge);
+        while exe.more() {
+            let e = exe.current().clone();
+            exe.next();
+            if !crate::topo_tools::is_equal(&e, faulty_e) {
+                loe.push(e);
+                continue;
+            }
+            let Some(edge) = Edge::wrap(e.clone()) else {
+                loe.push(e);
+                continue;
+            };
+            let tol_e = BRepTool::edge_tolerance(&edge);
+            let mut new_e = faulty_e.clone();
+            let face_key = crate::tgeometry::GeometryRegistry::shape_key(&face.0);
+            let reg = crate::tgeometry::GeometryRegistry::global();
+            reg.set_edge_pcurve(&new_e, face_key, c2d.clone());
+            if tol_e > 0.0 {
+                reg.raise_edge_tolerance(&new_e, tol_e);
+            }
+            new_e.set_orientation(e.orientation());
+            loe.push(new_e);
+            has_new_w = true;
+            has_new_f = true;
+        }
+        if has_new_w {
+            let mut new_w = None;
+            if !fun_tool_make_wire(&loe, &mut new_w) {
+                return false;
+            }
+            if let Some(nw) = new_w {
+                low.push(nw);
+            }
+        } else {
+            low.push(w);
+        }
+    }
+    if has_new_f {
+        let mut nf = f_f.empty_copied();
+        let builder = crate::builder::TopoBuilder::new();
+        for w in &low {
+            builder.add(&mut nf, w);
+        }
+        *new_f = Some(nf);
+        return true;
+    }
+    false
 }
 
 /// `FUN_tool_MakeWire(loE, newW)` (`TopOpeBRepTool_TOPOLOGY.cxx:1626-1638`):

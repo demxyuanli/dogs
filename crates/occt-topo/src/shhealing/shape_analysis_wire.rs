@@ -28,7 +28,7 @@ use crate::shhealing::shape_analysis_edge::ShapeAnalysisEdge;
 use crate::shhealing::small_area::check_small_area;
 use crate::shhealing::wire_fix::{
     check_connected, check_degenerated, check_lacking, check_notched_edges, check_small,
-    ConnectedCheck, DegeneratedCheck,
+    DegeneratedCheck,
 };
 use crate::shhealing::wire_self_inter_driver::{
     check_closed as saw_check_closed, check_self_intersection,
@@ -288,9 +288,14 @@ impl ShapeAnalysisWire {
         let nb = edges_of_wire(wire).len();
         for i in 1..=nb {
             let c = check_connected(wire, self.precision, p, i);
-            if !matches!(c, ConnectedCheck::None) {
+            // `CheckConnected(prec)` (`cxx:234-241`) ORs each edge status and
+            // returns `StatusConnected(DONE)`. `FAIL1` / `FAIL2` are recorded
+            // and do not count as DONE (`cxx:615-650`).
+            if c.is_done() {
                 any = true;
                 self.status |= SHAPEEXTEND_DONE;
+            } else if c.is_fail() {
+                self.status |= SHAPEEXTEND_FAIL;
             }
         }
         self.status_connected |= self.status;

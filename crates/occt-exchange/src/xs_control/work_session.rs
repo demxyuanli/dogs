@@ -310,9 +310,7 @@ impl XsWorkSession {
         let Some(model) = self.base.model() else {
             return ReturnStatus::RetVoid;
         };
-        let status = self
-            .transfer_writer
-            .transfer_write_shape(model.as_ref(), shape);
+        let status = self.transfer_writer.transfer_write_shape(model, shape);
         if compgraph {
             self.base.compute_graph();
         }

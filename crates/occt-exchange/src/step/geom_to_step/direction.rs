@@ -30,6 +30,16 @@ impl MakeDirection {
         }
     }
 
+    /// 2d `DIRECTION` from XY components.
+    pub fn from_xy(x: f64, y: f64) -> Self {
+        let mut item = StepGeomItem::new("DIRECTION");
+        item.reals = vec![x, y];
+        Self {
+            root: GeomToStepRoot { done: true },
+            value: Some(Arc::new(item)),
+        }
+    }
+
     pub fn is_done(&self) -> bool {
         self.root.is_done()
     }

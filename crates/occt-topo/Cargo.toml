@@ -32,3 +32,13 @@ path = "examples/export_data_obj.rs"
 [[example]]
 name = "brep_graph_roundtrip"
 path = "examples/brep_graph_roundtrip.rs"
+
+[[example]]
+name = "brep_g0_roundtrip"
+path = "examples/brep_g0_roundtrip.rs"
+
+[[example]]
+name = "step_brep_convert"
+path = "examples/step_brep_convert.rs"
+
+

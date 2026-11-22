@@ -45,9 +45,49 @@ pub fn scan_gdt_entities(content: &str) -> Vec<ScannedGdtEnt> {
         while k < bytes.len() && bytes[k].is_ascii_whitespace() {
             k += 1;
         }
-        // Complex entity `#N=( A() B() )` — skip body; typed tables UNPORTED.
+        // Complex entity `#N=( A(...) B(...) )` — each member type participates
+        // in the CAF GDT scan (OCCT typed complex entities).
         if k < bytes.len() && bytes[k] == b'(' {
-            i = k;
+            let mut depth = 0i32;
+            let mut p = k;
+            let mut name_start: Option<usize> = None;
+            while p < bytes.len() {
+                let c = bytes[p];
+                if c == b'(' {
+                    if depth == 1 {
+                        if let Some(ns) = name_start {
+                            let type_name = content[ns..p].trim().to_string();
+                            if let Some(kind) = classify_gdt_type_name(&type_name) {
+                                out.push(ScannedGdtEnt {
+                                    id,
+                                    type_name,
+                                    kind,
+                                });
+                            }
+                        }
+                        name_start = None;
+                    }
+                    depth += 1;
+                    p += 1;
+                    continue;
+                }
+                if c == b')' {
+                    depth -= 1;
+                    p += 1;
+                    if depth <= 0 {
+                        break;
+                    }
+                    continue;
+                }
+                if depth == 1
+                    && name_start.is_none()
+                    && (c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    name_start = Some(p);
+                }
+                p += 1;
+            }
+            i = p;
             continue;
         }
         let name_start = k;

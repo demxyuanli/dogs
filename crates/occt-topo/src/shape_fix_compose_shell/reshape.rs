@@ -125,7 +125,14 @@ impl MapReShape {
     /// `Apply(shape)` answering the null shape as `None` (`ShapeBuild_ReShape.
     /// cxx:180-186`).
     pub fn apply_option(&mut self, s: &TopoShape) -> Option<TopoShape> {
-        self.apply_impl(s, &mut Vec::new())
+        self.apply_impl(s, ShapeType::Shape, &mut Vec::new())
+    }
+
+    /// `ShapeBuild_ReShape::Apply(shape, until)` (`ShapeBuild_ReShape.cxx` 2-arg
+    /// / `applyImpl` stop when `st >= until`).
+    pub fn apply_until(&mut self, s: &TopoShape, until: ShapeType) -> TopoShape {
+        self.apply_impl(s, until, &mut Vec::new())
+            .unwrap_or_else(|| s.clone())
     }
 
     /// `BRepTools_ReShape::Replace` (`BRepTools_ReShape.cxx:164-209`), as an
@@ -213,12 +220,15 @@ impl MapReShape {
         Some(newsh)
     }
 
-    /// `ShapeBuild_ReShape::applyImpl` (`ShapeBuild_ReShape.cxx:200-324`) with
-    /// `until = TopAbs_SHAPE`. `in_flight` is OCCT's DFS cycle guard
-    /// (`cxx:220-226`): a shape already being descended is returned through its
-    /// direct replacement only. `None` is OCCT's null shape, i.e. a removed
-    /// shape or a removed component (`cxx:184-187`, `cxx:225-229`).
-    fn apply_impl(&mut self, s: &TopoShape, in_flight: &mut Vec<ShapeMapKey>) -> Option<TopoShape> {
+    /// `ShapeBuild_ReShape::applyImpl` (`ShapeBuild_ReShape.cxx`): `in_flight` is
+    /// OCCT's DFS cycle guard. `None` is OCCT's null shape. Stop when
+    /// `st >= until` (`ShapeBuild_ReShape.cxx` 2-arg Apply).
+    fn apply_impl(
+        &mut self,
+        s: &TopoShape,
+        until: ShapeType,
+        in_flight: &mut Vec<ShapeMapKey>,
+    ) -> Option<TopoShape> {
         if s.is_null() {
             return Some(s.clone()); // `cxx:205-208`.
         }
@@ -245,11 +255,15 @@ impl MapReShape {
         if replaced {
             // `cxx:228-237`: the modifications apply to the replacement as well.
             in_flight.push(key(s));
-            let res = self.apply_impl(&new_shape, in_flight);
+            let res = self.apply_impl(&new_shape, until, in_flight);
             in_flight.pop();
             return res;
         }
         let st = s.shape_type();
+        // `if (aST >= theUntil) return aNewShape;` (ShapeBuild_ReShape applyImpl).
+        if (st as i32) >= (until as i32) {
+            return Some(new_shape);
+        }
         if matches!(st, ShapeType::Vertex | ShapeType::Shape) {
             return Some(s.clone()); // `cxx:244-247`.
         }
@@ -263,7 +277,7 @@ impl MapReShape {
         let mut modified = false;
         let mut new_children: Vec<(TopoShape, TopoShape)> = Vec::with_capacity(children.len());
         for c in &children {
-            match self.apply_impl(c, in_flight) {
+            match self.apply_impl(c, until, in_flight) {
                 Some(nc) => {
                     if !crate::topo_tools::is_same(&nc, c) {
                         modified = true;
@@ -520,6 +534,11 @@ impl SharedReShape {
     /// `Apply` answering null as `None` (removed shape); see [`MapReShape::apply_option`].
     pub fn apply_option(&mut self, s: &TopoShape) -> Option<TopoShape> {
         self.0.borrow_mut().apply_option(s)
+    }
+
+    /// `ShapeBuild_ReShape::Apply(shape, until)`.
+    pub fn apply_until(&mut self, s: &TopoShape, until: ShapeType) -> TopoShape {
+        self.0.borrow_mut().apply_until(s, until)
     }
 
     /// Mutable access to the underlying [`MapReShape`] (for `Remove`).

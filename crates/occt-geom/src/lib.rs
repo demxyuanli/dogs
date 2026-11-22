@@ -74,6 +74,7 @@ pub mod geom_adaptor_transformed_surface;
 pub use geom_adaptor_transformed_curve::GeomAdaptorTransformedCurve;
 pub use geom_adaptor_transformed_surface::GeomAdaptorTransformedSurface;
 pub mod geom_abs_curve_type;
+pub mod geom_tools;
 pub mod projlib_project_on_plane;
 pub mod geom_bnd_lib;
 pub mod extrema;

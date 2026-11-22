@@ -68,8 +68,8 @@ impl ShellSewing {
         if shape.is_null() || self.shells.is_empty() {
             return shape.clone();
         }
-        // `myReShape->Apply(shape, TopAbs_FACE, 2)` (`cxx:89`).
-        let mut res = self.reshape.apply(shape);
+        // `myReShape->Apply(shape, TopAbs_FACE, 2)` (`cxx:89`): until=FACE.
+        let mut res = self.reshape.apply_until(shape, ShapeType::Face);
 
         // Orient solids correctly (`cxx:91-110`).
         self.reshape.clear();
@@ -89,8 +89,8 @@ impl ShellSewing {
             }
         }
         if ns != 0 {
-            // `myReShape->Apply(res, TopAbs_SHELL, 2)` (`cxx:109`).
-            res = self.reshape.apply(&res);
+            // `myReShape->Apply(res, TopAbs_SHELL, 2)` (`cxx:109`): until=SHELL.
+            res = self.reshape.apply_until(&res, ShapeType::Shell);
         }
         res
     }
@@ -108,8 +108,9 @@ impl ShellSewing {
             tol
         };
         self.init(shape);
+        // `cxx:132-137`: Prepare==0 -> null shape (not the input clone).
         if self.prepare(use_tol) == 0 {
-            return shape.clone();
+            return TopoShape::new(ShapeType::Shape);
         }
         self.apply(shape, use_tol)
     }

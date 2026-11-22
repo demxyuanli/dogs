@@ -125,16 +125,107 @@ impl Default for ShapeFixParameters {
 
 impl ShapeFixParameters {
     pub fn step_reader() -> Self {
-        Self::default()
+        let mut s = Self::default();
+        s.apply_dogs_sf_off();
+        s
     }
 
     pub fn iges_reader() -> Self {
-        Self {
+        let mut s = Self {
             detalization_level: ShapeType::Edge,
             create_open_solid_mode: FIX,
             fix_tail_mode: FIX_OR_NOT,
             max_tail_angle: FIX_OR_NOT,
             ..Self::default()
+        };
+        s.apply_dogs_sf_off();
+        s
+    }
+
+    /// Probe gate: `DOGS_SF_OFF=seam,notched,connected,...` forces those
+    /// FixShape modes to `NOT_FIX` (bisect which arm drops edges on re-read).
+    pub fn apply_dogs_sf_off(&mut self) {
+        let Ok(raw) = std::env::var("DOGS_SF_OFF") else {
+            return;
+        };
+        for tok in raw.split(|c| matches!(c, ',' | '|' | ';' | ' ')) {
+            let t = tok.trim().to_ascii_lowercase();
+            if t.is_empty() {
+                continue;
+            }
+            match t.as_str() {
+                "seam" | "missing_seam" => self.fix_missing_seam_mode = NOT_FIX,
+                "notched" | "notched_edges" => self.fix_notched_edges_mode = NOT_FIX,
+                "small" => self.fix_small_mode = NOT_FIX,
+                "degen" | "degenerated" => self.fix_degenerated_mode = NOT_FIX,
+                "connected" => self.fix_connected_mode = NOT_FIX,
+                "wire" => {
+                    self.fix_wire_mode = NOT_FIX;
+                    self.fix_free_wire_mode = NOT_FIX;
+                }
+                "face" => {
+                    self.fix_face_mode = NOT_FIX;
+                    self.fix_free_face_mode = NOT_FIX;
+                }
+                "shell" => {
+                    self.fix_shell_mode = NOT_FIX;
+                    self.fix_free_shell_mode = NOT_FIX;
+                }
+                "small_area" => self.fix_small_area_wire_mode = NOT_FIX,
+                "lacking" => self.fix_lacking_mode = NOT_FIX,
+                "self_int" | "self_intersection" => self.fix_self_intersection_mode = NOT_FIX,
+                "edge_curves" => self.fix_edge_curves_mode = NOT_FIX,
+                "add3d" | "add_curve3d" => self.fix_add_curve_3d_mode = NOT_FIX,
+                "shifted" => self.fix_shifted_mode = NOT_FIX,
+                "reversed2d" => self.fix_reversed_2d_mode = NOT_FIX,
+                "fix_seam" => self.fix_seam_mode = NOT_FIX,
+                "sameparam" | "same_parameter" => self.fix_same_parameter_mode = NOT_FIX,
+                "reorder" => self.fix_reorder_mode = NOT_FIX,
+                "orientation" => {
+                    self.fix_orientation_mode = NOT_FIX;
+                    self.fix_face_orientation_mode = NOT_FIX;
+                    self.fix_shell_orientation_mode = NOT_FIX;
+                }
+                "shell_orient" | "face_orient" => {
+                    self.fix_face_orientation_mode = NOT_FIX;
+                    self.fix_shell_orientation_mode = NOT_FIX;
+                }
+                "face_only_orient" => self.fix_orientation_mode = NOT_FIX,
+                "split_face" => self.fix_split_face_mode = NOT_FIX,
+                "loop_wires" => self.fix_loop_wires_mode = NOT_FIX,
+                "intersecting_wires" => self.fix_intersecting_wires_mode = NOT_FIX,
+                "periodic" => {
+                    // Face ClearModes default is FIX_OR_NOT; no DE key. Face
+                    // from_parameters hard-codes FIX_OR_NOT — see dogs override
+                    // in ShapeFixFaceModes::from_parameters.
+                }
+                "topo" => self.modify_topology_mode = NOT_FIX,
+                // Skip `ShapeFixShell::perform` / solid shell loop entirely
+                // (probe: count after STEP translate, before any FixShape arm).
+                "heal" | "fixshape" => {
+                    self.fix_shell_mode = NOT_FIX;
+                    self.fix_free_shell_mode = NOT_FIX;
+                    self.fix_face_mode = NOT_FIX;
+                    self.fix_free_face_mode = NOT_FIX;
+                    self.fix_face_orientation_mode = NOT_FIX;
+                    self.fix_shell_orientation_mode = NOT_FIX;
+                    self.fix_wire_mode = NOT_FIX;
+                    self.fix_free_wire_mode = NOT_FIX;
+                    self.fix_same_parameter_mode = NOT_FIX;
+                    self.fix_vertex_tolerance_mode = NOT_FIX;
+                }
+                _ => {}
+            }
         }
+    }
+
+    /// True when `DOGS_SF_OFF` lists `periodic` (no DE field on the bag).
+    pub fn dogs_sf_off_has(token: &str) -> bool {
+        let Ok(raw) = std::env::var("DOGS_SF_OFF") else {
+            return false;
+        };
+        let want = token.to_ascii_lowercase();
+        raw.split(|c| matches!(c, ',' | '|' | ';' | ' '))
+            .any(|t| t.trim().eq_ignore_ascii_case(&want))
     }
 }

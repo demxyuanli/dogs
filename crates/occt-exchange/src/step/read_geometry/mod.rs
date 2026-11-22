@@ -17,7 +17,7 @@ impl<'a> Resolver<'a> {
                 let ax = parse_ref(&rec.args[1]).ok_or("CYLINDRICAL_SURFACE: bad axis ref")?;
                 // `StepToGeom::MakeCylindricalSurface` (`StepToGeom.cxx:1444-1453`):
                 // `SS->Radius() * LengthFactor()` (`cxx:1452`).
-                let r = parse_f64(&rec.args[2])? * self.length_factor;
+                let r = parse_f64(&rec.args[2])? * self.length_factor_of();
                 Arc::new(GeomCylinder::new(
                     GpCylinder::new(self.resolve_axis2(ax)?.to_ax3(), r)
                         .map_err(|e| format!("CYLINDRICAL_SURFACE: {e}"))?,
@@ -30,8 +30,8 @@ impl<'a> Resolver<'a> {
                 // `Ang = SS->SemiAngle() * theLocalFactors.PlaneAngleFactor()`
                 // (`cxx:1316`). OCCT then floors the angle at
                 // `Precision::Angular()` floor (`cxx:1319`).
-                let r = parse_f64(&rec.args[2])? * self.length_factor;
-                let mut a = parse_f64(&rec.args[3])? * self.plane_angle_factor;
+                let r = parse_f64(&rec.args[2])? * self.length_factor_of();
+                let mut a = parse_f64(&rec.args[3])? * self.plane_angle_factor_of();
                 let ang = occt_core::precision::ANGULAR;
                 if a.abs() < ang {
                     a = if a < 0.0 { -ang } else { ang };
@@ -45,7 +45,7 @@ impl<'a> Resolver<'a> {
                 let ax = parse_ref(&rec.args[1]).ok_or("SPHERICAL_SURFACE: bad axis ref")?;
                 // `StepToGeom::MakeSphericalSurface` (`StepToGeom.cxx:1893-1901`):
                 // `SS->Radius() * LengthFactor()` (`cxx:1899`).
-                let r = parse_f64(&rec.args[2])? * self.length_factor;
+                let r = parse_f64(&rec.args[2])? * self.length_factor_of();
                 Arc::new(GeomSphere::new(
                     GpSphere::new(self.resolve_axis2(ax)?.to_ax3(), r)
                         .map_err(|e| format!("SPHERICAL_SURFACE: {e}"))?,
@@ -59,32 +59,20 @@ impl<'a> Resolver<'a> {
                 // keeps the raw sign because `step_surface_is_reversed`
                 // (`StepToTopoDS_TranslateFace.cxx:479-491`) already handles the
                 // negative-major-radius face orientation.
-                let maj = parse_f64(&rec.args[2])? * self.length_factor;
-                let min = parse_f64(&rec.args[3])? * self.length_factor;
+                let maj = parse_f64(&rec.args[2])? * self.length_factor_of();
+                let min = parse_f64(&rec.args[3])? * self.length_factor_of();
                 Arc::new(GeomTorus::new(
                     GpTorus::new(self.resolve_axis2(ax)?.to_ax3(), maj, min)
                         .map_err(|e| format!("TOROIDAL_SURFACE: {e}"))?,
                 ))
             }
             "SURFACE_OF_REVOLUTION" => {
-                // SURFACE_OF_REVOLUTION(name, axis, generatrix) — the axis is an
-                // AXIS1_PLACEMENT and the generatrix a curve. STEP order is
-                // (axis, curve); FreeCAD emits (curve, axis). Detect which
-                // argument holds the AXIS1_PLACEMENT by its record type.
-                let r1 = parse_ref(&rec.args[1]);
-                let r2 = parse_ref(&rec.args[2]);
-                let is_axis1 = |r: usize| {
-                    self.record(r)
-                        .map(|rec| rec.type_name == "AXIS1_PLACEMENT")
-                        .unwrap_or(false)
-                };
-                let (axis_ref, gen_ref) = match (r1, r2) {
-                    (Some(a), Some(g)) if is_axis1(a) => (a, g),
-                    (Some(g), Some(a)) if is_axis1(a) => (a, g),
-                    (Some(a), Some(g)) => (a, g), // fallback: STEP order
-                    (Some(a), None) => (a, a),
-                    _ => return Err("SURFACE_OF_REVOLUTION: bad refs".into()),
-                };
+                // `RWStepGeom_RWSurfaceOfRevolution.cxx:44-68`: attr2=swept_curve,
+                // attr3=axis_position (no reorder).
+                let gen_ref = parse_ref(&rec.args[1])
+                    .ok_or("SURFACE_OF_REVOLUTION: bad swept_curve ref")?;
+                let axis_ref = parse_ref(&rec.args[2])
+                    .ok_or("SURFACE_OF_REVOLUTION: bad axis_position ref")?;
                 let axis = self.resolve_axis1(axis_ref)?;
                 let generatrix = self.resolve_curve(gen_ref)?;
                 Arc::new(GeomSurfaceOfRevolution::new(generatrix, axis))
@@ -189,7 +177,7 @@ impl<'a> Resolver<'a> {
                 let basis_ref = parse_ref(&rec.args[1]).ok_or("OFFSET_SURFACE: bad basis ref")?;
                 // `StepToGeom::MakeSurface` Offset arm (`StepToGeom.cxx:1940-1962`):
                 // `anOffset = OS->Distance() * LengthFactor()` (`cxx:1947`).
-                let distance = parse_f64(&rec.args[2])? * self.length_factor;
+                let distance = parse_f64(&rec.args[2])? * self.length_factor_of();
                 let basis = self.resolve_surface(basis_ref)?;
                 Arc::new(GeomOffsetSurface::new(basis, distance))
             }
@@ -204,16 +192,16 @@ impl<'a> Resolver<'a> {
                     .ok_or("RECTANGULAR_TRIMMED_SURFACE: bad basis ref")?;
                 let basis = self.resolve_surface(basis_ref)?;
                 let (u_fact, v_fact) = if basis.gp_sphere().is_some() || basis.gp_torus().is_some() {
-                    (self.plane_angle_factor, self.plane_angle_factor)
+                    (self.plane_angle_factor_of(), self.plane_angle_factor_of())
                 } else if basis.gp_cylinder().is_some() {
-                    (self.plane_angle_factor, self.length_factor)
+                    (self.plane_angle_factor_of(), self.length_factor_of())
                 } else if basis.is_surface_of_revolution() {
-                    (self.plane_angle_factor, 1.0)
+                    (self.plane_angle_factor_of(), 1.0)
                 } else if let Some(co) = basis.gp_cone() {
                     // `cxx:1866-1871`: `vFact = LengthFact / cos(SemiAngle)`.
-                    (self.plane_angle_factor, self.length_factor / co.semi_angle().cos())
+                    (self.plane_angle_factor_of(), self.length_factor_of() / co.semi_angle().cos())
                 } else if basis.gp_pln().is_some() {
-                    (self.length_factor, self.length_factor)
+                    (self.length_factor_of(), self.length_factor_of())
                 } else {
                     // `cxx:1845-1846`: `uFact = vFact = 1.` for any other basis.
                     (1.0, 1.0)

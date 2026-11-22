@@ -59,22 +59,10 @@ impl SurfaceOfRevolution {
             return None;
         }
         let name = rec.args.first().map(|s| parse_str(s)).unwrap_or_default();
-        let r1 = parse_ref(rec.args.get(1)?)?;
-        let r2 = parse_ref(rec.args.get(2)?)?;
-        // STEP order is (axis, curve); FreeCAD may emit (curve, axis).
-        let is_axis1 = |r: usize| {
-            typed
-                .get(&r)
-                .map(|h| matches!(h.as_ref(), StepGeomHandle::Axis1Placement(_)))
-                .unwrap_or(false)
-        };
-        let (axis_ref, curve_ref) = if is_axis1(r1) {
-            (r1, r2)
-        } else if is_axis1(r2) {
-            (r2, r1)
-        } else {
-            (r1, r2)
-        };
+        // `RWStepGeom_RWSurfaceOfRevolution.cxx:44-68`: attr2=swept_curve,
+        // attr3=axis_position.
+        let curve_ref = parse_ref(rec.args.get(1)?)?;
+        let axis_ref = parse_ref(rec.args.get(2)?)?;
         let axis_position = typed.get(&axis_ref)?.as_axis1_placement()?.clone();
         let swept_curve = typed.get(&curve_ref)?.clone();
         Some(Self {

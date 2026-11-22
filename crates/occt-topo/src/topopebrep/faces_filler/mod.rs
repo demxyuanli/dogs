@@ -57,10 +57,11 @@
 //! - `rline.rs`: `ProcessRLine` (`_1.cxx:647-1125`).
 //!
 //! UNPORTED (explicitly, with the OCCT body to translate):
-//! - `FC2D_HasC3D` / `FUN_tool_projPonC2D` (`TopOpeBRepTool_PROJECT.cxx:146-224`)
-//!   in `fun_proj_pon_l`.
 //! - The `processUNK` block of `ProcessRLine` (`_1.cxx:687-745`): compiled out
 //!   in OCCT (`processUNK` is `false` at `_1.cxx:682`).
+//!
+//! `FUN_tool_projPonC2D` / restriction-line `GetType==Line` live in
+//! `vp_position.rs` + `tool/project_curve.rs` (`PROJECT.cxx:146-222`).
 //!
 //! `LineInter::has_v_pon_r()` is true for most real face/face sections, so
 //! [`FacesFiller::insert`] runs `FillLineVPonR` → `ProcessRLine` /

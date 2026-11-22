@@ -22,7 +22,7 @@ use crate::brep_tool::BRepTool;
 use crate::builder::TopoBuilder;
 use crate::fclass2d::FaceState;
 use crate::iterator::ShapeIterator;
-use crate::shape::{Edge, Face, Shell, Solid, TopoShape, Vertex, Wire};
+use crate::shape::{CompSolid, Edge, Face, Shell, Solid, TopoShape, Vertex, Wire};
 use crate::tgeometry::GeometryRegistry;
 use crate::topo_tools::{edge_vertices, explorer_shapes, is_same, shape_map_key, ShapeMapKey};
 
@@ -152,7 +152,7 @@ impl Pipe {
             // `cxx:606-609`.
             ShapeType::Shell => {
                 explode = true;
-                Some(TopoShape::new(ShapeType::CompSolid))
+                Some(CompSolid::new().0)
             }
             // `cxx:611-614`.
             ShapeType::Solid | ShapeType::CompSolid => {

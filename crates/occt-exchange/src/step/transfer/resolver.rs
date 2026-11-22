@@ -23,6 +23,11 @@ pub(in crate::step) struct Resolver<'a> {
     /// `:1452`, `:1549`, `:1616`, `:1706`, `:1899`, `:1947`, `:2111`, `:2577`) and
     /// `GeomConvert_Units::DegreeToRadian` (`StepToTopoDS_TranslateEdge.cxx:573-580`).
     pub(in crate::step) length_factor: f64,
+    /// Temporary `PrepareUnits` override for dual-context MDADR
+    /// (`ActorRead.cxx:1536-1539`). When set, [`Self::length_factor_of`] /
+    /// [`Self::plane_angle_factor_of`] answer the override instead of the
+    /// file-wide factors.
+    pub(in crate::step) units_override: RefCell<Option<(f64, f64)>>,
     pub(in crate::step) b: TopoBuilder,
     pub(in crate::step) shape_cache: RefCell<HashMap<usize, TopoShape>>,
     /// `StepToTopoDS_TranslateTool::Bind` for vertices: a `VERTEX_POINT` record

@@ -47,10 +47,11 @@ fn exact_bspline_of(s: &dyn Surface) -> Option<GeomBSplineSurface> {
 /// no counterpart in OCCT: it cannot reproduce the source poles, and OCCT's
 /// reader is given the surface's own control net.
 ///
-/// UNPORTED: the trim of a `Geom_RectangularTrimmedSurface` is not wrapped in a
-/// `RECTANGULAR_TRIMMED_SURFACE` entity (`cxx:82-88`); only the basis surface is
-/// written, as `iges/emit_curve.rs` does for the same class. The trim itself is carried by
-/// the `ADVANCED_FACE` bounds.
+/// A `Geom_RectangularTrimmedSurface` basis is reached by peeling
+/// (`exact_bspline_of` / `MakeStepFace.cxx:168-174`). Face writers never emit
+/// `RECTANGULAR_TRIMMED_SURFACE` for the face geometry; that entity is only
+/// produced by `GeomToStep_MakeBoundedSurface.cxx:82-88` when the surface
+/// itself is the transfer subject. Face trim stays on `ADVANCED_FACE` bounds.
 pub(crate) fn bounded_bspline_surface(s: &dyn Surface) -> Option<GeomBSplineSurface> {
     let mut bs = exact_bspline_of(s)?;
     if bs.u_periodic() {
@@ -129,16 +130,30 @@ fn open_periodic_bspline(bs: &mut GeomBSplineCurve, periodic: bool) {
 /// `GeomConvert::CurveToBSplineCurve` (that conversion is `curve_to_bspline`
 /// above, used by the Bezier caller).
 pub(super) fn bounded_bspline_of_curve(c: &dyn Curve) -> Option<GeomBSplineCurve> {
+    // `GeomToStep_MakeBoundedCurve.cxx:44-51`: Copy then SetNotPeriodic when
+    // periodic. Non-periodic `new`/`rational` reject periodic pole/knot counts
+    // (`check_degree`), so build with the periodic flag first, then open.
     let poles = c.bspline_poles()?.to_vec();
     let knots = c.bspline_knots()?.to_vec();
     let degree = c.nurbs_degree()?;
     let weights = c.bspline_weights().map(|w| w.to_vec());
+    let periodic = c.is_periodic();
     let mut bs = match weights {
         Some(w) if w.len() == poles.len() => {
-            GeomBSplineCurve::rational(poles, w, knots, degree).ok()?
+            if periodic {
+                GeomBSplineCurve::from_parts(poles, Some(w), knots, degree, true)
+            } else {
+                GeomBSplineCurve::rational(poles, w, knots, degree).ok()?
+            }
         }
-        _ => GeomBSplineCurve::new(poles, knots, degree).ok()?,
+        _ => {
+            if periodic {
+                GeomBSplineCurve::from_parts(poles, None, knots, degree, true)
+            } else {
+                GeomBSplineCurve::new(poles, knots, degree).ok()?
+            }
+        }
     };
-    open_periodic_bspline(&mut bs, c.is_periodic());
+    open_periodic_bspline(&mut bs, periodic);
     Some(bs)
 }

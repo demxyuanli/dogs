@@ -22,7 +22,9 @@ fn oriented_like(v: &Vertex, orientation: Orientation) -> TopoShape {
 /// FAIL). When the order is not `Same`, [`apply_wire_order`] rewrites the
 /// stored edge list in place (`cxx:1387-1399`).
 pub fn fix_reorder_wire(wire: &Wire, _face: &Face) -> bool {
-    let (ok, _status) = fix_reorder_wire_3d(wire);
+    // Face rounds keep `ClosedWireMode = true`; callers that need the open-wire
+    // arm must use [`fix_reorder_wire_3d_closed`] with `modes.closed_mode`.
+    let (ok, _status) = fix_reorder_wire_3d_closed(wire, true);
     ok
 }
 
@@ -49,7 +51,7 @@ pub(crate) fn stored_manifold_edges(wire: &Wire) -> Vec<Edge> {
 /// `ShapeAnalysis_Wire.cxx:617-621` (a missing edge vertex), for which the
 /// caller sees ReorderOK = true and status 0.
 pub(in crate::shhealing) fn build_wire_order_3d(wire: &Wire) -> Option<(WireOrder, Vec<Edge>)> {
-    build_wire_order_3d_closed(wire, false)
+    build_wire_order_3d_closed(wire, true)
 }
 
 /// Same as [`build_wire_order_3d`] with `ShapeFix_Wire::ClosedWireMode`
@@ -79,7 +81,12 @@ pub(in crate::shhealing) fn build_wire_order_3d_closed(
 /// short-circuit (`ShapeAnalysis_Wire.cxx:617-621`, a missing edge vertex)
 /// answers `true`, exactly like `build_wire_order_3d`'s `None`.
 pub fn check_order_3d(wire: &Wire) -> bool {
-    match build_wire_order_3d(wire) {
+    check_order_3d_closed(wire, true)
+}
+
+/// `ShapeAnalysis_Wire::CheckOrder(sawo, closed)` with an explicit closed flag.
+pub fn check_order_3d_closed(wire: &Wire, closed: bool) -> bool {
+    match build_wire_order_3d_closed(wire, closed) {
         Some((order, _stored)) => order.status() == WireOrderStatus::Same,
         None => true,
     }
@@ -89,7 +96,9 @@ pub fn check_order_3d(wire: &Wire) -> bool {
 /// wire in 3D. Returns (ReorderOK, `ShapeAnalysis_WireOrder::Status`);
 /// `Reversed` is the `myStatusReorder` DONE3 case of `cxx:524-527`.
 pub fn fix_reorder_wire_3d(wire: &Wire) -> (bool, WireOrderStatus) {
-    fix_reorder_wire_3d_closed(wire, false)
+    // Default matches `ShapeFix_Wire::ClearModes` `myClosedMode = true`
+    // (`ShapeFix_Wire.cxx:171`) used by face `Perform` FixReorder (`cxx:500`).
+    fix_reorder_wire_3d_closed(wire, true)
 }
 
 /// `FixReorder` with `ClosedWireMode` (`ShapeFix_Wire.cxx:500` /
@@ -256,7 +265,7 @@ pub(in crate::shhealing) fn check_connected(wire: &Wire, precision_par: f64, pre
     }
     let p1 = BRepTool::vertex_point(&v1);
     let p2 = BRepTool::vertex_point(&v2);
-    let mut min3d = p1.distance(&p2);
+    let min3d = p1.distance(&p2);
     if min3d <= occt_core::precision::REAL_SMALL {
         return ConnectedCheck::Done1;
     }
@@ -278,7 +287,6 @@ pub(in crate::shhealing) fn check_connected(wire: &Wire, precision_par: f64, pre
     if dist > precision_par {
         return ConnectedCheck::Fail1;
     }
-    let _ = dist;
     ConnectedCheck::Fail2
 }
 

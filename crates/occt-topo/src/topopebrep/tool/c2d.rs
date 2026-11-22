@@ -32,29 +32,34 @@
 //! therefore holds one "new" curve per call, not one per face. The port keeps
 //! that shape of the store (a `Vec` of length one per edge).
 //!
-//! UNPORTED:
-//! - the "edge without a 3d curve" arm of `FC2D_make2d` (`cxx:307-328`): it
-//!   needs `FC2D_FancestorE` (`TopOpeBRepTool_2d.cxx:57-93`, unported), and
-//!   `BRepAdaptor_Curve(E, FE)` (`BRepAdaptor_Curve.cxx:91-120`) with no 3d
-//!   curve behind it. The arm answers an edge that has neither a 3d nor a 2d
-//!   representation — a degenerated point edge. The port answers `None` there,
-//!   which is what `make2d` returns when `FC2D_FancestorE` is null at
-//!   `cxx:312-315`.
-//! - `MakePCurve` (`cxx:58-94`) and the `OCCT_DEBUG` blocks.
+//! The no-C3D arm of `FC2D_make2d` (`cxx:307-328`) is
+//! [`fc2d_f_ancestor_e`] + `BRepAdaptor_Curve(E, FE)` as
+//! [`occt_geom::curve_on_surface::CurveOnSurface`] +
+//! `ProjLib_ProjectedCurve` + local `MakePCurve`. Null ancestor face still
+//! answers null as at `cxx:312-315`. `OCCT_DEBUG` blocks stay unported.
+//!
+//! The 3d projection arm of `FC2D_make2d` uses
+//! [`super::curve_tool::CurveTool::make_pcurve_on_face`] (`cxx:301`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_core::gp::{GpTrsf2d, GpVec2d};
+use occt_geom::curve::Curve;
+use occt_geom::curve_on_surface::CurveOnSurface;
+use occt_geom::projlib::ProjectedCurve;
 use occt_geom2d::Curve2d;
+use occt_geom2d::trimmed::Geom2dTrimmedCurve;
 
 use crate::abs::Orientation;
 use crate::shape::{Edge, Face, TopoShape};
 use crate::boptools_2d;
 use crate::brep_tool::BRepTool;
 use crate::topo_tools::{shape_map_key, ShapeMapKey};
+use crate::topopebrep::tool::h_box_tool::HBoxTool;
 use crate::topopebrep::tool::iso::uv_iso_curve;
+use crate::topopebrep::tool::tol::ftol_face_tolerances3d_faces;
 
 /// `TopOpeBRepTool_C2DF` (`TopOpeBRepTool_C2DF.hxx:53-63`): a p-curve with its
 /// `2d` range, tolerance and the face it belongs to.
@@ -110,13 +115,59 @@ impl C2dF {
 thread_local! {
     /// `GLOBAL_pmosloc2df` (`cxx:60-64`): per-edge "new" p-curves.
     static NEW_CURVES: RefCell<HashMap<ShapeMapKey, Vec<C2dF>>> = RefCell::new(HashMap::new());
+    /// `GLOBAL_pS1c2df` / `GLOBAL_pS2c2df` (`cxx:122-131`): shapes whose
+    /// edge→face ancestors feed [`fc2d_f_ancestor_e`].
+    static PREPARE_SHAPES: RefCell<(Option<TopoShape>, Option<TopoShape>)> =
+        RefCell::new((None, None));
+    /// `GLOBAL_pidmoslosc2df` (`cxx:107-113`): edge→face ancestor map, filled
+    /// lazily by [`fc2d_f_ancestor_e`].
+    static EDGE_FACE_ANCESTORS: RefCell<HashMap<ShapeMapKey, Vec<TopoShape>>> =
+        RefCell::new(HashMap::new());
+    /// Whether [`fc2d_f_ancestor_e`] has already run the MapShapesAndAncestors
+    /// fill for the current prepare (`ancemp == 0` gate at `cxx:69`).
+    static ANCESTORS_FILLED: Cell<bool> = Cell::new(false);
 }
 
-/// `FC2D_Prepare(S1, S2)` (`cxx:96-135`): clears the "new" store. `S1`/`S2`
-/// are only kept for the debug dump in OCCT (`GLOBAL_pS1c2df` /
-/// `GLOBAL_pS2c2df`, read nowhere else).
-pub fn fc2d_prepare() {
+/// `FC2D_Prepare(S1, S2)` (`cxx:96-135`): clears the "new" store and the
+/// edge→face ancestor map, and remembers `S1`/`S2` for [`fc2d_f_ancestor_e`].
+pub fn fc2d_prepare(s1: &TopoShape, s2: &TopoShape) {
     NEW_CURVES.with(|m| m.borrow_mut().clear());
+    EDGE_FACE_ANCESTORS.with(|m| m.borrow_mut().clear());
+    ANCESTORS_FILLED.set(false);
+    PREPARE_SHAPES.with(|s| *s.borrow_mut() = (Some(s1.clone()), Some(s2.clone())));
+}
+
+/// `FC2D_FancestorE(E)` (`cxx:57-93`): first face ancestor of `E` among the
+/// shapes last passed to [`fc2d_prepare`]. `None` when unbound / empty
+/// (OCCT's null `GLOBAL_pFc2df`).
+pub fn fc2d_f_ancestor_e(e: &TopoShape) -> Option<TopoShape> {
+    use crate::abs::ShapeType;
+    use crate::topo_tools::explorer_shapes;
+    if !ANCESTORS_FILLED.get() {
+        EDGE_FACE_ANCESTORS.with(|m| {
+            let mut map = m.borrow_mut();
+            PREPARE_SHAPES.with(|s| {
+                let (s1, s2) = s.borrow().clone();
+                for shape in [s1, s2].into_iter().flatten() {
+                    // `TopExp::MapShapesAndAncestors(S, EDGE, FACE, map)`.
+                    for face in explorer_shapes(&shape, ShapeType::Face) {
+                        for edge in explorer_shapes(&face, ShapeType::Edge) {
+                            map.entry(shape_map_key(&edge))
+                                .or_default()
+                                .push(face.clone());
+                        }
+                    }
+                }
+            });
+        });
+        ANCESTORS_FILLED.set(true);
+    }
+    EDGE_FACE_ANCESTORS.with(|m| {
+        m.borrow()
+            .get(&shape_map_key(e))
+            .and_then(|faces| faces.first())
+            .cloned()
+    })
 }
 
 /// `FC2D_HasC3D(E)` (`cxx:137-145`).
@@ -180,23 +231,63 @@ pub fn fc2d_add_new_curve_on_surface(
 /// `FC2D_make2d(E, F, f2d, l2d, tol)` (`cxx:258-336`), without the
 /// `FC2D_AddNewCurveOnSurface` that `FC2D_MakeCurveOnSurface` adds.
 ///
-/// The curve is only built when neither store has one (`cxx:270-274`), and
-/// only for an edge that carries a 3d curve (`cxx:282-305`). `trim3d` picks
-/// the 3d range as the projection window (`cxx:294-300`); the port's
-/// [`boptools_2d::make_2d`] projects over the whole edge either way, which is
-/// what `MakePCurveOnFace` does for an untrimmed input.
+/// Built arm (`cxx:282-305`): `TopOpeBRepTool_CurveTool::MakePCurveOnFace`
+/// with `tol` = `tolReached2d`. `trim3d` selects the projection window
+/// (`cxx:294-300`); `f2d`/`l2d` stay the edge 3d range either way
+/// (`cxx:302-303`). No-C3D arm (`cxx:307-328`): ancestor face + CurveOnSurface
+/// + `ProjLib_ProjectedCurve` + local `MakePCurve`.
 fn fc2d_make2d(e: &TopoShape, f: &TopoShape, trim3d: bool) -> Option<C2dF> {
-    let _ = trim3d;
     if let Some(old) = fc2d_has_old_curve_on_surface(e, f) {
         return Some(old);
     }
-    let (f3d, l3d) = BRepTool::edge_parameters(&Edge(e.clone()));
-    // `cxx:282`: no 3d curve, no projection.
-    if !fc2d_has_c3d(e) {
-        return None;
+    let edge = Edge(e.clone());
+    let (f3d, l3d) = BRepTool::edge_parameters(&edge);
+    let face = Face(f.clone());
+    if let Some(c3d) = BRepTool::edge_curve_world(&edge) {
+        // `cxx:282-305`
+        let Some(surface) = BRepTool::face_surface(&face) else {
+            return None;
+        };
+        let bounds = BRepTool::uv_bounds(&face);
+        let (proj_f, proj_l) = if trim3d { (f3d, l3d) } else { (0.0, 0.0) };
+        let (Some(curve), tol) = super::curve_tool::CurveTool::make_pcurve_on_face(
+            surface,
+            c3d,
+            proj_f,
+            proj_l,
+            Some(bounds),
+        ) else {
+            return None;
+        };
+        return Some(C2dF::new(curve, f3d, l3d, tol, f));
     }
-    let curve = boptools_2d::make_2d(&Edge(e.clone()), &Face(f.clone())).ok()?;
-    let tol = BRepTool::edge_tolerance(&Edge(e.clone()));
+
+    // `cxx:307-328`: E has no 2d on F and no 3d — project CurveOnSurface(E, FE).
+    let fe = fc2d_f_ancestor_e(e)?;
+    let fe_face = Face(fe);
+    let (pc, pc_f, pc_l) = boptools_2d::curve_on_surface_range(&edge, &fe_face)?;
+    let Some(fe_surf) = BRepTool::face_surface(&fe_face) else {
+        return None;
+    };
+    let Some(f_surf) = BRepTool::face_surface(&face) else {
+        return None;
+    };
+    // `BRepAdaptor_Curve(E, FE)` loads the pcurve on `[pc_f, pc_l]`.
+    let pc_trim: Arc<dyn Curve2d> = if (pc.first_parameter() - pc_f).abs() > 1.0e-12
+        || (pc.last_parameter() - pc_l).abs() > 1.0e-12
+    {
+        Arc::new(Geom2dTrimmedCurve::new(pc, pc_f, pc_l))
+    } else {
+        pc
+    };
+    let cos: Arc<dyn Curve> = Arc::new(CurveOnSurface::new(pc_trim, fe_surf));
+    let hbt = HBoxTool::new();
+    let mut tolin = 0.0;
+    ftol_face_tolerances3d_faces(&hbt, &face, &fe_face, &mut tolin);
+    let projcurv = ProjectedCurve::with_surface_curve_tol(f_surf, cos, tolin);
+    let curve = super::curve_tool::make_pcurve(&projcurv)?;
+    let tol = projcurv.get_tolerance();
+    // `cxx:325-327`: `BRep_Tool::Range(E, f, l)`.
     Some(C2dF::new(curve, f3d, l3d, tol, f))
 }
 

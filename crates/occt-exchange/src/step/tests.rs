@@ -173,21 +173,25 @@ ENDSEC;\nEND-ISO-10303-21;";
         .unwrap();
         let mut w = StepWriter::new();
         let id = write_bspline_curve(&mut w, &c).unwrap();
-        let line = &w.lines[id - 1];
-        assert!(line.contains("B_SPLINE_CURVE_WITH_KNOTS"), "{line}");
-        // Degree 2, four control-point refs, polynomial (SELF weights).
+        // Physical lines wrap at STEP_LONG; join so assertions see the full entity.
+        let line: String = w.lines.iter().cloned().collect();
+        assert!(
+            line.contains(&format!("#{id}=B_SPLINE_CURVE_WITH_KNOTS")),
+            "{line}"
+        );
+        // Degree 2, four control-point refs; ISO layout (no SELF weights slot).
         assert!(line.contains("('',2,(#1,#2,#3,#4)"), "{line}");
-        assert!(line.contains("SELF"), "{line}");
-        // Knots 0/0.5/1 with multiplicities 3/1/3.
-        assert!(line.contains("(0.0,0.5,1.0)"), "{line}");
+        assert!(!line.contains("SELF"), "{line}");
+        // Multiplicities then knots (OCCT / Shape-2.step order).
         assert!(line.contains("(3,1,3)"), "{line}");
+        assert!(line.contains("(0.0,0.5,1.0)"), "{line}");
         // `curve_form` is always `bscfUnspecified` (`gen.pxx:40`), and the knot
         // spec for this curve is `.QUASI_UNIFORM_KNOTS.`: the distinct knots are
         // equally spaced with a quasi-constant multiplicity pattern
         // (`{3, 1, 3}`), and `mults(2) == 1` with `degree + 1 == 3` is
         // `GeomAbs_QuasiUniform` in `BSplCLib::KnotAnalysis`
         // (`BSplCLib.cxx:723-734`), which `gen.pxx:79-82` maps to that token.
-        assert!(line.contains(",UNSPECIFIED,.F.,.F.,"), "{line}");
+        assert!(line.contains(",.UNSPECIFIED.,.F.,.F.,"), "{line}");
         assert!(line.contains("),.QUASI_UNIFORM_KNOTS.)"), "{line}");
     }
 
@@ -206,8 +210,13 @@ ENDSEC;\nEND-ISO-10303-21;";
         .unwrap();
         let mut w = StepWriter::new();
         let id = write_bspline_curve(&mut w, &c).unwrap();
-        let line = &w.lines[id - 1];
+        let line: String = w.lines.iter().cloned().collect();
+        assert!(
+            line.contains(&format!("#{id}=(BOUNDED_CURVE()")),
+            "{line}"
+        );
         assert!(line.contains("(1.0,0.5,1.0)"), "{line}");
+        assert!(line.contains("RATIONAL_B_SPLINE_CURVE"), "{line}");
         assert!(!line.contains("SELF"), "{line}");
     }
 
@@ -277,7 +286,7 @@ ENDSEC;\nEND-ISO-10303-21;";
         let id = write_offset_curve(&mut w, 7, 2.5, 9).unwrap();
         let line = &w.lines[id - 1];
         assert!(
-            line.contains("OFFSET_CURVE_3D('',#7,#9,2.5,UNSPECIFIED,UNSPECIFIED)"),
+            line.contains("OFFSET_CURVE_3D('',#7,#9,2.5,.UNSPECIFIED.,.UNSPECIFIED.)"),
             "{line}"
         );
     }

@@ -136,7 +136,12 @@ fn plane_angle_unit_factor(
 /// per-representation factors, so the first unit context in the file is used.
 pub(in crate::step) fn context_plane_angle_factor(records: &HashMap<usize, Record>) -> f64 {
     let mut usable_context = false;
-    for rec in records.values() {
+    let mut ids: Vec<usize> = records.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let Some(rec) = records.get(&id) else {
+            continue;
+        };
         let Some((_, units)) = rec
             .members
             .iter()
@@ -165,7 +170,13 @@ pub(in crate::step) fn context_plane_angle_factor(records: &HashMap<usize, Recor
 /// the length factor comes from the length unit listed by the representation's
 /// `GLOBAL_UNIT_ASSIGNED_CONTEXT`. `lengthFactor` is pre-set to `1.` (`cxx:280`).
 pub(in crate::step) fn context_length_factor(records: &HashMap<usize, Record>) -> f64 {
-    for rec in records.values() {
+    // Deterministic entity-id order (HashMap::values is unordered).
+    let mut ids: Vec<usize> = records.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let Some(rec) = records.get(&id) else {
+            continue;
+        };
         let Some((_, units)) = rec
             .members
             .iter()

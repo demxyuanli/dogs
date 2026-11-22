@@ -7,10 +7,7 @@
 //!
 //! Both find the same-domain partners of the first face / solid of each
 //! operand, pick the `GTopo` of the operation, map the two operands and hand
-//! the lists to `GMergeFaces` / `GMergeSolids`. Those two are UNPORTED
-//! (`TopOpeBRepBuild_GridFF.cxx:335-463`, `GridSS.cxx:282-349`): the port stops
-//! right after `GMapShapes`, which is where OCCT's merge would leave the merged
-//! lists empty, and the compound bookkeeping below still runs.
+//! the lists to [`Builder::g_merge_faces`] / [`Builder::g_merge_solids`].
 //!
 //! `L1 = ChangeMerged(F1, myState1)` (`cxx:1091`, `:1179`) assigns the
 //! *reference* in OCCT, so the compound and `F1` share one `NCollection_List`;
@@ -76,8 +73,7 @@ impl Builder {
 
         // cxx:1085-1086
         self.map_shapes(Some(&shape1), Some(&shape2));
-        // `GMergeFaces(lf1, lf2, g)` (`GridFF.cxx:335-463`) is UNPORTED.
-        let _ = (&g, &lf2);
+        self.g_merge_faces(&lf1, &lf2, &g);
 
         // cxx:1088-1095
         if shape1.shape_type() == ShapeType::Compound {
@@ -147,8 +143,7 @@ impl Builder {
 
         // cxx:1171-1172
         self.map_shapes(shape1.as_ref(), shape2.as_ref());
-        // `GMergeSolids(lso1, lso2, g)` (`GridSS.cxx:282-349`) is UNPORTED.
-        let _ = (&g, &lso2);
+        self.g_merge_solids(&lso1, &lso2, &g);
 
         // cxx:1174-1181
         if let Some(shape1) = &shape1 {

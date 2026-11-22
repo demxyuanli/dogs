@@ -202,20 +202,29 @@ fn set_assembly_component_style(
     }
 
     // Find an SRR that shares this representation (`cxx:1119-1130`), then the
-    // transferred SRR shape (`cxx:1132-1139`).
+    // transferred SRR shape (`cxx:1132-1139`). Graph/entity order: lowest id.
     let mut srr_id: Option<usize> = None;
-    for (&id, r) in resolver.records {
-        if !(r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP"
-            || r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
-        {
-            continue;
-        }
-        let rep1 = r.args.get(2).and_then(|a| parse_ref(a));
-        let rep2 = r.args.get(3).and_then(|a| parse_ref(a));
-        if rep1 == Some(item) || rep2 == Some(item) {
-            srr_id = Some(id);
-            break;
-        }
+    let mut srr_candidates: Vec<usize> = resolver
+        .records
+        .iter()
+        .filter_map(|(&id, r)| {
+            if !(r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP"
+                || r.type_name == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+            {
+                return None;
+            }
+            let rep1 = r.args.get(2).and_then(|a| parse_ref(a));
+            let rep2 = r.args.get(3).and_then(|a| parse_ref(a));
+            if rep1 == Some(item) || rep2 == Some(item) {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    srr_candidates.sort_unstable();
+    if let Some(&id) = srr_candidates.first() {
+        srr_id = Some(id);
     }
     let Some(srr) = srr_id else {
         return;
@@ -254,6 +263,8 @@ fn set_assembly_component_style(
         add_setting(model, &label, style);
         return;
     }
+    // `cxx:1203-1214`: only write when SearchUsingMap finds a label; no
+    // invented fallback onto `shapes[0]`.
     for child in cumulated_children(&shape) {
         if let Some(label) = search_using_map(model, &child) {
             add_setting(
@@ -262,16 +273,6 @@ fn set_assembly_component_style(
                 style_from_colors(resolver.records, &colors, true),
             );
         }
-    }
-    if !model.shapes.is_empty() {
-        add_setting(
-            model,
-            &Found::Label {
-                index: 0,
-                key_shape: shape,
-            },
-            style,
-        );
     }
 }
 
@@ -479,25 +480,31 @@ fn is_over_riding_styled_item_type(type_name: &str) -> bool {
     )
 }
 
-/// `Interface_Graph`'s reference relation restricted to what [`is_overriden`]
-/// reads: referenced entity -> the records referencing it. Built once because
-/// the crate's model is a plain record table instead of an `Interface_Graph`.
+/// `Interface_Graph` sharings of `OverRidingStyledItem` restricted to the
+/// `over_ridden_style` attribute (`RWStepVisual_RWOverRidingStyledItem.cxx:78-87`,
+/// attr 4) — not every `#N` mention in the record.
 fn reference_index(records: &HashMap<usize, Record>) -> HashMap<usize, Vec<usize>> {
     let mut index: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut ids: Vec<usize> = records.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
         let Some(rec) = records.get(&id) else { continue };
-        let mut targets: Vec<usize> = Vec::new();
-        for arg in &rec.args {
-            refs_in(arg, &mut targets);
-        }
-        for (_, member_args) in &rec.members {
-            for arg in member_args {
-                refs_in(arg, &mut targets);
+        if !is_over_riding_styled_item_type(&rec.type_name) {
+            // Complex ENTITY may carry OverRidingStyledItem as a member.
+            for (ty, margs) in &rec.members {
+                if is_over_riding_styled_item_type(ty) {
+                    if let Some(target) = margs.get(3).and_then(|a| parse_ref(a)) {
+                        let sharers = index.entry(target).or_default();
+                        if !sharers.contains(&id) {
+                            sharers.push(id);
+                        }
+                    }
+                }
             }
+            continue;
         }
-        for target in targets {
+        // Simple OVER_RIDING_STYLED_ITEM: attr4 = over_ridden_style.
+        if let Some(target) = rec.args.get(3).and_then(|a| parse_ref(a)) {
             let sharers = index.entry(target).or_default();
             if !sharers.contains(&id) {
                 sharers.push(id);
@@ -507,14 +514,3 @@ fn reference_index(records: &HashMap<usize, Record>) -> HashMap<usize, Vec<usize
     index
 }
 
-/// Every `#N` one argument mentions, nested `(a,b)` lists included.
-fn refs_in(arg: &str, out: &mut Vec<usize>) {
-    let trimmed = arg.trim();
-    if trimmed.starts_with('(') && trimmed.ends_with(')') {
-        for element in split_top(&trimmed[1..trimmed.len() - 1]) {
-            refs_in(&element, out);
-        }
-    } else if let Some(r) = parse_ref(trimmed) {
-        out.push(r);
-    }
-}

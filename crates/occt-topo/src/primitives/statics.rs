@@ -122,9 +122,31 @@ pub(super) fn build_box(b: &TopoBuilder, corners: &[GpPnt; 8]) -> Solid {
             .collect();
         let wire = b.make_wire(&quad);
         let surface: Arc<dyn Surface> = Arc::new(GeomPlane::new(plane(origin, normal)));
-        faces.push(b.make_face(surface, &[wire]));
+        let face = b.make_face(surface, &[wire]);
+        // `BRepPrim_GWedge.cxx:534-612` / `BRepPrim_Builder::SetPCurve`: store a
+        // `Geom2d_Line` pcurve on each face edge (not only CurveOnPlane fallback).
+        store_plane_face_pcurves(&face, &quad);
+        faces.push(face);
     }
 
     let shell = b.make_shell(&faces);
     b.make_solid(&[shell])
+}
+
+/// `BRepPrim_Builder::SetPCurve(E, F, Lin2d)` for each boundary edge of a planar face.
+fn store_plane_face_pcurves(face: &Face, edges: &[Edge]) {
+    let face_key = GeometryRegistry::shape_key(&face.0);
+    let Some(surf) = GeometryRegistry::global().face_surface(&face.0) else {
+        return;
+    };
+    for e in edges {
+        let Some(c3d) = GeometryRegistry::global().edge_curve(&e.0) else {
+            continue;
+        };
+        // Same plane projection as `ProjLib` / `CurveOnPlane` for `Geom_Line`.
+        let Some(pc) = crate::pcurve::curve_on_plane(c3d.as_ref(), surf.as_ref()) else {
+            continue;
+        };
+        GeometryRegistry::global().set_edge_pcurve(&e.0, face_key, pc);
+    }
 }

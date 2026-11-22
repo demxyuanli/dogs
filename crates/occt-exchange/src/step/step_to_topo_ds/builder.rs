@@ -120,7 +120,11 @@ impl Builder {
         if self.precision > 0.0 {
             resolver.precision = self.precision;
         }
-        let _ = self.max_tol;
+        // Actor `myMaxTol` after PrepareUnits (`ActorRead.cxx:2384`) reaches
+        // ShapeFix max tolerance via the resolver's DE bag.
+        if self.max_tol > 0.0 {
+            resolver.shape_fix_parameters.max_tolerance_3d = self.max_tol;
+        }
         // `Builder.cxx:424/438`: TranslateShell.Init(..., NMTool, ...) uses the
         // same NMTool reference ActorRead passed into Init(SBSM).
         if let Some(nm) = &self.nm_tool {

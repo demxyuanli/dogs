@@ -8,7 +8,7 @@ use occt_core::toploc::TopLocLocation;
 use occt_geom::{Curve, GeomCircle, GeomLine, GeomPlane, Surface};
 
 use crate::abs::{Orientation, ShapeType};
-use crate::shape::{Compound, Edge, Face, Shell, Solid, TopoShape, Vertex, Wire};
+use crate::shape::{CompSolid, Compound, Edge, Face, Shell, Solid, TopoShape, Vertex, Wire};
 use crate::tgeometry::{EdgeGeom, FaceGeom, GeometryRegistry, VertexGeom};
 
 /// Builds topological shapes (mirrors BRep_Builder).
@@ -78,6 +78,10 @@ impl TopoBuilder {
     pub fn add_face(&self, shell: &mut Shell, face: &Face) { self.add(&mut shell.0, &face.0); }
     /// Add shell to solid.
     pub fn add_shell(&self, solid: &mut Solid, shell: &Shell) { self.add(&mut solid.0, &shell.0); }
+    /// Add solid to compsolid (`TopoDS_Builder::Add` CompSolid←Solid).
+    pub fn add_solid(&self, compsolid: &mut CompSolid, solid: &Solid) {
+        self.add(&mut compsolid.0, &solid.0);
+    }
     /// Add any shape to compound.
     pub fn add_compound(&self, comp: &mut Compound, shape: &TopoShape) { self.add(&mut comp.0, shape); }
 
@@ -519,6 +523,19 @@ impl TopoBuilder {
         solid
     }
 
+    /// Make a compsolid containing `solids` (`BRep_Builder` CompSolid + Add).
+    ///
+    /// OCCT has no dedicated `BRepBuilderAPI_MakeCompSolid`; callers use
+    /// `TopoDS_CompSolid` + `BRep_Builder::Add`. Solids that fail the
+    /// compatibility table are skipped the same way as [`Self::add`].
+    pub fn make_compsolid(&self, solids: &[Solid]) -> CompSolid {
+        let mut cs = CompSolid::new();
+        for s in solids {
+            self.add_solid(&mut cs, s);
+        }
+        cs
+    }
+
     /// Make a compound of `shapes` (`BRepBuilderAPI_MakeCompound`).
     pub fn make_compound_of(&self, shapes: &[TopoShape]) -> Compound {
         let mut comp = Compound::new();
@@ -647,9 +664,14 @@ mod tests {
         let solid = b.make_solid(&[shell.clone()]);
         assert_eq!(nb_children(&solid.0), 1);
 
+        let compsolid = b.make_compsolid(&[solid.clone()]);
+        assert_eq!(nb_children(&compsolid.0), 1);
+        assert!(compsolid.is_compsolid());
+
         let comp = b.make_compound_of(&[wire.0.clone(), face.0.clone()]);
         assert_eq!(nb_children(&comp.0), 2);
         clear_tree(&comp.0);
+        clear_tree(&compsolid.0);
     }
 }
 

@@ -185,9 +185,16 @@ pub fn translate_composite_curve_on_surface(
     if reorder_st != WireOrderStatus::Same {
         warnings.push("Segments were disordered; fixed".into());
     }
-    // `cxx:311-315`: `FixConnected(preci)` with Root `Precision()`; ClosedWireMode
-    // still holds `isClosed` from the FixReorder setup (`cxx:305`).
-    let preci = CONFUSION;
+    // `cxx:311-315`: `FixConnected(preci)` with Root `Precision()` (Actor /
+    // Builder precision, not `Precision::Confusion()`).
+    let preci = {
+        let v = Static::rval("read.precision.val");
+        if v > 0.0 {
+            v
+        } else {
+            CONFUSION
+        }
+    };
     let connected = fix_connected_all_in_context(&mut wire, None, preci, preci, is_closed);
     // `StatusConnected(ShapeExtend_FAIL)` (`cxx:312-315`).
     if connected.fail {

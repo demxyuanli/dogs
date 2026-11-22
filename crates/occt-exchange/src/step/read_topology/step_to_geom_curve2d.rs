@@ -206,7 +206,7 @@ impl<'a> Resolver<'a> {
                                 shift = 0.5 * PI;
                             }
                         }
-                        (self.plane_angle_factor, shift)
+                        (self.plane_angle_factor_of(), shift)
                     }
                     _ => (1.0, 0.0),
                 };
@@ -342,8 +342,8 @@ impl<'a> Resolver<'a> {
         curve_ref: usize,
         surf: &dyn Surface,
     ) -> Arc<dyn Curve2d> {
-        let length_fact = self.length_factor;
-        let angle_fact = self.plane_angle_factor;
+        let length_fact = self.length_factor_of();
+        let angle_fact = self.plane_angle_factor_of();
         let is_plane = classify_surface(surf) == SurfaceKind::Plane;
         // `GeomConvert_Units.cxx:191-227`. Offset (and other non-analytic
         // kinds) return the pcurve unchanged. Revolution is U-angle only.

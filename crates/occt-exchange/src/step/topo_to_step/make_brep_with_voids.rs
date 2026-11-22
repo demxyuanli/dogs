@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use occt_topo::abs::ShapeType;
+use occt_topo::brep_class3d::outer_shell;
 use occt_topo::shape::TopoShape;
-use occt_topo::topo_tools::shapes_of;
+use occt_topo::topo_tools::{is_same, shapes_of};
 
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
@@ -23,6 +24,7 @@ pub struct MakeBrepWithVoids {
 }
 
 impl MakeBrepWithVoids {
+    /// `cxx:59-212`: OuterShell, reverse voids, CLOSED_SHELL + ORIENTED_CLOSED_SHELL(.F.).
     pub fn from_solid(
         a_solid: &TopoShape,
         fp: &FinderProcess,
@@ -39,20 +41,33 @@ impl MakeBrepWithVoids {
             };
         }
 
+        // `cxx:82-84`: `BRepClass3d::OuterShell`; fall back to first shell.
+        let out_shell = outer_shell(a_solid).or_else(|| shells.first().cloned());
+
         let mut tool = Tool::new(false, write_surface_curve_mode);
         let mut outer: Option<Arc<StepGeomItem>> = None;
-        let mut voids: Vec<Arc<StepGeomItem>> = Vec::new();
+        let mut void_shells: Vec<Arc<StepGeomItem>> = Vec::new();
         let mut tess: Option<Arc<StepGeomItem>> = None;
 
-        for (i, shell) in shells.iter().enumerate() {
+        for shell in &shells {
+            let mut current = shell.clone();
+            // `cxx:106-110`: voids are reversed before Builder (`:e0`).
+            let is_outer = out_shell
+                .as_ref()
+                .is_some_and(|o| is_same(o, shell));
+            if !is_outer {
+                current.reverse();
+            }
+
             let mut step_b = Builder::new();
-            step_b.init(shell, &mut tool, fp, write_tessellated, factors, 0);
+            step_b.init(&current, &mut tool, fp, write_tessellated, factors, 0);
             if !step_b.is_done() {
                 continue;
             }
             let Some(val) = step_b.value() else {
                 continue;
             };
+            // `cxx:118-132`: force OPEN → CLOSED.
             let closed = if val.type_name == "CLOSED_SHELL" {
                 val
             } else {
@@ -62,14 +77,10 @@ impl MakeBrepWithVoids {
                 }
                 Arc::new(c)
             };
-            if i == 0 || shell.is_closed() && outer.is_none() {
-                if outer.is_none() {
-                    outer = Some(closed);
-                } else {
-                    voids.push(closed);
-                }
+            if is_outer {
+                outer = Some(closed);
             } else {
-                voids.push(closed);
+                void_shells.push(closed);
             }
             if tess.is_none() {
                 tess = step_b.tessellated_value();
@@ -85,10 +96,18 @@ impl MakeBrepWithVoids {
             };
         };
 
+        // `cxx:190-209`: when there is at least one void, wrap each as
+        // `OrientedClosedShell(..., false)`. Explicit `BrepWithVoids` mode on a
+        // single-shell solid still emits `BREP_WITH_VOIDS` with an empty void
+        // list (port R3 / WriteCtx ManifoldSolidBrep multi-shell gate).
         let mut bwv = StepGeomItem::new("BREP_WITH_VOIDS");
         bwv.push_ref(outer);
-        for v in voids {
-            bwv.push_ref(v);
+        for closed in void_shells {
+            let mut ocs = StepGeomItem::new("ORIENTED_CLOSED_SHELL");
+            ocs.push_ref(closed);
+            // `cxx:202-203`: orientation false.
+            ocs.reals.push(0.0);
+            bwv.push_ref(Arc::new(ocs));
         }
         Self {
             root: TopoDsToStepRoot {

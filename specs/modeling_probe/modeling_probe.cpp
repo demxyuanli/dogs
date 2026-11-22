@@ -6,11 +6,14 @@
 //   - the topology census (TopExp::MapShapes per shape type),
 //   - BRepCheck_Analyzer validity,
 //   - BRepGProp volume / surface area / centroid,
+//   - ASCII `.brep` / binary `.binbrep` (WithTriangles=false) for G0-XR,
+//   - ASCII `.tri.brep` / binary `.tri.binbrep` (WithTriangles=true) after
+//     IncrementalMesh for G0-XR-tri,
 //   - a BRepMesh_IncrementalMesh(0.1) tessellation written as OBJ.
 //
-// The frozen records (data/modeling/<model>.txt + <model>.obj) are the oracle
-// of crates/occt-topo/tests/modeling_gates.rs. They are produced once and
-// committed; the gate never rebuilds OCCT.
+// The frozen records (data/modeling/<model>.txt + <model>.obj + .brep /
+// .binbrep) are the oracle of modeling_gates / brep_g0_roundtrip. They are
+// produced once and committed; the gate never rebuilds OCCT.
 //
 // Usage: modeling_probe <output-dir>
 //
@@ -63,6 +66,8 @@
 #include <vector>
 
 #include <Bnd_Box.hxx>
+#include <BinTools.hxx>
+#include <BinTools_FormatVersion.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBndLib.hxx>
@@ -75,7 +80,9 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
+#include <TopTools_FormatVersion.hxx>
 #include <GProp_GProps.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopAbs.hxx>
@@ -172,6 +179,8 @@ void emit(const std::string& dir, const Model& m) {
     const TopoDS_Shape& s = m.shape;
     const std::string txt = dir + "/" + m.name + ".txt";
     const std::string obj = dir + "/" + m.name + ".obj";
+    const std::string brep = dir + "/" + m.name + ".brep";
+    const std::string binbrep = dir + "/" + m.name + ".binbrep";
 
     BRepCheck_Analyzer ana(s);
     GProp_GProps vp, sp;
@@ -184,8 +193,31 @@ void emit(const std::string& dir, const Model& m) {
     Standard_Real xmin = 0, ymin = 0, zmin = 0, xmax = 0, ymax = 0, zmax = 0;
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
 
+    // Geometry-only BRep dumps for G0-XR (match port WithTriangles=false default).
+    // Written before IncrementalMesh so triangulation is not attached yet.
+    if (!BRepTools::Write(s, brep.c_str(), false, false, TopTools_FormatVersion_CURRENT)) {
+        fprintf(stderr, "cannot write %s\n", brep.c_str());
+        exit(2);
+    }
+    if (!BinTools::Write(s, binbrep.c_str(), false, false, BinTools_FormatVersion_CURRENT)) {
+        fprintf(stderr, "cannot write %s\n", binbrep.c_str());
+        exit(2);
+    }
+
     BRepMesh_IncrementalMesh mesh(s, 0.1);
     write_obj(obj, m.name, s);
+
+    // WithTriangles=true dumps after mesh (G0-XR-tri).
+    const std::string tri_brep = dir + "/" + m.name + ".tri.brep";
+    const std::string tri_bin = dir + "/" + m.name + ".tri.binbrep";
+    if (!BRepTools::Write(s, tri_brep.c_str(), true, false, TopTools_FormatVersion_CURRENT)) {
+        fprintf(stderr, "cannot write %s\n", tri_brep.c_str());
+        exit(2);
+    }
+    if (!BinTools::Write(s, tri_bin.c_str(), true, false, BinTools_FormatVersion_CURRENT)) {
+        fprintf(stderr, "cannot write %s\n", tri_bin.c_str());
+        exit(2);
+    }
 
     FILE* fp = fopen(txt.c_str(), "w");
     if (fp == NULL) {

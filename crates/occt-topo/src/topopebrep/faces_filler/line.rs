@@ -13,15 +13,10 @@
 //! - `MakeGeometry` (`_1.cxx:1452-1472`)
 //! - `GetFFGeometry` (`_1.cxx:1476-1507`)
 //!
-//! UNPORTED, called from `FillLineVPonR`:
-//! - `FUN_GetdgData` (`TopOpeBRep_vprdeg.cxx:179-379`) and `FUN_FillVof12`
-//!   (`vprdeg.cxx:105-127`), the degenerated-edge data collection. The port
-//!   leaves `data_for_degen_ed` empty, which is exactly the arm OCCT takes when
-//!   a line touches no degenerated edge (`vprdeg.cxx:676-680`).
-//! - `ProcessRLine` (`_1.cxx:647-1125`), in [`super::rline`].
-//! - `ProcessVPR` (`_1.cxx:581-645`) is ported in [`super::vpr`]; it reaches
-//!   `ProcessVPondgE` (`vprdeg.cxx:633-801`) through `ProcessVPonR`, which is
-//!   the remaining gate.
+//! `FUN_GetdgData` / `FUN_FillVof12` run from [`FacesFiller::fill_line_vp_on_r`]
+//! via [`super::degen_data`]. `ProcessRLine` lives in [`super::rline`].
+//! `ProcessVPR` / `ProcessVPondgE` live in [`super::vpr`] /
+//! [`super::vprdeg_interf`].
 
 use occt_geom2d::curve::Curve2d;
 use std::sync::Arc;

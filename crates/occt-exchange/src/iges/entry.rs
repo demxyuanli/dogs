@@ -34,6 +34,55 @@ pub fn write_shape_iges(shape: &TopoShape) -> String {
     write_iges(&model)
 }
 
+/// `IGESControl_ActorWrite` TransferShape root DE after BRepToIGES
+/// (`IGESControl_ActorWrite.cxx:37-150` BR0/BR1). Returns the last root
+/// directory-entry index produced by Faces (`write_mode==0`) or BRep mode.
+pub fn transfer_shape_root_de(shape: &TopoShape, write_mode: i32) -> Option<i32> {
+    let mut w = super::writer::IgesWriter::with_write_mode(write_mode);
+    w.emit_shape(shape);
+    w.roots.last().copied().map(|r| r as i32)
+}
+
+/// BRepToIGES then `InterfaceModel::AddWithRefs` into a shared write model.
+/// Returns the model entity number of the last transferred root.
+pub fn transfer_shape_add_with_refs(
+    shape: &TopoShape,
+    write_mode: i32,
+    model: &crate::if_select::interface::SharedModelTable,
+) -> Option<i32> {
+    let mut w = super::writer::IgesWriter::with_write_mode(write_mode);
+    w.emit_shape(shape);
+    let root = *w.roots.last()?;
+    let base = model.nb_entities() as usize;
+    for e in &w.entities {
+        let mut shared: Vec<i32> = e
+            .refs
+            .iter()
+            .map(|r| (base + *r) as i32)
+            .collect();
+        if let Some(t) = e.trsf {
+            shared.push((base + t) as i32);
+        }
+        let handle: crate::if_select::interface::EntityHandle =
+            std::sync::Arc::new(IgesTransferredEnt {
+                type_number: e.ty,
+                form_number: e.form,
+            });
+        model.add_entity(
+            crate::if_select::interface::ModelEntity::new("IGESData_IGESEntity", handle)
+                .with_shared(shared),
+        );
+    }
+    Some((base + root) as i32)
+}
+
+/// Payload stored on write-model entity handles (type/form from BRepToIGES).
+#[derive(Debug, Clone, Copy)]
+pub struct IgesTransferredEnt {
+    pub type_number: i32,
+    pub form_number: i32,
+}
+
 /// Count `(geometry entities, total records)` for testing.
 ///
 /// Geometry entities are directory entries whose type number falls in the

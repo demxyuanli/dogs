@@ -132,14 +132,9 @@ pub(crate) fn prepare_units(
 
 /// `StepRepr_Representation::ContextOfItems` — third attribute (`name, items, context`).
 pub(crate) fn representation_context_file_id(rec: &Record) -> Option<usize> {
+    // `cxx:2299`: ContextOfItems only — no invented last-`#N` fallback.
     if let Some(id) = opt_ref(rec.args.get(2).map(String::as_str)) {
         return Some(id);
-    }
-    // Fall back to last top-level `#N` when arg layout varies.
-    for a in rec.args.iter().rev() {
-        if let Some(id) = opt_ref(Some(a.as_str())) {
-            return Some(id);
-        }
     }
     for (ty, args) in &rec.members {
         let u = ty.to_ascii_uppercase();

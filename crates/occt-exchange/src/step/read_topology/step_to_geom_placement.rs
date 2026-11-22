@@ -16,7 +16,7 @@ impl<'a> Resolver<'a> {
         // coordinate is multiplied by `LF = theLocalFactors.LengthFactor()`
         // (`cxx:1179`). The 2D reader (`MakeCartesianPoint2d`, `cxx:1191-1204`)
         // deliberately does NOT scale, so `resolve_point_2d` stays unchanged.
-        let p = GpPnt::from_xyz(&v.multiplied(self.length_factor));
+        let p = GpPnt::from_xyz(&v.multiplied(self.length_factor_of()));
         self.point_cache.borrow_mut().insert(id, p);
         Ok(p)
     }
@@ -50,7 +50,7 @@ impl<'a> Resolver<'a> {
         // `MakeVectorWithMagnitude2d` (`cxx:2586-2597`) does not scale, so
         // `resolve_vector_2d` stays unchanged.
         Ok(GpVec::from_xyz(
-            &dir.xyz().multiplied(mag * self.length_factor),
+            &dir.xyz().multiplied(mag * self.length_factor_of()),
         ))
     }
 

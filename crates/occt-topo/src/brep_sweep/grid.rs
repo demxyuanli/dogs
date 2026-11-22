@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::abs::{Orientation, ShapeType};
 use crate::builder::TopoBuilder;
 use crate::iterator::cumulated_children;
-use crate::shape::TopoShape;
+use crate::shape::{CompSolid, TopoShape};
 use crate::tgeometry::GeometryRegistry;
 use crate::topo_tools::is_same;
 
@@ -276,7 +276,7 @@ pub fn shape_of(host: &dyn SweepOps, gen: &TopoShape, dir: NumShape) -> Option<T
                 let solid = TopoShape::new(ShapeType::Solid);
                 solid
             }
-            ShapeType::Shell => TopoShape::new(ShapeType::CompSolid),
+            ShapeType::Shell => CompSolid::new().0,
             ShapeType::Compound => TopoShape::new(ShapeType::Compound),
             ShapeType::Solid | ShapeType::CompSolid => {
                 tables.fail("Solids are not Processed");
@@ -439,7 +439,7 @@ pub fn shape_of(host: &dyn SweepOps, gen: &TopoShape, dir: NumShape) -> Option<T
         let made = match gen_ty {
             ShapeType::Vertex => TopoShape::new(ShapeType::Wire),
             ShapeType::Edge | ShapeType::Wire => TopoShape::new(ShapeType::Shell),
-            ShapeType::Face | ShapeType::Shell => TopoShape::new(ShapeType::CompSolid),
+            ShapeType::Face | ShapeType::Shell => CompSolid::new().0,
             ShapeType::Compound => TopoShape::new(ShapeType::Compound),
             ShapeType::Solid | ShapeType::CompSolid => {
                 tables.fail("Solids are not Processed");

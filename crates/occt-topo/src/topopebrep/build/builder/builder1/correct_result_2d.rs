@@ -10,10 +10,10 @@
 //! originals, then rewrites the DS `NewEdges` lists and the split lists of the
 //! section edges so the builder's own bookkeeping matches.
 //!
-//! The map is only filled by `PerformPieceOn2D` / `PerformONParts`
-//! (`Builder1.cxx`, UNPORTED), so today the `Extent() == 0` guard at `cxx:38-42`
-//! is the exit this function takes. The rest is translated because it defines
-//! what those two callers must produce.
+//! The map is filled by `CorrectFace2d` through
+//! [`crate::topopebrep::build::builder::builder1::gwes_make_faces`] (and
+//! related Builder1 same-domain faces). The `Extent() == 0` guard at
+//! `cxx:38-42` is the early exit when no 2d correction was recorded.
 
 use crate::abs::{ShapeType, State};
 use crate::brep_tool::BRepTool;
@@ -198,8 +198,8 @@ impl Builder {
         1
     }
 
-    /// `myMapOfCorrect2dEdges.Add(E, ECorrected)` — the writers are
-    /// `PerformPieceIn2D` / `PerformONParts` (`Builder1.cxx`, UNPORTED).
+    /// `myMapOfCorrect2dEdges.Add(E, ECorrected)` — written by
+    /// `PerformPieceIn2D` / `PerformONParts` (`fill_2d.rs` / `on_parts.rs`).
     #[allow(dead_code)]
     pub fn bind_correct_2d_edge(&mut self, e: &TopoShape, corrected: &TopoShape) {
         self

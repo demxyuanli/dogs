@@ -297,6 +297,14 @@ impl ActorWrite {
                     !collect_by_type_avoiding(the_shape, ShapeType::Face, ShapeType::Shell)
                         .is_empty();
             }
+            // `TransferShape` (`cxx:1080-1093`) writes CompSolid as a set of
+            // SOLIDs; `Recognize` must align (`cxx:493`). Upstream cxx only
+            // special-cases COMPOUND and leaves COMPSOLID to fall through to
+            // `return false` for ManifoldSolidBrep — that rejects a shape
+            // Transfer can write. Probe solids like the Transfer explorer.
+            ShapeType::CompSolid => {
+                yasolid = !collect_by_type(the_shape, ShapeType::Solid).is_empty();
+            }
             ShapeType::Solid => yasolid = true,
             ShapeType::Shell => yashell = true,
             ShapeType::Face => yaface = true,

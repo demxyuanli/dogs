@@ -18,15 +18,17 @@
 //!   p-curves cannot be merged is simply not bound, which leaves that chain
 //!   unfused.
 //!
-//! UNPORTED (`cxx:334-363`): when `ME.IsDone()` is false OCCT copies the curve,
-//! calls `GeomLib::ExtendCurveToPoint` twice (once per end) and retries
-//! `ME.Init(ExtC, VF, VL)`, throwing `Standard_ConstructionError` when even
-//! that fails. `GeomLib::ExtendCurveToPoint` (`GeomLib.cxx:1268-1411`) is not
-//! ported (it needs `PLib::HermiteCoefficients` and `GeomLib::ComputeLambda`),
-//! so the failure arm answers [`FuseEdgesError::FusionFailed`] directly.
+//! `cxx:334-363`: when `ME.IsDone()` is false OCCT copies the curve as a
+//! `Geom_BoundedCurve`, calls `GeomLib::ExtendCurveToPoint` at both ends
+//! (continuity 1), and retries `ME.Init(ExtC, VF, VL)`. The port converts to a
+//! BSpline via `GeomConvert::CurveToBSplineCurve`, extends with
+//! [`occt_geom::geom_lib_extend_curve::extend_curve_to_point`], then retries.
 
 use std::sync::Arc;
 
+use occt_core::convert::ParameterisationType;
+use occt_geom::convert_bspl::curve_to_bspline_curve;
+use occt_geom::geom_lib_extend_curve::extend_curve_to_point;
 use occt_geom::Curve;
 
 use crate::abs::Orientation;
@@ -106,11 +108,30 @@ impl FuseEdges {
             // `cxx:334`: `BRepLib_MakeEdge ME(C, VF, VL)` — `Init(C, V1, V2)`
             // (`BRepLib_MakeEdge.cxx:542-572`) followed by
             // `Init(C, V1, V2, p1, p2)` (`cxx:606-796`).
-            let Some(build) =
-                init_3d_projecting(&curve, Some(&crate::shape::Vertex(vf.clone())), Some(&crate::shape::Vertex(vl.clone())))
-            else {
-                // UNPORTED `cxx:334-363` (`GeomLib::ExtendCurveToPoint`).
-                return Err(FuseEdgesError::FusionFailed);
+            let v1 = crate::shape::Vertex(vf.clone());
+            let v2 = crate::shape::Vertex(vl.clone());
+            let (curve, build) = match init_3d_projecting(&curve, Some(&v1), Some(&v2)) {
+                Some(build) => (curve, build),
+                None => {
+                    // `cxx:346-358`: ExtendCurveToPoint then retry Init.
+                    let Ok(mut ext) =
+                        curve_to_bspline_curve(curve.as_ref(), ParameterisationType::TgtThetaOver2)
+                    else {
+                        return Err(FuseEdgesError::FusionFailed);
+                    };
+                    let pf = BRepTool::vertex_point(&v1);
+                    let pl = BRepTool::vertex_point(&v2);
+                    if extend_curve_to_point(&mut ext, &pf, 1, false).is_err()
+                        || extend_curve_to_point(&mut ext, &pl, 1, true).is_err()
+                    {
+                        return Err(FuseEdgesError::FusionFailed);
+                    }
+                    let ext: Arc<dyn Curve> = Arc::new(ext);
+                    let Some(build) = init_3d_projecting(&ext, Some(&v1), Some(&v2)) else {
+                        return Err(FuseEdgesError::FusionFailed);
+                    };
+                    (ext, build)
+                }
             };
 
             // `cxx:366`: `NewEdge = ME.Edge()` — `BRepLib_MakeEdge.cxx:780-795`:

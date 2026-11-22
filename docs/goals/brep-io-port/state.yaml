@@ -1,0 +1,228 @@
+# GoalBuddy v2 state.yaml
+version: 2
+
+goal:
+  title: "BRep ASCII/Binary .brep read/write port"
+  slug: "brep-io-port"
+  kind: specific
+  tranche: "Phase A ASCII ShapeSet+GeomTools; Phase B BinTools after G0-RT green."
+  status: complete
+  oracle:
+    signal: "G0-RT ASCII write/read matches data/modeling L1/L2; cargo check 0; no new #[test]."
+    cadence: "named gate / example after each Worker; T999 when ASCII complete."
+    final_proof: "G0-RT PASS on all prim-*; optional G0-XR; BinTools binary G0-RT."
+  completion_note: "Closed 2026-11-21: G0-RT+G0-XR PASS 24; T015 POT loc; T016 myPolygons2D Add-only (no cxx stream). BRep IO park emptied."
+  intake:
+    original_request: "完整规划brep读写的移植任务，需移植代码量，创建画板文档跟踪，详细任务列表，对拍测试门禁，以及开始移植任务"
+    interpreted_outcome: "Port BRepTools Write/Read (+ later BinTools) with G0 parity gates and tracking board/canvas; start largest Worker."
+    input_shape: existing_plan
+    audience: "project owner"
+    authority: approved
+    proof_type: artifact
+    completion_proof: "ASCII roundtrip G0 L1/L2; BinTools phase B or explicit park."
+    likely_misfire: "Triangulation dump as .brep; byte-identical text; new #[test]; Write-only."
+    blind_spots_considered:
+      - "TopLoc FirstPower gap for complex locations."
+      - "Triangles optional for exact G0."
+      - "BinTools ~6.4k LOC after ASCII."
+    existing_plan_facts:
+      - "OCCT five gates; no new #[test]."
+      - "G0 baselines data/modeling + modeling_gates."
+      - "~11.3k cxx total; ~4.9k ASCII phase A."
+    goal_oracle: "cargo check; G0-RT L1/L2; no heuristics."
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+  goal_pressure_requires_oracle: true
+  no_completion_on_weak_proof: true
+  slice_policy:
+    max_consecutive_tiny_tasks: 2
+    prefer_vertical_slices: true
+    judge_picks_largest_safe_slice: true
+    worker_completes_whole_slice: true
+
+agents:
+  scout: bundled_not_installed
+  worker: bundled_not_installed
+  judge: bundled_not_installed
+
+visual_board:
+  selected: local
+  local:
+    status: done
+    command: "node C:/Users/85332/.claude/skills/goalbuddy/surfaces/local-goal-board/scripts/local-goal-board.mjs --goal docs/goals/brep-io-port"
+    note: "IDE canvas refreshed: ~/.cursor/projects/d-source-repos-dogs/canvases/brep-io-port.canvas.tsx"
+
+active_task:
+  id: T999b
+  title: "Judge: full oracle / goal close"
+  role: judge
+  status: complete
+  depends_on: [T011]
+  summary: "Oracle proven; canvas updated; goal complete."
+  verify: "G0-RT PASS ascii+bin; canvas current"
+  stop_if: "weak proof; invent new gates"
+
+packages:
+  - id: P008
+    title: "BinTools streams + LocationSet + CurveSet + SurfaceSet"
+    path: "crates/occt-topo/src/bin_tools/"
+    verify: "cargo check occt-topo 0 error"
+  - id: P001
+    title: "GeomTools GetReal + CurveSet Print/Read/Write"
+    path: "crates/occt-geom/src/geom_tools/"
+    verify: "cargo check occt-geom 0 error"
+  - id: P002
+    title: "GeomTools_SurfaceSet Print/Read/Write (elem+wrappers)"
+    path: "crates/occt-geom/src/geom_tools/surface_set.rs"
+    verify: "cargo check occt-geom 0 error"
+  - id: P003
+    title: "GeomTools_Curve2dSet Print/Read/Write"
+    path: "crates/occt-geom/src/geom_tools/curve2d_set.rs"
+    verify: "cargo check occt-geom 0 error"
+  - id: P004
+    title: "TopTools_LocationSet Write/Read"
+    path: "crates/occt-gp/src/toploc/location_set.rs"
+    verify: "cargo check occt-gp 0 error"
+  - id: P005
+    title: "TopTools_ShapeSet topology skeleton"
+    path: "crates/occt-topology/src/top_tools_shape_set.rs"
+    verify: "cargo check occt-topology 0 error"
+  - id: P006
+    title: "BRepTools_ShapeSet geometry Add/Write/Read"
+    path: "crates/occt-topo/src/brep_tools_shape_set/"
+    verify: "cargo check occt-topo 0 error"
+  - id: P007
+    title: "BRepTools::Write/Read ASCII API"
+    path: "crates/occt-topo/src/brep_tools_io.rs"
+    verify: "cargo check occt-topo 0 error"
+
+tasks:
+  - id: T001
+    title: "Scout: inventory OCCT .brep IO + LOC + crate map"
+    status: complete
+    role: scout
+    summary: "ASCII ~4.9k / BinTools ~6.4k / total ~11.3k; GeomTools in occt-geom; ShapeSet in occt-topo."
+  - id: T002
+    title: "Judge: first Worker = GeomTools_CurveSet"
+    status: complete
+    role: judge
+    summary: "Largest cohesive ASCII geometry file (710 cxx); unblocks SurfaceSet/ShapeSet."
+  - id: T003
+    title: "Worker P001: GeomTools GetReal + CurveSet Print/Read/Write"
+    status: complete
+    role: worker
+    allowed_files:
+      - crates/occt-geom/src/geom_tools/**
+      - crates/occt-geom/src/lib.rs
+      - docs/goals/brep-io-port/**
+      - canvases/brep-io-port.canvas.tsx
+    verify: "rtk cargo check --manifest-path crates/occt-geom/Cargo.toml --offline"
+    stop_if: "compile error; invent heuristics; new #[test]"
+    summary: "P001 landed; UndefinedTypeHandler parked."
+  - id: T004
+    title: "Worker P002: GeomTools_SurfaceSet Print/Read/Write"
+    status: complete
+    role: worker
+    depends_on: [T003]
+    summary: "P002 elem+wrappers; Bezier/BSpline surface parked."
+    verify: "rtk cargo check --manifest-path crates/occt-geom/Cargo.toml --offline"
+  - id: T005
+    title: "Worker P003: GeomTools_Curve2dSet Print/Read/Write"
+    status: complete
+    role: worker
+    summary: "P003 Curve2ds table LINE..OFFSET"
+  - id: T006
+    title: "Worker P004: TopTools_LocationSet Write/Read"
+    status: complete
+    role: worker
+    summary: "P004 Locations; FirstPower always 1 on Write"
+  - id: T007
+    title: "Worker P005: TopTools_ShapeSet topology Write/Read"
+    status: complete
+    role: worker
+    summary: "P005 skeleton; Read child link parked"
+  - id: T008
+    title: "Worker P006: BRepTools_ShapeSet Add/Write/Read geometry (no triangles)"
+    status: complete
+    role: worker
+    depends_on: [T007]
+    summary: "P006 ShapeSet hooks + BRep geometry Add/Write/Read; triangles empty headers"
+    verify: "rtk cargo check --manifest-path crates/occt-topo/Cargo.toml --offline"
+  - id: T009
+    title: "Worker P007: BRepTools::Write/Read file API + DBRep header"
+    status: complete
+    role: worker
+    depends_on: [T008]
+    summary: "brep_tools_io Write/Read string+file; DBRep banner; root ref"
+    verify: "rtk cargo check --manifest-path crates/occt-topo/Cargo.toml --offline"
+  - id: T010
+    title: "Worker P008: G0-RT example harness (reuse modeling observables)"
+    status: complete
+    role: worker
+    depends_on: [T009]
+    summary: "Harness landed; G0-RT FAIL cone/sphere/prism validity + prism centroid — see notes/T010-g0rt.md"
+    verify: "rtk cargo run --manifest-path crates/occt-topo/Cargo.toml --offline --example brep_g0_roundtrip"
+  - id: T010b
+    title: "Worker: fix ReadGeometry/AddShapes so G0-RT green (cone/sphere/prism)"
+    status: complete
+    role: worker
+    depends_on: [T010]
+    summary: "LocationSet write_trsf XYZ 0-based fix; BRepCheck No3DCurve for null Curve3D; G0-RT PASS 6/6"
+    verify: "rtk cargo run --manifest-path crates/occt-topo/Cargo.toml --offline --example brep_g0_roundtrip"
+  - id: T011
+    title: "Optional: triangulation / WithTriangles blocks"
+    status: complete
+    role: worker
+    depends_on: [T012d]
+    summary: "mesh_sets + ShapeSet wire; G0-RT PASS ascii+bin 6/6 — notes/T011-triangles.md"
+    verify: "rtk cargo check; brep_g0_roundtrip"
+  - id: T012
+    title: "Phase B: BinTools binary .brep"
+    status: complete
+    role: worker
+    depends_on: [T010]
+    summary: "Binary G0-RT PASS ascii+bin 6/6 (T012d); Bezier/BSpline surf still parked"
+  - id: T012b
+    title: "Worker P008: Put/Get + OStream/IStream + LocationSet + CurveSet + SurfaceSet"
+    status: complete
+    role: worker
+    depends_on: [T012]
+    summary: "bin_tools: ObjectType/FormatVersion/PutGet/OStream/IStream; BinLocationSet; BinCurveSet; BinSurfaceSet (no Bezier/BSpline surf); cargo check 0"
+    verify: "rtk cargo check --manifest-path crates/occt-topo/Cargo.toml --offline"
+  - id: T012c
+    title: "Worker: BinTools Curve2dSet"
+    status: complete
+    role: worker
+    depends_on: [T012b]
+    summary: "BinCurve2dSet Write/Read; cargo check 0"
+    verify: "rtk cargo check --manifest-path crates/occt-topo/Cargo.toml --offline"
+  - id: T012d
+    title: "Worker: BinTools ShapeSet + Write/Read + G0 binary RT"
+    status: complete
+    role: worker
+    depends_on: [T012c]
+    summary: "ShapeSet+IO; skip_spaces LF fix; G0-RT PASS ascii+bin 6/6 — notes/T012d-g0-bin-green.md"
+    verify: "rtk cargo check; example binary roundtrip vs modeling_gates L1/L2"
+  - id: T012e
+    title: "Judge: binary G0-RT oracle / Phase B close"
+    status: complete
+    role: judge
+    depends_on: [T012d]
+    summary: "Oracle met: brep_g0_roundtrip G0-RT PASS ascii+bin (6 models); triangles remain T011."
+  - id: T999
+    title: "Judge: ASCII oracle audit / BinTools park"
+    status: complete
+    role: judge
+    depends_on: [T010]
+    summary: "Oracle met: G0-RT PASS 6/6; BinTools explicitly parked as T012; triangles optional T011."

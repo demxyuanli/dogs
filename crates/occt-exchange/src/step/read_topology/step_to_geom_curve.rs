@@ -20,7 +20,7 @@ impl<'a> Resolver<'a> {
                 let ax = parse_ref(&rec.args[1]).ok_or("CIRCLE: bad axis ref")?;
                 // `StepToGeom::MakeCircle` (`StepToGeom.cxx:1212-1225`):
                 // `SC->Radius() * LengthFactor()` (`cxx:1222`).
-                let r = parse_f64(&rec.args[2])? * self.length_factor;
+                let r = parse_f64(&rec.args[2])? * self.length_factor_of();
                 Arc::new(GeomCircle::new(GpCirc::new(self.resolve_axis2(ax)?, r)))
             }
             "ELLIPSE" => {
@@ -30,8 +30,8 @@ impl<'a> Resolver<'a> {
                 // (`cxx:1549-1550`); when `majorR - minorR < 0` OCCT turns the X
                 // direction by `A.XDirection() ^ A.Direction()` and swaps the radii
                 // (`cxx:1557-1561`).
-                let maj = parse_f64(&rec.args[2])? * self.length_factor;
-                let min = parse_f64(&rec.args[3])? * self.length_factor;
+                let maj = parse_f64(&rec.args[2])? * self.length_factor_of();
+                let min = parse_f64(&rec.args[3])? * self.length_factor_of();
                 let mut ax2 = self.resolve_axis2(ax)?;
                 let (maj, min) = if maj - min >= 0.0 {
                     (maj, min)
@@ -47,8 +47,8 @@ impl<'a> Resolver<'a> {
                 let ax = parse_ref(&rec.args[1]).ok_or("HYPERBOLA: bad axis ref")?;
                 // `StepToGeom::MakeHyperbola` (`StepToGeom.cxx:1604-1622`):
                 // `SemiAxis() * LF`, `SemiImagAxis() * LF` (`cxx:1616-1617`).
-                let maj = parse_f64(&rec.args[2])? * self.length_factor;
-                let min = parse_f64(&rec.args[3])? * self.length_factor;
+                let maj = parse_f64(&rec.args[2])? * self.length_factor_of();
+                let min = parse_f64(&rec.args[3])? * self.length_factor_of();
                 Arc::new(GeomHyperbola::new(GpHypr::new(
                     self.resolve_axis2(ax)?,
                     maj,
@@ -59,7 +59,7 @@ impl<'a> Resolver<'a> {
                 let ax = parse_ref(&rec.args[1]).ok_or("PARABOLA: bad axis ref")?;
                 // `StepToGeom::MakeParabola` (`StepToGeom.cxx:1695-1710`):
                 // `SC->FocalDist() * LengthFactor()` (`cxx:1706`).
-                let f = parse_f64(&rec.args[2])? * self.length_factor;
+                let f = parse_f64(&rec.args[2])? * self.length_factor_of();
                 Arc::new(GeomParabola::new(GpParab::new(self.resolve_axis2(ax)?, f)))
             }
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
@@ -256,7 +256,7 @@ impl<'a> Resolver<'a> {
                                 shift = 0.5 * PI;
                             }
                         }
-                        (self.plane_angle_factor, shift)
+                        (self.plane_angle_factor_of(), shift)
                     }
                     _ => (1.0, 0.0),
                 };

@@ -10,12 +10,8 @@
 //! `ShellFaceSet`, and — when an operand is a `COMPOUND` — makes the compound
 //! carry the merged list of the first sub-shape it explored.
 //!
-//! UNPORTED, with its OCCT location:
-//! - the `IsKPart()` branch (`cxx:203-208`): `FindIsKPart`
-//!   (`KPart.cxx:111-166`) and `MergeKPart` (`KPart.cxx:176-220`) need the five
-//!   `KP*` predicates, none of which is translated. `myIsKPart` therefore stays
-//!   `0` and the branch is not taken, which is the OCCT answer when no KPart
-//!   case is recognised.
+//! The `IsKPart()` branch (`cxx:203-208`) calls [`Builder::merge_k_part`] when
+//! [`Builder::find_is_k_part`] left a non-zero `myIsKPart`.
 
 use crate::abs::{ShapeType, State};
 use crate::shape::TopoShape;

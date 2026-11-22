@@ -16,13 +16,26 @@ impl<'a> Resolver<'a> {
                 // (`ShapeFix_Solid.cxx:483-500`) and the CreateSolids arm.
                 if owned.is_some() {
                     if let Some(ctx) = self.current_heal_context() {
-                        let mut fixer = occt_topo::shhealing::ShapeFixShell::new();
-                        fixer.modes = occt_topo::shhealing::ShapeFixShellModes::from_parameters(
-                            &self.shape_fix_parameters,
-                        );
-                        fixer.init(&shell);
-                        fixer.set_context(ctx);
-                        let _ = fixer.perform();
+                        // Mirror `ShapeFixSolid::with_parameters`: shell + face +
+                        // wire modes all come from the DE bag (and `DOGS_SF_OFF`).
+                        let params = &self.shape_fix_parameters;
+                        let shell_modes =
+                            occt_topo::shhealing::ShapeFixShellModes::from_parameters(params);
+                        // `DOGS_SF_OFF=heal` clears face+orientation; skip the
+                        // whole shell Perform so census is raw translate.
+                        if shell_modes.need_fix_face() || shell_modes.need_fix_orientation() {
+                            let mut fixer = occt_topo::shhealing::ShapeFixShell::new();
+                            fixer.modes = shell_modes;
+                            fixer.fix_face.precision = params.tolerance_3d;
+                            fixer.fix_face.max_tol = params.max_tolerance_3d;
+                            fixer.fix_face.modes =
+                                occt_topo::shhealing::ShapeFixFaceModes::from_parameters(params);
+                            fixer.fix_face.wire_modes =
+                                occt_topo::shhealing::WireFixModes::from_parameters(params);
+                            fixer.init(&shell);
+                            fixer.set_context(ctx);
+                            let _ = fixer.perform();
+                        }
                     }
                 }
                 Ok(self.close_heal_context(&owned, shell))

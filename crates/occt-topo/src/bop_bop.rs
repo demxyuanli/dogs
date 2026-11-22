@@ -22,7 +22,7 @@ use crate::bop_tools_set::{BopToolsSet, BopToolsSetMap};
 use crate::brep_tool::BRepTool;
 use crate::builder::TopoBuilder;
 use crate::builder_solid::BuilderSolid;
-use crate::shape::{Edge, Face, TopoShape};
+use crate::shape::{Edge, Face, Solid, TopoShape};
 use crate::topo_tools::{edges_of, faces_of, ShapeMapKey};
 
 /// Shape type of the building element for a given dimension
@@ -540,9 +540,10 @@ fn rebuild_compsolids(b: &BopBuilder, rc: &TopoShape, lsc: &[TopoShape]) -> Topo
         return rc.clone();
     }
     if solids.len() == 1 {
-        let mut cs = TopoShape::new(ShapeType::CompSolid);
-        bb.add(&mut cs, &solids[0]);
-        return bb.make_compound_of(&[cs]).0;
+        let Some(s) = Solid::wrap(solids[0].clone()) else {
+            return rc.clone();
+        };
+        return bb.make_compound_of(&[bb.make_compsolid(&[s]).0]).0;
     }
     let mut mfcs: HashSet<ShapeMapKey> = HashSet::new();
     for cs in lsc {
@@ -571,11 +572,11 @@ fn rebuild_compsolids(b: &BopBuilder, rc: &TopoShape, lsc: &[TopoShape]) -> Topo
             result_parts.extend(block);
             continue;
         }
-        let mut cs = TopoShape::new(ShapeType::CompSolid);
-        for sol in &block {
-            bb.add(&mut cs, sol);
-        }
-        result_parts.push(cs);
+        let typed: Vec<Solid> = block
+            .iter()
+            .filter_map(|s| Solid::wrap(s.clone()))
+            .collect();
+        result_parts.push(bb.make_compsolid(&typed).0);
     }
     bb.make_compound_of(&result_parts).0
 }

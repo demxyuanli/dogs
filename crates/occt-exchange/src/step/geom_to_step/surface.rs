@@ -30,7 +30,13 @@ impl MakeSurface {
     /// Bounded surfaces first (`cxx:44-48`), then elementary.
     /// Unrecognised surfaces leave `done = false` (`cxx:78-84`).
     pub fn from_surface(s: &dyn Surface, factors: &StepDataFactors) -> Self {
-        // GeomToStep_MakeBoundedSurface.cxx:39-95 via write_context helper.
+        // `MakeBoundedSurface.cxx:83-88`: exact RTS before BSpline/Bezier peel.
+        // Face writers peel RTS first (`MakeStepFace.cxx:176-184`); this arm is
+        // for MakeSurface called with an RTS handle directly.
+        if s.rectangular_trimmed_basis().is_some() {
+            return Self::from_rectangular_trimmed(s, factors);
+        }
+        // GeomToStep_MakeBoundedSurface.cxx:39-80 via write_context helper.
         if let Some(bs) = bounded_bspline_surface(s) {
             return Self::from_bspline_surface(&bs, factors);
         }
@@ -206,6 +212,45 @@ impl MakeSurface {
         }
     }
 
+    /// `GeomToStep_MakeRectangularTrimmedSurface` (`cxx:36-99`).
+    pub fn from_rectangular_trimmed(s: &dyn Surface, factors: &StepDataFactors) -> Self {
+        let Some(basis) = s.rectangular_trimmed_basis() else {
+            return Self {
+                root: GeomToStepRoot { done: false },
+                value: None,
+            };
+        };
+        let Some((u1, u2, v1, v2, _ut, _vt)) = s.rectangular_trimmed_spec() else {
+            return Self {
+                root: GeomToStepRoot { done: false },
+                value: None,
+            };
+        };
+        let mk_b = Self::from_surface(basis.as_ref(), factors);
+        let Some(basis_item) = mk_b.value() else {
+            return Self {
+                root: GeomToStepRoot { done: false },
+                value: None,
+            };
+        };
+        let (u_fact, v_fact) =
+            rectangular_trimmed_uv_scale(basis.as_ref(), length_scale(factors));
+        // `cxx:97`: Usense / Vsense fixed `.T.` / `.T.`.
+        let mut item = StepGeomItem::new("RECTANGULAR_TRIMMED_SURFACE");
+        item.push_ref(basis_item);
+        item.args = vec![
+            "''".into(),
+            "#1".into(),
+            format_surf_real(u1 * u_fact),
+            format_surf_real(u2 * u_fact),
+            format_surf_real(v1 * v_fact),
+            format_surf_real(v2 * v_fact),
+            ".T.".into(),
+            ".T.".into(),
+        ];
+        done(item)
+    }
+
     pub fn from_plane(pln: &GpPln, factors: &StepDataFactors) -> Self {
         let ax = MakeAxis2Placement3d::from_ax3(&pln.position(), factors);
         let mut item = StepGeomItem::new("PLANE");
@@ -272,6 +317,43 @@ fn done(item: StepGeomItem) -> MakeSurface {
         root: GeomToStepRoot { done: true },
         value: Some(Arc::new(item)),
     }
+}
+
+/// `GeomToStep_MakeRectangularTrimmedSurface.cxx:60-90` — UV scale into STEP.
+///
+/// `AngleFact` is hardcoded `180/pi` (degrees), not `FactorRadianDegree`.
+/// Length axes use `1 / LengthFactor`.
+pub fn rectangular_trimmed_uv_scale(basis: &dyn Surface, length_factor: f64) -> (f64, f64) {
+    let angle_fact = 180.0 / std::f64::consts::PI;
+    let length_fact = if length_factor == 0.0 {
+        1.0
+    } else {
+        length_factor
+    };
+    if basis.gp_cylinder().is_some() {
+        (angle_fact, 1.0 / length_fact)
+    } else if basis.is_surface_of_revolution() {
+        (angle_fact, 1.0)
+    } else if basis.gp_torus().is_some() || basis.gp_sphere().is_some() {
+        (angle_fact, angle_fact)
+    } else if let Some((_, semi)) = basis.cone_ref() {
+        (angle_fact, semi.cos() / length_fact)
+    } else if basis.gp_pln().is_some() {
+        (1.0 / length_fact, 1.0 / length_fact)
+    } else {
+        (1.0, 1.0)
+    }
+}
+
+fn format_surf_real(v: f64) -> String {
+    if v == 0.0 {
+        return "0.".into();
+    }
+    let mut s = format!("{v}");
+    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push('.');
+    }
+    s
 }
 
 fn knot_spec_token(d: occt_core::kernel::geomabs::BSplKnotDistribution) -> &'static str {

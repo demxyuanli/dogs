@@ -28,7 +28,9 @@ use crate::shape_extend::{
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
 use crate::shhealing::shape_fix_shell::ShapeFixShell;
 use crate::shhealing::shape_fix_solid::ShapeFixSolid;
-use crate::shhealing::wire_fix::{check_order_3d, WireFixModes, FIX_OR_NOT, NOT_FIX};
+use crate::shhealing::wire_fix::{
+    check_order_3d_closed, fix_reorder_wire_3d_closed, WireFixModes, FIX_OR_NOT, NOT_FIX,
+};
 use occt_core::toploc::TopLocLocation;
 
 /// `ShapeFix_Shape` (`ShapeFix_Shape.hxx:143-149`): the mode set lives in
@@ -96,6 +98,13 @@ impl ShapeFixShape {
     /// `ShapeFix_Shape::FixShellTool()` (`ShapeFix_Shape.lxx:31-34`).
     pub fn fix_shell_tool(&mut self) -> &mut ShapeFixShell {
         self.fix_solid.fix_shell_tool()
+    }
+
+    /// Mutable access to the free-wire `ShapeFix_Wire` mode set (`myFixWire`
+    /// modes mirrored into `wire_modes`), including `SetMaxTailAngle` /
+    /// `SetMaxTailWidth` RealVal path from `OperLibrary.cxx:860-861`.
+    pub fn wire_modes_mut(&mut self) -> &mut WireFixModes {
+        &mut self.wire_modes
     }
 
     /// `ShapeFix_Root::SetPrecision` (`ShapeFix_Root.cxx:58-68` /
@@ -346,10 +355,10 @@ pub fn perform_free_wire(
     let mut fixed = false;
 
     // `ShapeFix_Wire.cxx:316-318`: `CheckOrder(sawo, myClosedMode)`.
-    let mut reorder_ok = check_order_3d(&wire);
+    let mut reorder_ok = check_order_3d_closed(&wire, modes.closed_mode);
     // `cxx:319-328`.
     if need_fix(modes.fix_reorder_mode, !reorder_ok) {
-        let (ok, order_status) = fix_reorder_wire_3d(&wire);
+        let (ok, order_status) = fix_reorder_wire_3d_closed(&wire, modes.closed_mode);
         fixed |= ok && order_status != crate::meshing::wire_order::WireOrderStatus::Same;
         // `ReorderOK = !StatusReorder(FAIL)`.
         reorder_ok = ok;
@@ -364,11 +373,12 @@ pub fn perform_free_wire(
             precision,
             min_tolerance,
             !modes.topo_mode || !reorder_ok,
+            Some(ctx),
         )
     {
         fixed = true;
         if need_fix(modes.fix_reorder_mode, !reorder_ok) {
-            let (ok, _order_status) = fix_reorder_wire_3d(&wire);
+            let (ok, _order_status) = fix_reorder_wire_3d_closed(&wire, modes.closed_mode);
             reorder_ok = ok;
         }
     }

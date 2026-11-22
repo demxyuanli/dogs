@@ -254,7 +254,8 @@ impl<'a> FaceInterferenceTool<'a> {
         // Get a middle point on `E`; the geometric data is described locally
         // around this point.
         let _o_e_in_fi = fun_tool_orient_ein_f_forward(&e.0, &fi.0);
-        // isLine = FUN_tool_line(E);
+        // OCCT keeps `// isLine = FUN_tool_line(E);` then forces `isLine =
+        // false` (`FaceInterferenceTool.cxx:210-211`); mirror that.
         self.is_line = false;
 
         if !self.on_ed_def {

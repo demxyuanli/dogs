@@ -67,9 +67,9 @@ impl TopoShape {
     }
 
     pub fn is_null(&self) -> bool {
-        // OCCT considers a shape null if its TShape is null.
-        // Here all shapes are non-null; use Option<TopoShape> for null.
-        false
+        // Port sentinel for OCCT's null `TopoDS_Shape` (null TShape handle):
+        // `TopoShape::new(ShapeType::Shape)` — see `NullShape` / `null_shape()`.
+        self.kind == ShapeType::Shape
     }
 
     pub fn is_vertex(&self) -> bool { self.shape_type() == ShapeType::Vertex }
@@ -78,6 +78,7 @@ impl TopoShape {
     pub fn is_face(&self) -> bool { self.shape_type() == ShapeType::Face }
     pub fn is_shell(&self) -> bool { self.shape_type() == ShapeType::Shell }
     pub fn is_solid(&self) -> bool { self.shape_type() == ShapeType::Solid }
+    pub fn is_compsolid(&self) -> bool { self.shape_type() == ShapeType::CompSolid }
     pub fn is_compound(&self) -> bool { self.shape_type() == ShapeType::Compound }
 
     pub fn free(&self) -> bool { self.tshape.read().unwrap().free() }
@@ -171,6 +172,7 @@ typed_shape!(Wire, Wire, is_wire);
 typed_shape!(Face, Face, is_face);
 typed_shape!(Shell, Shell, is_shell);
 typed_shape!(Solid, Solid, is_solid);
+typed_shape!(CompSolid, CompSolid, is_compsolid);
 typed_shape!(Compound, Compound, is_compound);
 
 #[cfg(test)]
@@ -199,5 +201,8 @@ mod tests {
         assert!(v.is_vertex());
         let s: TopoShape = v.into();
         assert!(s.is_vertex());
+        let cs = CompSolid::new();
+        assert!(cs.is_compsolid());
+        assert!(CompSolid::wrap(cs.0.clone()).is_some());
     }
 }

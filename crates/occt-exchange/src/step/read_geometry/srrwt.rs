@@ -13,11 +13,9 @@ use super::*;
 /// Both return "no transformation" when the result is the identity
 /// (`cxx:2527`, `cxx:2489`).
 ///
-/// ActorRead's `ComputeSRRWT` / `ComputeTransformation` (`actor_read/transform.rs`)
-/// already run the `PrepareUnits(Rep2)` / restore pair and axis-ownership /
-/// swapped-axis warnings (`cxx:2440-2482`, `:2517-2526`). This Resolver helper
-/// still uses the file's global factors only (no per-representation
-/// `mySRContext` switch) when assembly composition calls it.
+/// ActorRead's `ComputeSRRWT` runs `PrepareUnits(Rep2)` / restore
+/// (`cxx:2517-2526`, `:2440-2482`). This Resolver helper mirrors that switch
+/// when `rep2` is known.
 pub(in crate::step) fn compute_srrwt(
     resolver: &Resolver,
     records: &HashMap<usize, Record>,
@@ -27,8 +25,10 @@ pub(in crate::step) fn compute_srrwt(
     if rec.type_name != "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" {
         return None;
     }
+    // SRRWT attrs: name, description, rep_1, rep_2, transformation_operator.
+    let rep2 = parse_ref(rec.args.get(3)?);
     let op_ref = parse_ref(rec.args.get(4)?)?;
-    compute_srrwt_from_op(resolver, records, op_ref)
+    compute_srrwt_from_op_with_rep(resolver, records, op_ref, rep2)
 }
 
 /// The `ComputeSRRWT` body above, starting from the operator entity: the same
@@ -40,8 +40,21 @@ pub(in crate::step) fn compute_srrwt_from_op(
     records: &HashMap<usize, Record>,
     op_ref: usize,
 ) -> Option<occt_core::gp::GpTrsf> {
+    compute_srrwt_from_op_with_rep(resolver, records, op_ref, None)
+}
+
+/// Like [`compute_srrwt_from_op`] with optional `PrepareUnits(Rep2)`.
+pub(in crate::step) fn compute_srrwt_from_op_with_rep(
+    resolver: &Resolver,
+    records: &HashMap<usize, Record>,
+    op_ref: usize,
+    rep2: Option<usize>,
+) -> Option<occt_core::gp::GpTrsf> {
+    if let Some(r2) = rep2 {
+        resolver.prepare_units_for_rep(r2);
+    }
     let op = records.get(&op_ref)?;
-    match op.type_name.as_str() {
+    let out = match op.type_name.as_str() {
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D" => {
             let t = resolver.make_transformation3d(op_ref).ok()?;
             (t.form() != occt_core::gp::TrsfForm::Identity).then_some(t)
@@ -53,7 +66,11 @@ pub(in crate::step) fn compute_srrwt_from_op(
             (t.form() != occt_core::gp::TrsfForm::Identity).then_some(t)
         }
         _ => None,
+    };
+    if rep2.is_some() {
+        resolver.clear_units_override();
     }
+    out
 }
 
 fn self_axis(resolver: &Resolver, arg: Option<&String>) -> Option<GpAx2> {

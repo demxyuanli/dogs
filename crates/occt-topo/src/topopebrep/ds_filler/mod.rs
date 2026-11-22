@@ -16,14 +16,17 @@
 //! `BREP_correctgbound` / `BREP_UnfillSameDomain` / `FUN_shareNOG`
 //! (`TopOpeBRep_DSFiller.cxx:174-427`) live in [`ds_tools`].
 //!
-//! UNPORTED, called out where the call sites are (source file:line):
-//! - `FBOX_Prepare()` (`TopOpeBRepTool_box.cxx:22`) — the global
-//!   `TopOpeBRepTool_HBoxTool` is a process-wide singleton in OCCT; the port's
-//!   box tool is per-intersector;
-//! - `FC2D_Prepare(S1, S2)` (`TopOpeBRepTool_2d.cxx:96`) — sets the global
-//!   `TopOpeBRepTool_CurveTool` reference surface;
-//! - `FDSSDM_prepare(HDS)` (`TopOpeBRepDS_samdom.cxx:50`) — the same-domain
-//!   edge map of `TopOpeBRepDS_samdom`.
+//! UNPORTED / parked, called out where the call sites are:
+//! - `FBOX_Prepare()` (`TopOpeBRepTool_box.cxx:22`) — OCCT process-wide
+//!   `HBoxTool`; the port keeps a per-intersector box tool.
+//! - `FDSSDM_prepare(HDS)` (`TopOpeBRepDS_samdom.cxx:50`) — builds the
+//!   `Gps1`/`Gps2` same-domain edge maps. The only live OCCT call site of the
+//!   consumers (`FDSSDM_sordor`) is commented out
+//!   (`TopOpeBRepBuild_ffsfs.cxx`); prepare alone has no reachable reader, so
+//!   the port keeps the no-op until a live consumer is ported.
+//!
+//! `FC2D_Prepare` is wired in [`insert`] via
+//! [`crate::topopebrep::tool::c2d::fc2d_prepare`].
 
 mod complete;
 mod ds_tools;
@@ -207,7 +210,7 @@ impl DsFiller {
         self.connex.prepare(hds);
     }
 
-    /// `FDSSDM_prepare(HDS)` (`TopOpeBRepDS_samdom.cxx:50`): UNPORTED — no
-    /// same-domain edge map in the port yet.
+    /// `FDSSDM_prepare(HDS)` (`TopOpeBRepDS_samdom.cxx:50`): parked — see the
+    /// module note (no live `FDSSDM_sordor` consumer in OCCT 8.0.0).
     fn fdssdm_prepare(&self, _hds: &mut HDataStructure) {}
 }

@@ -24,7 +24,7 @@ pub fn load_step_interface_model(content: &str) -> Result<Arc<dyn InterfaceModel
 /// `HeaderSection_FileName::PreprocessorVersion` (`ActorRead.cxx:386`).
 ///
 /// `FILE_NAME(name, timestamp, (authors), (orgs), preprocessor, origin, auth)`.
-fn extract_preprocessor_version(content: &str) -> Option<String> {
+pub(crate) fn extract_preprocessor_version(content: &str) -> Option<String> {
     let header_start = content.find("HEADER;")?;
     let after = &content[header_start + 7..];
     let header_end = after.find("ENDSEC;")?;

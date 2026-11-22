@@ -64,9 +64,8 @@ impl ShapeFixFace {
         }
         if nb_wires == 0 {
             if the_is_remove_small_face {
-                // `Context()->Remove(myFace)` (`cxx:2381-2384`) cannot be
-                // expressed by the public `ReShape` contract, which exposes
-                // only `apply` and `replace`.
+                // `Context()->Remove(myFace)` (`cxx:2381-2384`).
+                self.context.remove(&face.0);
             }
             return false;
         }

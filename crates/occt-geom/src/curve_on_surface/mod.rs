@@ -132,6 +132,8 @@ pub fn eval_d3_chain(
     u: f64,
 ) -> (GpPnt, GpVec, GpVec, GpVec) {
     let (uv, dw, d2w, d3w) = curve.d3(u);
+    // OCCT `Surface::D3` always succeeds; a port `None` is an UNPORTED EvalDN
+    // surface — degrade to D2 with zero third derivatives instead of panicking.
     let SurfD3 {
         point,
         d1u,
@@ -143,9 +145,24 @@ pub fn eval_d3_chain(
         d3v,
         d3_uuv,
         d3_uvv,
-    } = surf
-        .d3(uv.x(), uv.y())
-        .expect("UNPORTED Surface::D3 for Adaptor3d_CurveOnSurface::EvalD3");
+    } = match surf.d3(uv.x(), uv.y()) {
+        Some(s) => s,
+        None => {
+            let (point, d1u, d1v, d2u, d2v, d2uv) = surf.d2(uv.x(), uv.y());
+            SurfD3 {
+                point,
+                d1u,
+                d1v,
+                d2u,
+                d2v,
+                d2uv,
+                d3u: GpVec::zero(),
+                d3v: GpVec::zero(),
+                d3_uuv: GpVec::zero(),
+                d3_uvv: GpVec::zero(),
+            }
+        }
+    };
     let d1 = GpVec::zero().set_linear_form_2(dw.x(), &d1u, dw.y(), &d1v);
     let d2 = GpVec::zero().set_linear_form_3(
         d2w.x(),

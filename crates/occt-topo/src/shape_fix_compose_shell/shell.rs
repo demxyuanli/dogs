@@ -9,6 +9,7 @@
 
 use occt_core::gp::{GpLin2d, GpPnt2d};
 use occt_core::precision::{CONFUSION, PCONFUSION};
+use occt_core::toploc::TopLocLocation;
 
 use crate::abs::Orientation;
 use crate::brep_tool::BRepTool;
@@ -50,6 +51,9 @@ pub struct ComposeShell {
     pub(super) invert_edge_status: bool,
     /// `myTransferParamTool` (`hxx:266`, ctor `cxx:91`).
     pub(super) transfer_param_tool: TransferParametersProj,
+    /// `myLoc` (`cxx:109` / `:162`): face surface location from
+    /// `BRep_Tool::Surface(Face, L)` then `Init(..., L, ...)`.
+    pub(super) loc: TopLocLocation,
 }
 
 impl Default for ComposeShell {
@@ -83,6 +87,7 @@ impl ComposeShell {
             context: SharedReShape::new(),
             invert_edge_status: true,
             transfer_param_tool: TransferParametersProj::new(),
+            loc: TopLocLocation::identity(),
         }
     }
 
@@ -133,6 +138,18 @@ impl ComposeShell {
     }
 
     /// `myInvertEdgeStatus` (read by `MakeFacesOnPatch` cxx:2997).
+    /// `myLoc` from Init (`cxx:162`).
+    pub fn loc(&self) -> &TopLocLocation {
+        &self.loc
+    }
+
+    /// Apply `myLoc` after `MakeFace(surf, ...)` (`cxx:2988` etc.).
+    pub(super) fn apply_face_loc(&self, face: &mut Face) {
+        if !self.loc.is_identity() {
+            face.0.set_location(&self.loc);
+        }
+    }
+
     pub fn invert_edge_status(&self) -> bool {
         self.invert_edge_status
     }
@@ -166,9 +183,11 @@ impl ComposeShell {
         &mut self.transfer_param_tool
     }
 
-    /// Init(Grid, L, Face, Prec) (cxx:96-202). `L` (a TopLoc_Location) is not
-    /// kept: the port's shapes carry no location.
+    /// Init(Grid, L, Face, Prec) (`cxx:96-202`). `L` is the location from
+    /// `BRep_Tool::Surface(face, L)` (`FaceDivide.cxx:114-116`); stored as
+    /// `myLoc` (`cxx:162`) for `MakeFace(..., myLoc, ...)`.
     pub fn init(&mut self, grid: CompositeSurface, face: &Face, prec: f64) {
+        self.loc = face.0.location().clone();
         self.u_closed = grid.is_u_closed();
         self.v_closed = grid.is_v_closed();
         self.u_period = grid.u_joint_value(grid.nb_u_patches() + 1) - grid.u_joint_value(1);

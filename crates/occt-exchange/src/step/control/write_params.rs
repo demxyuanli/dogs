@@ -51,6 +51,22 @@ impl StepDataFactors {
     pub fn cascade_unit(&self) -> f64 {
         self.cascade_unit
     }
+
+    /// `FactorRadianDegree` (`StepData_Factors.cxx:64-67`) — `1 / PlaneAngleFactor`
+    /// after `InitializeFactors` (`cxx:37`).
+    pub fn factor_radian_degree(&self) -> f64 {
+        let a = self.plane_angle_factor;
+        if a == 0.0 {
+            1.0
+        } else {
+            1.0 / a
+        }
+    }
+
+    /// `FactorDegreeRadian` (`StepData_Factors.cxx:71-74`) — `PlaneAngleFactor`.
+    pub fn factor_degree_radian(&self) -> f64 {
+        self.plane_angle_factor
+    }
 }
 
 /// Internal write parameters read from Interface_Static (model InternalParameters).

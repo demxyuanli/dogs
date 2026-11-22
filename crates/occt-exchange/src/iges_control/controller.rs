@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use crate::if_select::interface::{Static, StaticKind};
 use crate::if_select::io::WorkLibrary;
-use crate::if_select::model::{EmptyModel, InterfaceModel, NamedProtocol, Protocol};
+use crate::if_select::interface::SharedModelTable;
+use crate::if_select::model::{InterfaceModel, NamedProtocol, Protocol};
 use crate::if_select::selection::{SelectModelEntities, SelectModelRoots};
 use crate::iges_select::work_library::IgesSelectWorkLibrary;
 use crate::transfer::actor::{ActorOfFinderProcess, ActorOfTransientProcess};
@@ -128,7 +129,8 @@ impl Controller for IgesController {
     fn new_model(&self) -> Option<Arc<dyn InterfaceModel>> {
         let _ = Static::cval("write.iges.header.receiver");
         let _ = Static::ival("write.iges.unit");
-        Some(Arc::new(EmptyModel) as Arc<dyn InterfaceModel>)
+        // Growable table for ActorWrite AddWithRefs (was EmptyModel / E9).
+        Some(SharedModelTable::new().as_arc())
     }
 
     fn adaptor_read(&self) -> Option<Arc<dyn ActorOfTransientProcess>> {

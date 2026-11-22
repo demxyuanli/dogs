@@ -124,8 +124,9 @@ impl ValidationProps {
         !self.props.is_empty()
     }
 
-    /// Inventory helper: first matching kind, scaled via `GetPropReal` when a
-    /// measure item was captured (`cxx:687-761`).
+    /// `GetPropReal` (`cxx:687-761`): requires a `MeasureRepresentationItem`.
+    /// Inventory literal scrapes without an MRI are not scaled and are not
+    /// returned here (OCCT returns false without an MRI).
     pub fn get_prop_real(
         &self,
         records: &HashMap<usize, Record>,
@@ -133,12 +134,8 @@ impl ValidationProps {
         local_length: f64,
     ) -> Option<(f64, bool)> {
         let prop = self.props.iter().find(|p| p.kind == kind)?;
-        if let Some(item) = prop.measure_item {
-            return Self::get_prop_real_item(records, item, local_length);
-        }
-        let val = prop.real_value?;
-        let is_area = kind == ValidationPropKind::Area;
-        Some((val, is_area))
+        let item = prop.measure_item?;
+        Self::get_prop_real_item(records, item, local_length)
     }
 
     /// `GetPropReal` (`cxx:687-761`) — scale area/volume measure by unit factors.

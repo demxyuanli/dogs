@@ -85,7 +85,7 @@ pub trait Controller: Send + Sync {
         &self,
         obj: EntityId,
         fp: &FinderProcess,
-        model: &dyn InterfaceModel,
+        model: Arc<dyn InterfaceModel>,
         modetrans: i32,
     ) -> ReturnStatus {
         let Some(actor) = self.adaptor_write() else {
@@ -106,7 +106,7 @@ pub trait Controller: Send + Sync {
         &self,
         shape: &TopoShape,
         fp: &FinderProcess,
-        model: &dyn InterfaceModel,
+        model: Arc<dyn InterfaceModel>,
         modetrans: i32,
     ) -> ReturnStatus {
         let Some(actor) = self.adaptor_write() else {
@@ -138,10 +138,11 @@ fn transfer_finder(
     actor: Arc<dyn ActorOfFinderProcess>,
     mapper: Arc<dyn Finder>,
     fp: &FinderProcess,
-    model: &dyn InterfaceModel,
+    model: Arc<dyn InterfaceModel>,
     modetrans: i32,
 ) -> ReturnStatus {
-    let _ = model;
+    // `Transfer_FinderProcess::SetModel` so ActorWrite can AddWithRefs.
+    fp.set_model(Some(model));
     actor.set_mode_trans(modetrans);
     fp.set_actor(Some(actor));
     let _ = fp.transfer(mapper.clone());

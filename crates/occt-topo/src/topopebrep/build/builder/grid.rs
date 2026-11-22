@@ -17,6 +17,7 @@
 //! which [`super::grid_ee`] needs.
 
 use occt_core::elib::clib;
+use occt_core::elib::clib2d;
 use occt_core::elib::slib;
 use occt_core::gp::GpPnt2d;
 
@@ -166,14 +167,9 @@ impl Builder {
     /// `cxx:1065-1076` rejects a non-planar reference face, `cxx:1082-1086`
     /// raises when the p-curve is missing, and `cxx:1108-1112` answers `false`
     /// for anything but the five conics. `cxx:1092-1108` switches on
-    /// `Geom2dAdaptor_Curve::GetType()`:
-    ///
-    /// - `GeomAbs_Line` / `GeomAbs_Circle` use `ElCLib::Parameter` on the 2D
-    ///   curve (`occt_core::elib::clib`).
-    /// - UNPORTED: `GeomAbs_Ellipse` (`cxx:1098-1100`), `GeomAbs_Hyperbola`
-    ///   (`cxx:1101-1103`) and `GeomAbs_Parabola` (`cxx:1104-1106`) need the 2D
-    ///   `ElCLib::Parameter` overloads the port does not carry; they answer
-    ///   `false` like OCCT's own `default` arm, leaving `p` untouched.
+    /// `Geom2dAdaptor_Curve::GetType()` and calls `ElCLib::Parameter` for
+    /// `Line` / `Circle` / `Ellipse` / `Hyperbola` / `Parabola`
+    /// (`ElCLib.cxx` 2d overloads via `clib` / `clib2d`).
     pub fn param_on_reference(&self, v: &TopoShape, p: &mut f64) -> bool {
         let Some(face_ref) = self.my_face_reference.clone() else {
             return false;
@@ -200,12 +196,25 @@ impl Builder {
             return false;
         };
 
+        // `cxx:1092-1108`: five conic arms; default returns false.
         if let Some(l) = c2d.gp_lin2d() {
             *p = clib::line2d_parameter(&l, &p2);
             return true;
         }
         if let Some(c) = c2d.gp_circ2d() {
             *p = clib::circle2d_parameter(&c.position(), &p2);
+            return true;
+        }
+        if let Some(e) = c2d.gp_elips2d() {
+            *p = clib2d::parameter_elips2d(&e, &p2);
+            return true;
+        }
+        if let Some(h) = c2d.gp_hypr2d() {
+            *p = clib2d::parameter_hypr2d(&h, &p2);
+            return true;
+        }
+        if let Some(pr) = c2d.gp_parab2d() {
+            *p = clib2d::parameter_parab2d(&pr, &p2);
             return true;
         }
 

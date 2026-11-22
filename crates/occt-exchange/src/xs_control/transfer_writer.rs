@@ -104,7 +104,7 @@ impl TransferWriter {
     /// `TransferWriteTransient` (`cxx:85-128`).
     pub fn transfer_write_transient(
         &self,
-        model: &dyn InterfaceModel,
+        model: Arc<dyn InterfaceModel>,
         obj: EntityId,
     ) -> ReturnStatus {
         let Some(ctl) = self.controller() else {
@@ -131,7 +131,7 @@ impl TransferWriter {
     /// `TransferWriteShape` (`cxx:147-193`).
     pub fn transfer_write_shape(
         &self,
-        model: &dyn InterfaceModel,
+        model: Arc<dyn InterfaceModel>,
         shape: &TopoShape,
     ) -> ReturnStatus {
         let Some(ctl) = self.controller() else {

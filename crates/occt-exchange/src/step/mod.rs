@@ -58,9 +58,9 @@ pub(crate) use occt_core::gp::{
     GpVec2d, GpXyz,
 };
 pub(crate) use occt_geom::{
-    bspline_surface::GeomBSplineSurface, Curve, GeomBSplineCurve, GeomCircle, GeomCone,
-    GeomCylinder, GeomEllipse, GeomHyperbola, GeomLine, GeomOffsetCurve, GeomOffsetSurface,
-    GeomParabola, GeomPlane, GeomRectangularTrimmedSurface, GeomSphere,
+    bspline_surface::GeomBSplineSurface, Curve, GeomBSplineCurve, GeomBezierCurve, GeomCircle,
+    GeomCone, GeomCylinder, GeomEllipse, GeomHyperbola, GeomLine, GeomOffsetCurve,
+    GeomOffsetSurface, GeomParabola, GeomPlane, GeomRectangularTrimmedSurface, GeomSphere,
     GeomSurfaceOfLinearExtrusion, GeomSurfaceOfRevolution, GeomTorus, GeomTrimmedCurve, Surface,
 };
 pub(crate) use occt_geom2d::curve::Curve2d;

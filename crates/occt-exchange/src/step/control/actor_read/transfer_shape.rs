@@ -11,9 +11,26 @@ use crate::transfer_brep::{shape_result_from_binder, ShapeBinder};
 
 use crate::step::control::write_params::StepDataFactors;
 use crate::step::step_model::StepInterfaceModel;
+use crate::step::transfer::parse_ref;
 
 use super::units::representation_context_file_id;
 use super::ActorRead;
+
+/// `ShapeRepresentationRelationship` Rep1 / Rep2 entity slots
+/// (`StepRepr_ShapeRepresentationRelationship::Rep1/Rep2`).
+fn srr_rep12(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    srr: EntityId,
+) -> Option<(EntityId, EntityId)> {
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
+    let fid = step.file_id(srr)?;
+    let rec = step.records.get(&fid)?;
+    let r1 = parse_ref(rec.args.get(2)?)?;
+    let r2 = parse_ref(rec.args.get(3)?)?;
+    Some((step.slot_of(r1)?, step.slot_of(r2)?))
+}
 
 /// `mySRContext.IsNull() || aRepr->ContextOfItems() != mySRContext->ContextOfItems()`
 /// (`STEPControl_ActorRead.cxx:1463`, `cxx:1536`).
@@ -88,7 +105,8 @@ pub(crate) fn transfer_shape(
         return transfer_cdsr(actor, start, tp, factors);
     }
     if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
-        return transfer_srr(actor, start, tp, factors);
+        // Direct TransferEntity(SRR): nbrep defaults to 0 (both reps).
+        return transfer_srr(actor, start, tp, factors, 0);
     }
     if is_geometric_item(&ty) {
         return transfer_geometric_item(actor, start, tp, factors, is_manifold);
@@ -276,7 +294,11 @@ fn collect_sdr_from_pds(
             if ics == 1 {
                 list_sdr.push(sub);
             } else {
-                let rep = used_representation(actor, tp, sub).unwrap_or(sub);
+                // `cxx`: UsedRepresentation only — no invented SDR-as-rep fallback.
+                let Some(rep) = used_representation(actor, tp, sub) else {
+                    sharings.next();
+                    continue;
+                };
                 let i_diff = (find_shape_repr_type(actor, tp, rep) - ics).abs();
                 if i_diff < delta {
                     list_sdr.truncate(nb0);
@@ -427,10 +449,13 @@ fn transfer_shape_representation(
     let mut is_manifold = true;
     if is_nm_mode && sr_ty.contains("NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION") {
         is_manifold = false;
-    } else if is_nm_mode && actor.nm_tool_mut().is_ideas_case() {
-        // I-DEAS arm also needs `ReadIdeas` (`cxx:1037-1041`); treat active
-        // I-DEAS case under NM mode as non-manifold when the static is on.
-        is_manifold = false;
+    } else {
+        // `cxx:1037-1041`: ReadIdeas && NM && IsIDEASCase.
+        let read_ideas = Static::ival("read.step.ideas") != 0
+            || Static::cval("read.step.ideas").eq_ignore_ascii_case("ON");
+        if is_nm_mode && read_ideas && actor.nm_tool_mut().is_ideas_case() {
+            is_manifold = false;
+        }
     }
     {
         let mut nm = actor.nm_tool_mut();
@@ -518,52 +543,98 @@ fn transfer_cdsr(
     tp: &TransientProcess,
     factors: &StepDataFactors,
 ) -> Option<BinderHandle> {
-    // ContextDependentShapeRepresentation: transfer related representation + SRR.
+    // ContextDependentShapeRepresentation: prefer SRR over bare SR when both
+    // appear among shareds (`ActorRead.cxx` CDSR arm).
     let graph = tp.graph()?;
+    let mut srr: Option<EntityId> = None;
+    let mut sr: Option<EntityId> = None;
     let mut shareds = graph.shareds(cdsr);
     shareds.start();
     while shareds.more() {
         let sub = shareds.value();
         let ty = actor.type_name(tp, sub).to_ascii_uppercase();
-        if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
-            return transfer_srr(actor, sub, tp, factors);
-        }
-        if ty.contains("SHAPE_REPRESENTATION") {
-            return transfer_shape_representation(actor, sub, tp, factors, false);
+        if srr.is_none() && ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
+            srr = Some(sub);
+        } else if sr.is_none() && ty.contains("SHAPE_REPRESENTATION") {
+            sr = Some(sub);
         }
         shareds.next();
+    }
+    if let Some(sub) = srr {
+        return transfer_srr(actor, sub, tp, factors, 0);
+    }
+    if let Some(sub) = sr {
+        return transfer_shape_representation(actor, sub, tp, factors, false);
     }
     None
 }
 
+/// `TransferEntity(ShapeRepresentationRelationship, …)` (`cxx:1337-1433`).
+///
+/// `nb_rep`: `0` transfers both Rep1 and Rep2 (`cxx:1356-1401`); `1` / `2`
+/// transfer only that endpoint — set by `TransferRelatedSRR` as
+/// `aNbRep = (theRep == Rep1) ? 2 : 1` (`cxx:2704-2705`).
 fn transfer_srr(
     actor: &ActorRead,
     srr: EntityId,
     tp: &TransientProcess,
     factors: &StepDataFactors,
+    nb_rep: i32,
 ) -> Option<BinderHandle> {
     let trsf = actor.compute_srrwt(srr, tp, factors);
-    let graph = tp.graph()?;
-    let mut reps: Vec<EntityId> = Vec::new();
-    let mut shareds = graph.shareds(srr);
-    shareds.start();
-    while shareds.more() {
-        let sub = shareds.value();
-        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
-        if ty.contains("SHAPE_REPRESENTATION") || ty.contains("REPRESENTATION") {
-            reps.push(sub);
-        }
-        shareds.next();
-    }
-    let mut shape: Option<TopoShape> = None;
-    for rep in reps {
-        if let Some(b) = transfer_shape_representation(actor, rep, tp, factors, false) {
-            if let Some(sh) = shape_result_from_binder(Some(b.as_ref())) {
-                shape = Some(sh);
+    let (rep1, rep2) = match srr_rep12(actor, tp, srr) {
+        Some(pair) => pair,
+        None => {
+            // Fallback: graph.shareds order when attributes are unavailable.
+            let graph = tp.graph()?;
+            let mut reps: Vec<EntityId> = Vec::new();
+            let mut shareds = graph.shareds(srr);
+            shareds.start();
+            while shareds.more() {
+                let sub = shareds.value();
+                let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+                if ty.contains("SHAPE_REPRESENTATION")
+                    || (ty.contains("REPRESENTATION")
+                        && !ty.contains("RELATIONSHIP")
+                        && !ty.contains("CONTEXT"))
+                {
+                    reps.push(sub);
+                }
+                shareds.next();
             }
+            let r1 = *reps.first()?;
+            let r2 = *reps.get(1).unwrap_or(&r1);
+            (r1, r2)
+        }
+    };
+
+    let bld = TopoBuilder::new();
+    let mut children: Vec<TopoShape> = Vec::new();
+    let mut one_result: Option<TopoShape> = None;
+    for i in 1..=2i32 {
+        if nb_rep != 0 && nb_rep != i {
+            continue;
+        }
+        let rep = if i == 1 { rep1 } else { rep2 };
+        let binder = if tp.find(rep).is_none() {
+            transfer_shape_representation(actor, rep, tp, factors, false)
+        } else {
+            tp.find(rep)
+        };
+        if let Some(sh) = shape_result_from_binder(binder.as_deref()) {
+            one_result = Some(sh.clone());
+            children.push(sh);
         }
     }
-    let mut shape = shape?;
+    if children.is_empty() {
+        return None;
+    }
+    let mut shape = if children.len() == 1 {
+        one_result.unwrap()
+    } else {
+        bld.make_compound_of(&children).0
+    };
+    // `ApplyTransformation(OneResult|Cund, Trsf)` (`cxx:1408-1417`).
     if let Some(t) = trsf {
         if t.form() != occt_core::gp::TrsfForm::Identity {
             if let Ok(copy) = occt_topo::shape_ops::transformed_copy(&shape, &t) {
@@ -683,7 +754,13 @@ fn transfer_related_srr(
             continue;
         }
         let binder = if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
-            transfer_srr(actor, sub, tp, factors)
+            // `cxx:2704-2705`: `aNbRep = (theRep == aSRR->Rep1()) ? 2 : 1`.
+            let nb_rep = match srr_rep12(actor, tp, sub) {
+                Some((r1, _)) if r1 == rep => 2,
+                Some(_) => 1,
+                None => 0,
+            };
+            transfer_srr(actor, sub, tp, factors, nb_rep)
         } else if ty.contains("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP") {
             transfer_mdadr(actor, sub, tp, factors)
         } else if read_cgrr

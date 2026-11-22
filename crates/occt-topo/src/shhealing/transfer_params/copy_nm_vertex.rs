@@ -19,9 +19,6 @@ use super::prelude::*;
 /// `BRep_Builder::UpdateVertex(anewV, apar1, apar2, toFace, aTol)` (`cxx:800`)
 /// is [`crate::brep_builder_update_vertex::update_vertex_on_face`].
 ///
-/// `TopLoc_Location` is unported (see the module note), so `fromSurf != toSurf`
-/// reduces to the surface handle identity and `fromLoc != toLoc` never fires.
-///
 /// Returns `None` for a vertex that is neither INTERNAL nor EXTERNAL
 /// (`cxx:720-723` returns a null `TopoDS_Vertex` there), and for a `toFace`
 /// without a surface, where `cxx:785-786` would build a null
@@ -30,9 +27,12 @@ pub fn copy_nm_vertex_face(v: &Vertex, to_face: &Face, from_face: &Face) -> Opti
     if !matches!(v.0.orientation(), Orientation::Internal | Orientation::External) {
         return None; // cxx:720-723
     }
-    // `BRep_Tool::Surface(fromFace, fromLoc)` / `(toFace, toLoc)` (`cxx:727-729`).
+    // `BRep_Tool::Surface(fromFace, fromLoc)` / `(toFace, toLoc)` (`cxx:727-729`):
+    // location out-arg is the face location.
     let from_surf = BRepTool::face_surface(from_face);
     let to_surf = BRepTool::face_surface(to_face);
+    let from_loc = from_face.0.location();
+    let to_loc = to_face.0.location();
 
     // `cxx:731-732`: `anewV = TopoDS::Vertex(theV.EmptyCopied())`, then
     // `gp_Pnt apv = BRep_Tool::Pnt(anewV)` - the empty copy kept the point.
@@ -88,12 +88,13 @@ pub fn copy_nm_vertex_face(v: &Vertex, to_face: &Face, from_face: &Face) -> Opti
     // `cxx:782`: `aTol = BRep_Tool::Tolerance(anewV)`.
     let mut a_tol = BRepTool::vertex_tolerance(&anew);
     // `cxx:783`: `!hasRepr || (fromSurf != toSurf || fromLoc != toLoc)`.
-    let same_carrier = match (from_surf.as_ref(), to_surf.as_ref()) {
+    let same_surf = match (from_surf.as_ref(), to_surf.as_ref()) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
         _ => false,
     };
-    if !has_repr || !same_carrier {
+    let same_loc = from_loc.is_equal(to_loc);
+    if !has_repr || !same_surf || !same_loc {
         let s = to_surf?; // `cxx:783`
         let (p2d, gap) = surface_value_of_uv_with_gap(s.as_ref(), &apv, CONFUSION);
         apar1 = p2d.x();

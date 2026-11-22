@@ -20,15 +20,9 @@
 //! - The `BRep_Tool::Surface(F, L)` identity test `S1 == S2 && L1 == L2`
 //!   (`cxx:86-92`) is the registered surface's `Arc` identity plus the two
 //!   faces' `LocationKey`s.
-//! - `TopOpeBRepTool_CurveTool::MakePCurveOnFace(F1, NC, tolreached2d)`
-//!   (`CurveTool.cxx:1040-1136`) is **UNPORTED**: its body is
-//!   `ProjLib_ProjectedCurve` + `::MakePCurve` plus a sphere quasi-periodic shift
-//!   (`cxx:1084-1117`) and a UV clip (`cxx:1119-1136`), and neither
-//!   `ProjLib_ProjectedCurve` nor `BRepApprox_Approx` exists in this port yet.
-//!   `project_edge_on_face` therefore delegates the projection to
-//!   [`crate::pcurve::make_pcurve_on_face`] (the port's
-//!   `BOPTools_AlgoTools2D::MakePCurveOnFace` projection of the edge's 3D curve
-//!   onto the face) and carries neither `TolReached2d` nor the sphere shift.
+//! - `project_edge_on_face` uses
+//!   [`crate::topopebrep::tool::curve_tool::CurveTool::make_pcurve_on_face`]
+//!   for the `cxx:165-172` arm (`MakePCurveOnFace` + sphere/periodic UV shift).
 
 use std::sync::Arc;
 
@@ -265,13 +259,20 @@ pub(crate) fn project_edge_on_face(
         return Ok(None);
     }
 
-    // `cxx:165-172`: project the 3D curve of edge 2 onto the surface of face 1.
-    // `BRep_Tool::Curve(myEdge2, loc, first, last)` rewrites the parameters.
+    // `cxx:165-172`: `TopOpeBRepTool_CurveTool::MakePCurveOnFace(F1, C, tol, f, l)`.
+    let Some(c3d) = BRepTool::edge_curve_world(e2) else {
+        return Ok(None);
+    };
     let (f, l) = BRepTool::edge_parameters(e2);
     *first = f;
     *last = l;
-    match crate::pcurve::make_pcurve_on_face(e2, f1) {
-        Ok(pc) => Ok(Some(pc)),
-        Err(_) => Ok(None),
-    }
+    let bounds = BRepTool::uv_bounds(f1);
+    let (pc, _tol) = crate::topopebrep::tool::curve_tool::CurveTool::make_pcurve_on_face(
+        surf,
+        c3d,
+        f,
+        l,
+        Some(bounds),
+    );
+    Ok(pc)
 }

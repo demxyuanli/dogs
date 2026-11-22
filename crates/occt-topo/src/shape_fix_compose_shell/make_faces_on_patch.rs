@@ -45,6 +45,7 @@ impl ComposeShell {
             }
             let wire = Wire(loops[0].clone());
             let mut new_face = builder.make_face(surf.clone(), &[wire]); // cxx:2987-2994
+            self.apply_face_loc(&mut new_face);
             // cxx:2997-3006.
             if self.invert_edge_status() {
                 // `occ::handle<ShapeFix_Face> sff = new ShapeFix_Face(newFace);`
@@ -70,7 +71,8 @@ impl ComposeShell {
         }
 
         // cxx:3014-3016: pseudo-face.
-        let pf = builder.make_face(surf.clone(), &[]);
+        let mut pf = builder.make_face(surf.clone(), &[]);
+        self.apply_face_loc(&mut pf);
         let surf_ref = BRepTool::face_surface(&pf).unwrap_or_else(|| surf.clone());
         let mut roots: Vec<TopoShape> = Vec::new();
 
@@ -120,7 +122,8 @@ impl ComposeShell {
                     continue;
                 }
                 let awtmp = builder.make_wire(&w1_edges);
-                let fc = builder.make_face(surf.clone(), &[awtmp]);
+                let mut fc = builder.make_face(surf.clone(), &[awtmp]);
+                self.apply_face_loc(&mut fc);
                 let clas = match FClass2d::new(&fc, PCONFUSION) {
                     Ok(c) => c,
                     Err(_) => {
@@ -208,7 +211,8 @@ impl ComposeShell {
         while ri < roots.len() {
             let reverse;
             let wire = Wire(roots[ri].clone());
-            let fc = builder.make_face(surf.clone(), &[wire.clone()]);
+            let mut fc = builder.make_face(surf.clone(), &[wire.clone()]);
+            self.apply_face_loc(&mut fc);
             let clas = match FClass2d::new(&fc, PCONFUSION) {
                 Ok(c) => c,
                 Err(_) => {
@@ -262,6 +266,7 @@ impl ComposeShell {
 
             // cxx:3232-3249.
             let mut new_face = builder.make_face(surf.clone(), &[wire]);
+            self.apply_face_loc(&mut new_face);
             for h in &holes {
                 if h.shape_type() == ShapeType::Vertex {
                     let v_val = Vertex(h.clone());

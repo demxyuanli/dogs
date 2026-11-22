@@ -122,6 +122,7 @@ pub use shape_classifier::ShapeClassifier;
 pub use solid_classifier::SolidClassifier;
 pub use project_curve::{
     fun_tool_bounds, fun_tool_par_e, fun_tool_par_e_tol, fun_tool_proj_pon_c,
+    fun_tool_proj_pon_c2d, fun_tool_proj_pon_c2d_range, fun_tool_proj_pon_c2d_tol,
     fun_tool_proj_pon_c_range, fun_tool_proj_pon_c_tol, fun_tool_proj_pon_e,
     fun_tool_proj_pon_e_tol, fun_tool_value,
 };
@@ -146,8 +147,9 @@ pub use topology::{
     fun_tool_ng_geom_f_par, fun_tool_ng_geom_f_par_tol, fun_tool_orient_ein_f,
     fun_tool_orient_ein_f_forward, fun_tool_orient_vin_e, fun_tool_par_f, fun_tool_par_f_tol,
     fun_tool_par_on_e_f, fun_tool_par_on_e_f_tol, fun_tool_par_von_e, fun_tool_pcurveon_f,
-    fun_tool_pin_c, fun_tool_pin_c_range, fun_tool_sta_pin_e, fun_tool_sta_pin_e_tol,
-    fun_tool_value_uv, FIRST, LAST,
+    fun_tool_pcurveon_f_with_c2d, fun_tool_pin_c, fun_tool_pin_c_range, fun_tool_line_bac,
+    fun_tool_line_edge, fun_tool_quad_edge, fun_tool_sta_pin_e, fun_tool_sta_pin_e_tol,
+    fun_tool_typ, fun_tool_value_uv, FIRST, LAST,
 };
 pub use uv_app::{fun_nearest_iso, fun_tool_getdxx, fun_tool_isobounds, uv_app};
 pub use mk_shell::{mk_shell, remove_from_list};

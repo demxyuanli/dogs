@@ -4,9 +4,10 @@ use occt_core::precision::CONFUSION;
 
 use crate::abs::ShapeType;
 use crate::brep_class3d::SolidClassifier;
+use crate::brep_tool::BRepTool;
 use crate::builder::TopoBuilder;
 use crate::fclass2d::FaceState;
-use crate::shape::{Shell, TopoShape};
+use crate::shape::{Shell, Solid, TopoShape};
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
 use crate::topo_tools::{edges_of, faces_of, is_same, vertex_position, vertices_of};
 
@@ -65,7 +66,8 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
     let mut holes = Vec::new();
     let mut status: Vec<(TopoShape, i32)> = Vec::new();
     for (i, shell1) in shells.iter().enumerate() {
-        if !shell1.is_closed() || edges_of(shell1).is_empty() {
+        // cxx:135 `BRep_Tool::IsClosed(aShell1)` — edge-fold, not Closed flag.
+        if !BRepTool::is_closed(shell1) || edges_of(shell1).is_empty() {
             continue;
         }
         let st = if let Some((_, found)) = status.iter().find(|(s, _)| is_same(s, shell1)) {
@@ -89,7 +91,8 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
         let mut sc = SolidClassifier::new();
         sc.load(solid);
         for (j, shell2) in shells.iter().enumerate() {
-            if i == j || !shell2.is_closed() || contains_shape(&holes, shell2) {
+            // cxx:180 `BRep_Tool::IsClosed(aShell2)`.
+            if i == j || !BRepTool::is_closed(shell2) || contains_shape(&holes, shell2) {
                 continue;
             }
             if let Some(idx) = find_holes(&map, shell2) {
@@ -206,7 +209,8 @@ pub fn create_solids(shape: &TopoShape) -> Option<Vec<TopoShape>> {
     let mut done = false;
     for root in &roots {
         let shell = &root.shell;
-        if !shell.is_closed() || edges_of(shell).is_empty() {
+        // cxx:326 `BRep_Tool::IsClosed(aShell)` — open shells stay shells.
+        if !BRepTool::is_closed(shell) || edges_of(shell).is_empty() {
             shell_solid.push((shell.clone(), shell.clone()));
             done = true;
             continue;
@@ -268,12 +272,12 @@ pub fn create_solids(shape: &TopoShape) -> Option<Vec<TopoShape>> {
             }
         }
         if solids.len() > 1 {
-            let mut comp = TopoShape::new(ShapeType::CompSolid);
-            comp.set_free(true);
             let builder = TopoBuilder::new();
-            for solid in &solids {
-                builder.add(&mut comp, solid);
-            }
+            let typed: Vec<_> = solids
+                .iter()
+                .filter_map(|s| Solid::wrap(s.clone()))
+                .collect();
+            let comp = builder.make_compsolid(&typed).0;
             for owner in owners {
                 if let Some(slot) = shell_solid.iter_mut().find(|(key, _)| is_same(key, owner)) {
                     slot.1 = comp.clone();
@@ -308,13 +312,15 @@ fn wrap_shell_as_solid(piece: &TopoShape, mark_open: bool) -> TopoShape {
 }
 
 /// `ShapeFix_Solid::Perform` multi-shell arm (`cxx:577-640`).
+/// Returns whether `CreateSolids` succeeded (`cxx:581`); on false `mySolid`
+/// must stay unset.
 pub fn replace_multi_shell(
     shape: &TopoShape,
     ctx: &mut SharedReShape,
     create_open_solid_mode: bool,
-) {
+) -> bool {
     let Some(solids) = create_solids(shape) else {
-        return;
+        return false;
     };
     if solids.len() == 1 {
         let a_res_sol = &solids[0];
@@ -324,6 +330,7 @@ pub fn replace_multi_shell(
             a_res_sol.clone()
         };
         ctx.replace(shape, &my_solid);
+        true
     } else if solids.len() > 1 {
         let mut compound = TopoShape::new(ShapeType::Compound);
         compound.set_free(true);
@@ -337,5 +344,8 @@ pub fn replace_multi_shell(
             builder.add(&mut compound, &piece);
         }
         ctx.replace(shape, &compound);
+        true
+    } else {
+        false
     }
 }

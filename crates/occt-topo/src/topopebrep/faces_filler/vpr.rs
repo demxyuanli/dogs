@@ -10,13 +10,9 @@
 //! - `ProcessVPnotonR` (`TopOpeBRep_FacesFiller_1.cxx:507-577`)
 //! - `ProcessVPR` (`_1.cxx:581-645`)
 //!
-//! UNPORTED, needed by `ProcessVPonR` / `ProcessRLine`:
-//! - `ProcessVPonR` (`vpr.cxx:877-1732`) and the helpers it drives,
-//!   `FUN_newtransEdge` (`vpr.cxx:515-876`), `FUN_LineRestF`
-//!   (`vpr.cxx:472-513`), `FUN_processCPI` (`vpr.cxx:1741-...`),
-//! - `FUN_tool_tggeomE` / `FUN_tool_paronEF` / `FUN_tool_onapex`
-//!   (`TopOpeBRepTool_TOPOLOGY.cxx`),
-//! - `FDS_Parameter` / `FDS_data` / `FDS_LOIinfsup` (`TopOpeBRepDS_EXPORT.cxx`).
+//! `ProcessVPonR` / `FUN_newtransEdge` / `FUN_LineRestF` / `FUN_processCPI`
+//! live in `vponr.rs` / `vpr_trans_edge.rs` / `vpr_cpi.rs`. Tool helpers and
+//! `FDS_*` accessors are in `tool/` and `ds/export/`.
 
 use occt_core::precision::PCONFUSION;
 

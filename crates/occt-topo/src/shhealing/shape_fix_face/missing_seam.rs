@@ -7,8 +7,8 @@ impl ShapeFixFace {
     /// `ShapeFix_Face::FixMissingSeam` (`ShapeFix_Face.cxx:1722-2330`), ported
     /// through the setup and wire-pair selection (`cxx:1722-1898`).
     ///
-    /// Seam construction through `FixReorder` rewrite (`cxx:1899-2045`) is
-    /// ported; remaining gaps are noted inline near Context Apply.
+    /// Seam construction through `FixReorder` rewrite (`cxx:1899-2045`) and
+    /// ComposeShell cleanup via Context Remove/Apply (`cxx:2268-2322`) are ported.
     pub fn fix_missing_seam(&mut self) -> bool {
         let surf = match &self.surf {
             Some(s) => s.clone(),
@@ -516,66 +516,74 @@ impl ShapeFixFace {
         self.surf = Some(rts);
         // cxx:2266 myResult = CompShell.Result().
         let mut result = comp.result().cloned();
-        // cxx:2270-2322: drop the small wires / faces ComposeShell can generate.
-        //  * cxx:2273-2300: every wire of every result face goes through
-        //    ShapeFix_Wire::FixSmall(true, Precision()); a wire that loses all
-        //    its edges is discarded and a face that loses all its wires is
-        //    removed (Context()->Remove).
-        //  * cxx:2303-2321: when the result keeps more than one face
-        //    (nbFaces > 1), FixSmallAreaWire(true) (cxx:2331-2394) discards
-        //    every wire for which ShapeAnalysis_Wire::CheckSmallArea (cxx:2004)
-        //    reports a null area; a face whose wires all disappear is removed.
-        // UNPORTED: Context()->Apply (cxx:2302/2322) is expressed by rebuilding
-        // the result here; BRepTools::Update (cxx:2320) is a no-op.
+        // cxx:2268: Context()->Replace(myFace, myResult) before the cleanup.
         if let Some(res) = &result {
-            if res.shape_type() != ShapeType::Face {
-                let builder = TopoBuilder::new();
-                // First round: FixSmall.
-                let mut round1: Vec<(Face, Vec<Wire>)> = Vec::new();
-                for f in crate::topo_tools::faces_of(res) {
-                    let mut kept: Vec<Wire> = Vec::new();
-                    for w in wires_of_face(&f) {
-                        let mut w2 = w.clone();
-                        crate::shhealing::fix_small_all(&mut w2, &f, CONFUSION, CONFUSION, false);
-                        if !edges_of_wire(&w2).is_empty() {
-                            kept.push(w2);
-                        }
-                    }
-                    if !kept.is_empty() {
-                        round1.push((f, kept));
-                    }
-                }
-                let nb_faces = round1.len();
-                let mut kept_faces: Vec<Face> = Vec::new();
-                for (f, wires) in round1 {
-                    let mut kept_wires = wires;
-                    if nb_faces > 1 {
-                        kept_wires.retain(|w| !crate::shhealing::check_small_area(w, &f));
-                    }
-                    if kept_wires.is_empty() {
-                        continue; // cxx:2377-2385 / 2294-2298: remove the face
-                    }
-                    let orig_n = wires_of_face(&f).len();
-                    if kept_wires.len() == orig_n {
-                        kept_faces.push(f);
-                    } else if let Some(s) = BRepTool::face_surface(&f) {
-                        let mut nf = builder.make_face(s, &kept_wires);
-                        nf.0.set_orientation(f.0.orientation());
-                        kept_faces.push(nf);
-                    }
-                }
-                result = match kept_faces.len() {
-                    0 => None,
-                    1 => Some(kept_faces.remove(0).0.clone()),
-                    _ => Some(builder.make_shell(&kept_faces).0),
-                };
-            }
-        }
-        self.result = result;
-        // cxx:2268: Context()->Replace(myFace, myResult).
-        if let Some(res) = &self.result {
             self.context.replace(&face.0, res);
         }
+        // cxx:2270-2300: drop small wires / faces ComposeShell can generate.
+        // ShapeFix_Wire::FixSmall(true, Precision()) with SetContext, then
+        // Context()->Remove empty wires / faces; Apply rebuilds (cxx:2302).
+        let mut nb_faces = 0usize;
+        if let Some(res) = result.clone() {
+            for f in crate::topo_tools::faces_of(&res) {
+                let mut nb_wires = 0usize;
+                for w in wires_of_face(&f) {
+                    let mut w2 = w.clone();
+                    // cxx:2281-2285: lockvtx = true, precsmall = Precision().
+                    crate::shhealing::fix_small_all(
+                        &mut w2,
+                        &f,
+                        CONFUSION,
+                        CONFUSION,
+                        true,
+                        Some(&self.context),
+                    );
+                    if edges_of_wire(&w2).is_empty() {
+                        // cxx:2287-2290.
+                        self.context.remove(&w.0);
+                        continue;
+                    }
+                    nb_wires += 1;
+                }
+                if nb_wires == 0 {
+                    // cxx:2294-2298.
+                    self.context.remove(&f.0);
+                    continue;
+                }
+                nb_faces += 1;
+            }
+            // cxx:2302.
+            result = self.context.apply_option(&res);
+        }
+        // cxx:2303-2322: FixSmallAreaWire(true) when more than one face survived.
+        if let Some(res) = result.clone() {
+            for f in crate::topo_tools::faces_of(&res) {
+                let Some(applied) = self.context.apply_option(&f.0) else {
+                    continue; // cxx:2306-2309
+                };
+                if !applied.is_face() {
+                    continue;
+                }
+                self.face = Some(Face(applied));
+                if nb_faces > 1 {
+                    self.fix_small_area_wire(true); // cxx:2312
+                    let Some(cur) = self.face.clone() else {
+                        continue;
+                    };
+                    let Some(a_shape) = self.context.apply_option(&cur.0) else {
+                        continue; // cxx:2314-2317
+                    };
+                    if !a_shape.is_face() {
+                        continue;
+                    }
+                    self.face = Some(Face(a_shape));
+                }
+                // cxx:2320: BRepTools::Update is a no-op here.
+            }
+            // cxx:2322.
+            result = self.context.apply_option(&res);
+        }
+        self.result = result;
         true
     }
 }

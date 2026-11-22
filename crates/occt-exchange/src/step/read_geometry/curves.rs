@@ -66,13 +66,14 @@ fn build_from_edge_build(b: &TopoBuilder, curve: Arc<dyn Curve>, build: &EdgeBui
     e
 }
 
-/// Emit `DecodeMakeEdgeError` (`cxx:68-117`) through `warn`, and apply
+/// Emit `DecodeMakeEdgeError` (`cxx:68-117`) through `fail` / `warn`, and apply
 /// `AdjustCurve` for `DifferentsPointAndParameter`.
 fn decode_and_adjust(
     error: MakeEdgeError,
     curve: &mut Arc<dyn Curve>,
     v1: &Vertex,
     v2: &Vertex,
+    fail: &mut dyn FnMut(String),
     warn: &mut dyn FnMut(String),
 ) {
     let mut adjusted = false;
@@ -86,9 +87,8 @@ fn decode_and_adjust(
     }
     match decode_make_edge_error(error, adjusted) {
         DecodeMakeEdgeAction::None => {}
-        DecodeMakeEdgeAction::Fail(msg) | DecodeMakeEdgeAction::Warn(msg) => {
-            warn(msg.to_string());
-        }
+        DecodeMakeEdgeAction::Fail(msg) => fail(msg.to_string()),
+        DecodeMakeEdgeAction::Warn(msg) => warn(msg.to_string()),
     }
 }
 
@@ -106,6 +106,7 @@ pub(in crate::step) fn make_from_curve3d_make_edge(
     u2: f64,
     vend_ref: usize,
     bind_vend: &mut dyn FnMut(usize, &TopoShape),
+    fail: &mut dyn FnMut(String),
     warn: &mut dyn FnMut(String),
 ) -> MakeFromCurve3dEdge {
     match try_init_3d_vertices(&curve, Some(v1), Some(v2), u1, u2) {
@@ -130,7 +131,7 @@ pub(in crate::step) fn make_from_curve3d_make_edge(
                         MakeFromCurve3dEdge::Edge(build_from_edge_build(b, curve, &build))
                     }
                     Err(err) => {
-                        decode_and_adjust(err, &mut curve, v1, v2, warn);
+                        decode_and_adjust(err, &mut curve, v1, v2, fail, warn);
                         MakeFromCurve3dEdge::Edge(make_edge_unchecked(
                             b, curve, v1, v2, u1, u2,
                         ))
@@ -157,7 +158,7 @@ pub(in crate::step) fn make_from_curve3d_make_edge(
         }
         Err(err) => {
             // `cxx:543-548`
-            decode_and_adjust(err, &mut curve, v1, v2, warn);
+            decode_and_adjust(err, &mut curve, v1, v2, fail, warn);
             MakeFromCurve3dEdge::Edge(make_edge_unchecked(b, curve, v1, v2, u1, u2))
         }
     }

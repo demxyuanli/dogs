@@ -36,9 +36,9 @@
 //! - `GetnewS` only writes the two-pcurve seam form for a `FORWARD` edge
 //!   (`cxx:1278-1281`); a `REVERSED` occurrence of the same edge writes
 //!   nothing, because the map it reads is orientation-insensitive.
-//! - the `NYIxpu271198` arm of `EdgeOUTofBoundsUV` (`cxx:845-851`) answers
-//!   `SPLITEDGE` without computing the split parameter; there is no
-//!   intersection of the pcurve with the `x`-iso seam yet.
+//! - the `NYIxpu271198` arm of `EdgeOUTofBoundsUV` (`cxx:839-846`) returns
+//!   `SPLITEDGE` with `parspE` left at the INIT sentinel — OCCT itself never
+//!   computes the pcurve/`x`-iso intersection there.
 //!
 //! UNPORTED:
 //! - the `OCCT_DEBUG` blocks (`FUN_RaiseError`, `FUN_Raise`, `FUN_tool_trace`,

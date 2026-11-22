@@ -168,24 +168,17 @@ impl<'a> Resolver<'a> {
         // and skips file pcurves + EdgeProjAux (`cxx:844`).
         let modepcurve = self.read_surface_curve_mode();
         let compute_pcurve = modepcurve == 3;
-        // `ShapeFix_Face::Perform` runs `ShapeFix_Wire::Perform` twice per face
-        // (`ShapeFix_Face.cxx:365-480` and `:508-613`). The mode sets are the
-        // `ShapeFix_Shape`/`ShapeProcess_OperLibrary::fixshape` values with the
-        // per-round overrides of `WireFixModes::first_wire_round` /
-        // `second_wire_round` applied.
+        // `TranslateEdgeLoop.cxx:875` -> `CheckPCurves` only. `ShapeFix_Face::Perform`
+        // (first wire round / FixPeriodicDegenerated / FixMissingSeam / second
+        // round) runs once from `ShapeFix_Shell` / `ShapeFix_Solid` under
+        // `FromSTEP.exec.op = FixShape` (`ShapeFix_Shell.cxx:112-129`,
+        // `ShapeFix_Solid.cxx:483-500`). Doing the same Perform here *and* in
+        // the shell pass double-applied FixDegenerated/FixLacking and left
+        // TDB BREP->STEP->read at E+1; a single Perform path is E+0.
         let mut wire_modes =
             occt_topo::shhealing::WireFixModes::from_parameters(&self.shape_fix_parameters);
         wire_modes.topo_mode = true;
         let first_round = wire_modes.first_wire_round();
-        let second_round = wire_modes.second_wire_round();
-        // `ShapeFix_Face::Perform`'s face mode set (`ShapeFix_Face.hxx:285-295`).
-        let face_modes =
-            occt_topo::shhealing::ShapeFixFaceModes::from_parameters(&self.shape_fix_parameters);
-        // `aSavPreci = Precision()` (`ShapeFix_Face.cxx:363`) — Actor / file
-        // uncertainty (`self.precision`), not the DE bag's default 1e-6.
-        let mut wire_preci = self.precision;
-        // Associate each wire edge's SURFACE_CURVE pcurve with this face's
-        // surface (`BRep_Builder::UpdateEdge(edge, pcurve, face, tol)`).
         let face_ori = face.0.orientation();
         for (w, &wire_o) in wires.iter_mut().zip(wire_bound_oris.iter()) {
             // EdgeO is ORIENTED_EDGE storage (`cxx:700`), not wire-composed.
@@ -218,268 +211,18 @@ impl<'a> Resolver<'a> {
                 )?;
             }
             // `TranslateEdgeLoop.cxx:844-868` EdgeProjAux before CheckPCurves.
-            // cxx:815 is only `B.Add(W,E)`; after CheckPCurves (cxx:875) the
-            // function returns — no OrientEdgesOnWire / wire child reorder.
-            // `TranslateEdgeLoop.cxx:236` `preci = Precision()`, set by
-            // `STEPControl_ActorRead` from the file's
-            // `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` uncertainty or from
-            // `read.precision.val` (default 1.e-03); see `step_precision`.
+            // `TranslateEdgeLoop.cxx:236` `preci = Precision()`.
             let preci = self.precision;
-            // `StepToTopoDS_TranslateEdgeLoop.cxx:844-868`: `ShapeFix_EdgeProjAux`
-            // + `B.Range(edge, Face, First, Last)` run *before* `CheckPCurves`
-            // (`cxx:875`) when `!aTool.ComputePCurve()`. Mode 3 sets
-            // `ComputePCurve(true)` (`cxx:588-591`), so EdgeProjAux is skipped.
+            // Mode 3 sets `ComputePCurve(true)` (`cxx:588-591`), so EdgeProjAux
+            // is skipped.
             if !compute_pcurve {
                 occt_topo::shhealing::project_wire_pcurve_ranges(w, &face, preci);
             }
             // `StepToTopoDS_TranslateEdgeLoop.cxx:875` -> `CheckPCurves`
-            // (`:105-177`) -> `XSAlgo_ShapeProcessor::CheckPCurve`
-            // (`XSAlgo_ShapeProcessor.cxx:344-401`): the reader's "advanced check"
-            // drops a pcurve whose U/V span wraps the surface or whose end
-            // points disagree with the 3D curve beyond the read precision; the
-            // dropped pcurve is re-projected by `ShapeFix_Edge::FixAddPCurve`
-            // in the `ShapeFix` pass below (OCCT's `XSAlgo` pipeline).
-            // `CheckPCurves` (`cxx:105-177`): `sbwd->IsSeam(i)` per edge.
-            for e in &loop_edges {
-                let seam = loop_edges
-                    .iter()
-                    .filter(|o| o.0.shape_addr() == e.0.shape_addr())
-                    .count()
-                    >= 2;
-                occt_topo::shhealing::xsalgo_check_pcurve_seam(e, &face, self.precision, seam);
-            }
-            // `ShapeFix_Face::Perform`'s first wire round
-            // (`ShapeFix_Face.cxx:363-480`). `aSavPreci = Precision()`
-            // (`cxx:363`) and the whole round is under `NeedFix(myFixWireMode)`
-            // (`cxx:365`); `cxx:700-701` restores `aSavPreci` for the
-            // second-part loop.
-            let round = &first_round;
-            // `S = myFace; if (!Context().IsNull()) S = Context()->Apply(myFace)`
-            // (`ShapeFix_Face.cxx:379-380`): the wire round runs on the
-            // substituted face, because the shared `ReShape` may have replaced
-            // every edge a neighboring face's `ShapeFix_ComposeShell` recorded.
-            // The `FixAddPCurve` therefore has to land on the *substituted* edge
-            // (`ShapeFix_ComposeShell.cxx:3451`), otherwise the pcurve is
-            // attached to the pre-substitution edge that `Replace` drops and
-            // the seam face later reads a pcurve-less wire.
-            let applied_face = match self.current_heal_context() {
-                Some(mut ctx) => {
-                    let applied = ctx.apply(&face.0);
-                    if applied.is_face() {
-                        Face(applied)
-                    } else {
-                        face.clone()
-                    }
-                }
-                None => face.clone(),
-            };
-            wire_preci = first_round_precision(
-                &face_modes,
-                &applied_face,
-                self.shape_fix_parameters.tolerance_3d,
-            );
-            if face_modes.need_fix_wire() {
-                if self.current_heal_context().is_some() {
-                    // `TopoDS_Iterator iter(S, false)` (`ShapeFix_Face.cxx:400`):
-                    // the wire is handed to `ShapeFix_Wire::Load` with its stored
-                    // orientation, not the one composed through the face.
-                    for mut aw in wires_stored_on_face(&applied_face) {
-                        occt_topo::shhealing::check_pcurves_and_shift(
-                            &mut aw,
-                            &applied_face,
-                            wire_preci,
-                            round,
-                        );
-                    }
-                } else {
-                    occt_topo::shhealing::check_pcurves_and_shift(w, &face, wire_preci, round);
-                }
-            }
+            // (`cxx:114-186`) only — not `ShapeFix_Wire::Perform`.
+            occt_topo::shhealing::check_pcurves_and_shift(w, &face, preci, &first_round);
         }
-        // `BRepLib_MakeFace.cxx:860-866` forced SameParameter is already in
-        // `make_face_uv` for natural-bound Offset faces. Wiring it on STEP
-        // Offset faces (after EdgeProjAux) densifies Shape 6141 -> 6213 vs
-        // occ 6150; TranslateFace.cxx has no equivalent call.
-        //
-        // `FromSTEP.FixShape` (`ShapeProcess_OperLibrary.cxx:830`) runs
-        // `ShapeFix_Face::Perform`, whose `FixMissingSeam` step is
-        // `ShapeFix_Face.cxx:492-498`. Measured this round on `data/occ/a3n00.stp`
-        // by toggling the operator in the OCCT probe (`--faceids` counts
-        // `TopExp_Explorer(face, TopAbs_WIRE)`): ShapeProcess ON gives
-        // `{1:208, 2:9, 4:1, 6:4, 10:4}`, `--nofix` gives
-        // `{1:163, 2:53, 4:2, 6:4, 10:4}` — the latter is the file's own
-        // `FACE_BOUND` histogram and the port's, so the operator demonstrably
-        // merges 45 two-bound faces into one seam-closed wire during import
-        // (specs/_a3n00_gap_analysis.md §9.368.6). §9.219's link-map reading
-        // ("`Perform` is not called on this read path") is superseded by that
-        // measurement; see D27/§9.290.
-        //
-        // The seam construction and the `w2 != null` merge this needs are
-        // `ShapeFix_Face.cxx:1899-2330`, ported in
-        // `shhealing/shape_fix_face.rs::fix_missing_seam` (verified per face:
-        // a3n00 f=192 turns 2 wires / 1 edge each into 1 wire / 5 edges, the same
-        // structure the OCCT model has). The pcurves of the rebuilt wires are
-        // `ShapeFix_ComposeShell`'s own; the post-seam round is the second
-        // `ShapeFix_Wire::Perform` with `FixEdgeCurves` forced off
-        // (`cxx:508-613`), so they are not re-projected.
-        let mut sff = match self.current_heal_context() {
-            Some(ctx) => occt_topo::shhealing::ShapeFixFace::with_face_and_context(&face, ctx),
-            None => occt_topo::shhealing::ShapeFixFace::with_face(&face),
-        };
-        sff.result = Some(face.0.clone());
-        // `ShapeFix_Face::Perform`'s tail (`ShapeFix_Face.cxx:482-498`):
-        // `myResult = myFace`, then `FixPeriodicDegenerated` (`cxx:486-489`)
-        // — the conic degenerate-apex edge — then `FixMissingSeam`
-        // (`cxx:492-498`), which picks up the 2-wire cone face through
-        // `Context()->Apply` (`cxx:1737-1741`).
-        sff.fix_periodic_degenerated();
-        let seam_ret = sff.fix_missing_seam();
-        if seam_ret {
-            if let Some(res) = sff.result.clone() {
-                // `ShapeFix_Face::FixMissingSeam` returns `CompShell.Result()`
-                // (`cxx:2266`), which is a face **or** a shell when
-                // `MakeFacesOnPatch` splits the periodic face into several
-                // patches (`ShapeFix_ComposeShell.cxx:2978-3271`). OCCT
-                // stores it with `Context()->Replace(myFace, myResult)`
-                // (`cxx:2268`) without a type test; `ShapeFix_Shape`
-                // materialises it through `Context()->Apply(S)`
-                // (`ShapeFix_Shape.cxx:257/294`), which re-adds a
-                // replacement's children of the original type
-                // (`ShapeBuild_ReShape.cxx:282-299`).
-                let sub_faces = if res.shape_type() == occt_topo::abs::ShapeType::Face {
-                    vec![occt_topo::shape::Face(res.clone())]
-                } else if res.shape_type() == occt_topo::abs::ShapeType::Shell {
-                    occt_topo::topo_tools::faces_of(&res)
-                } else {
-                    Vec::new()
-                };
-                if !sub_faces.is_empty() {
-                    // `cxx:517` / `:587-590`: `NeedCheckSplitWire` when any
-                    // wire's second round reports `StatusRemovedSegment`.
-                    let mut need_check_split_wire = false;
-                    for rf in &sub_faces {
-                        for mut w in wires_stored_on_face(rf) {
-                            let round = occt_topo::shhealing::perform_wire_second_round(
-                                &mut w,
-                                rf,
-                                wire_preci,
-                                &second_round,
-                            );
-                            need_check_split_wire |= round.removed_segment;
-                        }
-                    }
-                    // `ShapeFix_Face::Perform`'s `FixLoopWire`
-                    // (`ShapeFix_Face.cxx:583-598`): inside the second wire
-                    // round's per-wire loop and under `NeedFix(myFixLoopWiresMode)`,
-                    // it splits a boundary wire that revisits a vertex into one
-                    // wire per loop.
-                    if face_modes.need_fix_loop_wires() {
-                        for rf in &sub_faces {
-                            occt_topo::shhealing::split_loop_wires(rf);
-                        }
-                    }
-                    // `ShapeFix_Face::Perform`'s second-part loop
-                    // (`ShapeFix_Face.cxx:640-716`) runs on every face of
-                    // `myResult`, substituting the rebuilt faces through the
-                    // shared context (`cxx:1639-1641`, `cxx:917`, `cxx:1098`).
-                    let mut healed: Vec<occt_topo::shape::TopoShape> =
-                        Vec::with_capacity(sub_faces.len());
-                    for rf in &sub_faces {
-                        let h = fix_face_second_part(&mut sff, rf, need_check_split_wire);
-                        healed.push(h);
-                    }
-                    let split_happened = healed
-                        .iter()
-                        .any(|s| s.shape_type() != occt_topo::abs::ShapeType::Face);
-                    // `ShapeFix_Shape` is the one that materialises the
-                    // substitution (`ShapeFix_Shape.cxx:257/294`), so the face
-                    // this call hands back is the one the *transfer* binder
-                    // keeps - the pre-fix face - whenever the pass'
-                    // `ShapeBuild_ReShape` is live. `ShapeFix_Shape` closes by
-                    // `ProcessShape`'s `RecordModification(sfs->Context(), msg)`
-                    // (`ShapeProcess_OperLibrary.cxx:891-897`), which walks that
-                    // pre-heal root and binds every recorded shape to
-                    // `Status(shape, new, /*last=*/true)` - the fully
-                    // substituted shape (`ShapeProcess_ShapeContext.cxx:
-                    // 288-294`, `BRepTools_ReShape.cxx:359-370`) - and
-                    // `MergeTransferInfo` replays the map onto the binders
-                    // (`XSAlgo_ShapeProcessor.cxx:155-158`).
-                    //
-                    // Returning the patch shell here instead puts the binder on
-                    // a shape that is neither a key of that map nor a node of
-                    // the pre-heal root, so no `MergeTransferInfo` branch finds
-                    // it and the styled `ADVANCED_FACE` keeps pointing at the
-                    // pre-heal composite: `SearchUsingMap` misses, its `else`
-                    // arm (`STEPCAFControl_Reader.cxx:1417-1437`) gets a shell
-                    // whose faces the model does not contain, and the patch
-                    // faces fall back to the node color (T0M: `mat_9` red
-                    // painted as the solid's `mat_2` grey).
-                    if !split_happened && self.current_heal_context().is_some() {
-                        return Ok(face.0);
-                    }
-                    let res = if split_happened {
-                        // `FixSplitFace` replaced a face by a compound
-                        // (`ShapeFix_Face.cxx:2988-2999`).
-                        self.b.make_compound_of(&healed).0
-                    } else if res.shape_type() == occt_topo::abs::ShapeType::Shell {
-                        let faces: Vec<occt_topo::shape::Face> = healed
-                            .iter()
-                            .map(|s| occt_topo::shape::Face(s.clone()))
-                            .collect();
-                        self.b.make_shell(&faces).0
-                    } else {
-                        healed.remove(0)
-                    };
-                    return Ok(res);
-                }
-            }
-        }
-        // `ShapeFix_Face::Perform`'s second wire round
-        // (`ShapeFix_Face.cxx:508-613`). It runs on `myResult`'s wires for
-        // **every** face, whether or not `FixMissingSeam` changed anything; the
-        // `FixLacking` / `FixSelfIntersection` modes are the restored ones and
-        // `FixSmall` / `FixConnected` / `FixEdgeCurves` / `FixDegenerated` are
-        // forced off (`cxx:513-520`), which is
-        // `WireFixModes::second_wire_round`.
-        let second_face = sff
-            .result
-            .clone()
-            .filter(|s| s.shape_type() == occt_topo::abs::ShapeType::Face)
-            .map(occt_topo::shape::Face)
-            .unwrap_or_else(|| face.clone());
-        // `cxx:517` / `:587-590`: `NeedCheckSplitWire` when any wire reports
-        // `StatusRemovedSegment`.
-        let mut need_check_split_wire = false;
-        for mut w in wires_stored_on_face(&second_face) {
-            let round = occt_topo::shhealing::perform_wire_second_round(
-                &mut w,
-                &second_face,
-                wire_preci,
-                &second_round,
-            );
-            need_check_split_wire |= round.removed_segment;
-        }
-        if face_modes.need_fix_loop_wires() {
-            occt_topo::shhealing::split_loop_wires(&second_face);
-        }
-        // `ShapeFix_Face::Perform`'s second-part loop (`ShapeFix_Face.cxx:640-716`):
-        // `NeedCheckSplitWire` / `SplitWire` (`cxx:640-683`), wire steps
-        // (`cxx:686-696`), `FixOrientation` (`cxx:698-708`),
-        // `FixAddNaturalBound` (`cxx:713-719`) and `FixSplitFace` (`cxx:721-727`).
-        let res = fix_face_second_part(&mut sff, &face, need_check_split_wire);
-        // `ShapeFix_Face::Perform`'s tail (`ShapeFix_Face.cxx:722-736`):
-        // `SetPrecision(aSavPreci)` (a no-op here — the port never mutated the
-        // tool's precision, only the value passed to the wire rounds), then one
-        // `FixSmallAreaWire` per face of `myResult`.
-        if face_modes.need_fix_small_area_wire() {
-            for f in occt_topo::topo_tools::faces_of(&res) {
-                sff.face = Some(f); // cxx:726
-                if sff.fix_small_area_wire(face_modes.is_remove_small_face()) {
-                    sff.status |= 0x0008; // ShapeExtend_DONE4
-                }
-            }
-        }
-        Ok(res)
+        Ok(face.0)
     }
 
     /// True when `bound_id` is a `FACE_BOUND` / `FACE_OUTER_BOUND` whose loop
@@ -535,30 +278,5 @@ impl<'a> Resolver<'a> {
         self.record(bound_id)
             .map(|r| r.type_name == "FACE_OUTER_BOUND")
             .unwrap_or(false)
-    }
-}
-
-/// `ShapeFix_Face::Perform`'s precision for the first wire round.
-///
-/// `aSavPreci = Precision()` (`ShapeFix_Face.cxx:363`); the
-/// `myAutoCorrectPrecisionMode` block (`cxx:386-397`) then lowers it to
-/// `min(aSavPreci, LeastEdgeSize(S) / 2) * 1.00001`, but only when that is
-/// both below `aSavPreci` and above `Precision::Confusion()`. The reduced value
-/// is what `theAdvFixWire->SetPrecision(newpreci)` (`cxx:395`) hands to the
-/// wire tool for this round; `cxx:700-701` restores `aSavPreci` afterwards.
-fn first_round_precision(
-    round: &occt_topo::shhealing::ShapeFixFaceModes,
-    face: &Face,
-    sav_preci: f64,
-) -> f64 {
-    if !round.auto_correct_precision() {
-        return sav_preci;
-    }
-    let size = occt_topo::shhealing::least_edge_size(&face.0);
-    let newpreci = sav_preci.min(size / 2.0) * 1.00001;
-    if sav_preci > newpreci && newpreci > occt_core::precision::CONFUSION {
-        newpreci
-    } else {
-        sav_preci
     }
 }

@@ -361,22 +361,26 @@ impl Builder {
                     };
                     // `End.cxx:294-308`
                     if !boptools_2d::has_curve_on_surface(&edge, &face) {
-                        let Some(c2d) = fc2d_curve_on_surface(e, f) else {
+                        // `FC2D_CurveOnSurface(E, F, f, l, tolpc)` (`2d.cxx:356`).
+                        let Some(c2df) =
+                            crate::topopebrep::tool::c2d::fc2d_curve_on_surface(e, f, true)
+                        else {
                             // `End.cxx:300-303` raises
                             // `Standard_ProgramError("...::End 1")`; the port
                             // skips the face, the only recovery a caller of
                             // `End` can observe.
                             continue;
                         };
+                        let Some(c2d) = c2df.curve.clone() else {
+                            continue;
+                        };
                         // `B.UpdateEdge(E, C2D, F, max(Tolerance(E), tolpc))`.
-                        // UNPORTED: the `tolpc` out-parameter — it is
-                        // `BRep_Tool::Tolerance(E)` for the stored arm
-                        // (`2d.cxx:163`) but the projection tolerance of
-                        // `FC2D_MakeCurveOnSurface` (`2d.cxx:342-353`) for the
-                        // built arm, and `boptools_2d::make_2d` does not
-                        // surface it. The p-curve is attached with the edge
-                        // tolerance unchanged.
                         let _ = boptools_2d::attach_existing_pcurve(&edge, &face, c2d);
+                        let tol_e = BRepTool::edge_tolerance(&edge);
+                        let tol = tol_e.max(c2df.tol);
+                        if tol > tol_e {
+                            GeometryRegistry::global().raise_edge_tolerance(e, tol);
+                        }
                     }
                     // `End.cxx:309-312`
                     let Some(c2d) = fc2d_curve_on_surface(e, f) else {

@@ -14,9 +14,8 @@
 //! so both shells are rebuilt from the new faces before the merged solid is
 //! handed back.
 //!
-//! UNPORTED here, with its OCCT location:
-//! - `TopOpeBRepTool::CorrectONUVISO(F, Newf)` (`:509-515`): the port appends
-//!   `newf`, which is the `else` arm of that call.
+//! `TopOpeBRepTool::CorrectONUVISO(F, Newf)` (`:509-515`) is wired through
+//! [`crate::topopebrep::tool::purge::correct_on_uv_iso`].
 
 use std::collections::HashMap;
 
@@ -306,9 +305,13 @@ fn fun_makefaces(
         newf.set_orientation(Orientation::Reversed);
     }
 
-    // cxx:508-516: `TopOpeBRepTool::CorrectONUVISO(F, Newf)` is UNPORTED, so
-    // the `else` arm of that call is what the port runs.
-    newfaces.push(newf);
+    // cxx:508-516: on success append corrected `Newf`, else original `newf`.
+    let mut corrected = newf.clone();
+    if crate::topopebrep::tool::purge::correct_on_uv_iso(f, &mut corrected) {
+        newfaces.push(corrected);
+    } else {
+        newfaces.push(newf);
+    }
     true
 }
 

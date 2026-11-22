@@ -65,6 +65,7 @@ mod transfer_parameters;
 mod transfer_parameters_proj;
 
 pub use self::copy_nm_vertex::{copy_nm_vertex_edge, copy_nm_vertex_face};
+pub(crate) use self::curve_range::copy_ranges;
 pub use self::transfer_parameters::TransferParameters;
 pub use self::transfer_parameters_proj::TransferParametersProj;
 

@@ -6,14 +6,22 @@ mod axis1_placement;
 mod axis2_placement3d;
 mod cartesian_point;
 mod cartesian_transformation;
+mod convert_units;
+mod curve;
+mod curve2d;
 mod direction;
+mod surface;
 mod vector;
 
 pub use axis1_placement::MakeAxis1Placement;
 pub use axis2_placement3d::MakeAxis2Placement3d;
 pub use cartesian_point::MakeCartesianPoint;
 pub use cartesian_transformation::MakeCartesianTransformationOperator;
+pub use convert_units::{prepare_pcurve_for_step, radian_to_degree};
+pub use curve::MakeCurve;
+pub use curve2d::{make_pcurve, MakeCurve2d};
 pub use direction::MakeDirection;
+pub use surface::{rectangular_trimmed_uv_scale, MakeSurface};
 pub use vector::MakeVector;
 
 use std::sync::Arc;

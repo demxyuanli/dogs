@@ -41,6 +41,12 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
     let data = data_section(content)?;
     let records = parse_records(data)?;
     let resolver = Resolver::new(&records);
+    // `ActorRead.cxx:380-403`: FILE_NAME PreprocessorVersion contains "I-DEAS".
+    if let Some(pp) = crate::step::interface_load::extract_preprocessor_version(content) {
+        if pp.to_ascii_uppercase().contains("I-DEAS") {
+            resolver.nm_tool.borrow_mut().set_ideas_case(true);
+        }
+    }
 
     let mut rep_ids: Vec<usize> = records
         .iter()
@@ -101,11 +107,35 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
                 TransferRoot::OrphanShape(id) => {
                     // `TransferEntity(ManifoldSolidBrep|ShellBasedSurfaceModel)`
                     // when ReadAllShapes appended the orphan (`cxx:341-361`).
+                    // SBSM Init shares ActorRead.myNMTool (`Builder.cxx:386`);
+                    // activate when `read.step.nonmanifold` is on.
+                    let is_sbsm = records
+                        .get(&id)
+                        .map(|r| {
+                            r.type_name
+                                .eq_ignore_ascii_case("SHELL_BASED_SURFACE_MODEL")
+                        })
+                        .unwrap_or(false);
+                    if is_sbsm {
+                        let nm_on = crate::if_select::interface::Static::ival(
+                            "read.step.nonmanifold",
+                        ) != 0
+                            || crate::if_select::interface::Static::cval(
+                                "read.step.nonmanifold",
+                            )
+                            .eq_ignore_ascii_case("ON");
+                        if nm_on {
+                            resolver.nm_tool.borrow_mut().set_active(true);
+                        }
+                    }
                     match resolver.resolve_shape(id) {
                         Ok(s) => {
                             rep_index.insert(id, model.add("", shape_result(s)));
                         }
                         Err(e) => resolver.warn(format!("shape #{id}: {e}")),
+                    }
+                    if is_sbsm {
+                        resolver.nm_tool.borrow_mut().set_active(false);
                     }
                 }
                 TransferRoot::ShapeDefinitionRepresentation(sdr) => {
@@ -197,6 +227,9 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
                     // `TransferEntity(PD)` with one SDR and no NAUO binds the
                     // representation's own shape as it is (`cxx:842-848`).
                     let Some(shape) = composer.rep_shape(rep) else {
+                        if occt_topo::debug_flags::zzstep_dbg() {
+                            eprintln!("DBG pd={pd} rep={rep} rep_shape=None");
+                        }
                         continue;
                     };
                     if occt_topo::debug_flags::zzstep_dbg() {
