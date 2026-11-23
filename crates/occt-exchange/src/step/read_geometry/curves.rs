@@ -212,7 +212,21 @@ pub(in crate::step) fn edge_params_for_curve(curve: &dyn Curve, p1: &GpPnt, p2: 
     (u1, u2)
 }
 
+/// `Geom_BoundedCurve` kind test used by `UpdateParam3d` (`cxx:238`).
+fn is_geom_bounded_curve(curve: &dyn Curve) -> bool {
+    curve.bspline_poles().is_some()
+        || curve.bezier_poles().is_some()
+        || curve.geom_trimmed_immediate().is_some()
+}
+
 /// `StepToTopoDS_GeometricTool::UpdateParam3d` (`GeometricTool.cxx:227-409`).
+///
+/// The first arm clamps projected params onto a non-closed
+/// `Geom_BoundedCurve` using `Geom_Curve::IsClosed()` (`cxx:238`), not a
+/// `preci`-distance check. Using `preci` here wrongly treats short open
+/// BSplines (chord < preci) as closed and skips the clamp - that left
+/// TDB face#843 edge range outside the 3D domain and poisoned whole-shape
+/// IncrementalMesh.
 fn update_param3d(
     curve: Arc<dyn Curve>,
     w1: &mut f64,
@@ -223,11 +237,9 @@ fn update_param3d(
     let cl = curve.last_parameter();
     let start = curve.d0(cf);
     let end = curve.d0(cl);
-    let is_closed = start.distance(&end) <= preci;
 
-    // Bounded and not closed: clamp projections onto the natural domain
-    // (`cxx:238-268`).
-    if cf.is_finite() && cl.is_finite() && !curve.is_periodic() && !is_closed {
+    // `cxx:238-268`: `IsKind(Geom_BoundedCurve) && !IsClosed()`.
+    if is_geom_bounded_curve(curve.as_ref()) && !curve.is_closed() {
         if *w1 < cf {
             *w1 = cf;
         } else if *w1 > cl {
@@ -245,6 +257,7 @@ fn update_param3d(
     }
 
     if curve.is_periodic() {
+        // `cxx:275-279`.
         occt_topo::geom_bnd_lib_elclib2d::adjust_periodic(
             cf,
             cl,
@@ -255,7 +268,8 @@ fn update_param3d(
         return curve;
     }
 
-    if is_closed {
+    if curve.is_closed() {
+        // `cxx:281-327`.
         if (*w2 - cf).abs() < occt_core::precision::PCONFUSION {
             *w2 = cl;
         } else if (*w1 - cl).abs() < occt_core::precision::PCONFUSION {
@@ -277,22 +291,58 @@ fn update_param3d(
         return curve;
     }
 
-    if curve.bspline_poles().is_some() && *w1 > *w2 {
-        // Non-closed BSpline with reversed params: Reverse the per-edge copy
-        // (`cxx:364-372`). The STEP curve cache is shared; do not mutate it.
-        let rp = |w: f64| cf + cl - w;
+    if curve.bspline_poles().is_some() {
+        // `cxx:329-379`: BSpline whose ends coincide within `preci`, or
+        // reversed range on a non-coincident BSpline.
+        if start.distance(&end) <= preci {
+            if (*w2 - cf).abs() < occt_core::precision::PCONFUSION {
+                *w2 = cl;
+            } else if (*w1 - cl).abs() < occt_core::precision::PCONFUSION {
+                *w1 = cf;
+            } else if *w1 > *w2 {
+                std::mem::swap(w1, w2);
+            }
+            if (*w1 - *w2).abs() < occt_core::precision::PCONFUSION
+                || (*w1 - *w2).abs() == 0.0
+            {
+                *w1 = cf;
+                *w2 = cl;
+            }
+            return curve;
+        } else if *w1 > *w2 {
+            // `cxx:364-372`: Reverse a per-edge copy (STEP curve cache is shared).
+            let rp = |w: f64| curve.reversed_parameter(w);
+            *w1 = rp(*w1);
+            *w2 = rp(*w2);
+            let rev: Arc<dyn Curve> = Arc::from(curve.reversed());
+            if (*w1 - *w2).abs() < occt_core::precision::PCONFUSION || *w1 == *w2 {
+                *w1 = rev.first_parameter();
+                *w2 = rev.last_parameter();
+            }
+            return rev;
+        }
+        if *w1 == *w2 {
+            *w1 = cf;
+            *w2 = cl;
+        }
+        return curve;
+    }
+
+    // `cxx:381-405`: UpdateParam3d failed arm.
+    if *w1 > *w2 {
+        let rp = |w: f64| curve.reversed_parameter(w);
         *w1 = rp(*w1);
         *w2 = rp(*w2);
         let rev: Arc<dyn Curve> = Arc::from(curve.reversed());
-        if (*w1 - *w2).abs() < occt_core::precision::PCONFUSION {
-            *w1 = rev.first_parameter();
-            *w2 = rev.last_parameter();
+        if *w1 == *w2 {
+            *w1 -= occt_core::precision::PCONFUSION;
+            *w2 += occt_core::precision::PCONFUSION;
         }
         return rev;
     }
-
-    if *w1 > *w2 {
-        std::mem::swap(w1, w2);
+    if *w1 == *w2 {
+        *w1 -= occt_core::precision::PCONFUSION;
+        *w2 += occt_core::precision::PCONFUSION;
     }
     curve
 }

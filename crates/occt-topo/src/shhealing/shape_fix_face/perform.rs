@@ -11,9 +11,10 @@ use crate::shape_fix_compose_shell::ReShape;
 use crate::shhealing::face_geom_helpers::empty_copied_face;
 use crate::shhealing::{
     fix_loop_wire, least_edge_size, perform_wire_first_round, perform_wire_second_round,
-    split_face_after_removed_segment,
+    split_face_after_removed_segment, stored_manifold_edges,
 };
 use crate::topo_tools::is_same;
+use super::wire_from_wire_data;
 
 const DONE1: i32 = 0x0001;
 const DONE2: i32 = 0x0002;
@@ -28,25 +29,30 @@ fn shape_key(shape: &TopoShape) -> usize {
     Arc::as_ptr(&shape.tshape) as usize
 }
 
-fn wire_state(wire: &Wire) -> Vec<(usize, Orientation)> {
-    wire.0
-        .tshape
-        .read()
-        .expect("poisoned TShape lock")
-        .children
+fn edge_counts(wire: &Wire) -> (usize, usize) {
+    // `ShapeFix_Wire::NbEdges` / `WireData()->NbNonManifoldEdges`.
+    let manifold = stored_manifold_edges(wire).len();
+    let non_manifold = edges_of_wire(wire)
         .iter()
-        .map(|shape| (shape_key(shape), shape.orientation()))
-        .collect()
+        .filter(|edge| {
+            let o = edge.0.orientation();
+            o != Orientation::Forward && o != Orientation::Reversed
+        })
+        .count();
+    (manifold, non_manifold)
 }
 
-fn edge_counts(wire: &Wire) -> (usize, usize) {
-    edges_of_wire(wire).iter().fold((0, 0), |mut counts, edge| {
-        match edge.0.orientation() {
-            Orientation::Forward | Orientation::Reversed => counts.0 += 1,
-            Orientation::Internal | Orientation::External => counts.1 += 1,
-        }
-        counts
-    })
+/// `ShapeExtend_WireData::Wire()` after in-place mutation (`ShapeFix_Face.cxx:445`).
+fn wire_after_fix(wire: &Wire) -> Wire {
+    let data = stored_manifold_edges(wire);
+    let non_manifold: Vec<Edge> = edges_of_wire(wire)
+        .into_iter()
+        .filter(|e| {
+            let o = e.0.orientation();
+            o != Orientation::Forward && o != Orientation::Reversed
+        })
+        .collect();
+    wire_from_wire_data(&data, &non_manifold)
 }
 
 fn stored_faces(shape: &TopoShape) -> Vec<Face> {
@@ -156,7 +162,6 @@ impl ShapeFixFace {
                     continue;
                 }
                 let before_key = shape_key(&wire.0);
-                let before_state = wire_state(&wire);
                 let round = perform_wire_first_round(
                     &mut wire,
                     &s_face,
@@ -168,16 +173,11 @@ impl ShapeFixFace {
                 reorder_done5 |= round.reorder_done5;
                 let wire_fixed = round.fixed;
                 fixed |= wire_fixed;
-                // `cxx:445`: `TopoDS_Wire w = theAdvFixWire->Wire()`.
-                // In-place mutation keeps the same TShape; rebuild a fresh wire
-                // when the edge sequence changed so Replace / Bind see a new
-                // shape the way `ShapeExtend_WireData::Wire()` does.
-                let w = if before_state != wire_state(&wire) {
-                    let edges = edges_of_wire(&wire);
-                    TopoBuilder::new().make_wire(&edges)
-                } else {
-                    wire.clone()
-                };
+                // `cxx:445-463`: after `Perform` returns true, always take
+                // `theAdvFixWire->Wire()` (FORWARD rebuild from WireData) and
+                // `B.Add(tmpFace, wire)`. A REVERSED child kept in place leaves
+                // FixLacking in the second round on the dual WireData mapping.
+                let w = wire_after_fix(&wire);
                 if wire_fixed {
                     self.context.replace(&child, &w.0);
                     if edge_counts(&w).0 == 0 && edge_counts(&w).1 == 0 {
@@ -260,21 +260,16 @@ impl ShapeFixFace {
                         continue;
                     }
                     let before_key = shape_key(&wire.0);
-                    let before_state = wire_state(&wire);
                     let round = perform_wire_second_round(
                         &mut wire,
                         &s_face,
                         wire_precision,
+                        &mut self.context,
                         &second_modes,
                     );
                     need_check_split_wire |= round.removed_segment;
-                    // `cxx:572`: `TopoDS_Wire w = theAdvFixWire->Wire()`.
-                    let w = if before_state != wire_state(&wire) {
-                        let edges = edges_of_wire(&wire);
-                        TopoBuilder::new().make_wire(&edges)
-                    } else {
-                        wire.clone()
-                    };
+                    // `cxx:572`: always `theAdvFixWire->Wire()`.
+                    let w = wire_after_fix(&wire);
                     let wire_fixed = round.fixed;
                     if wire_fixed {
                         // `cxx:573-578`.

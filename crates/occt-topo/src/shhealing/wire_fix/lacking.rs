@@ -1,3 +1,4 @@
+use super::degenerated::{wire_data_insert, wire_data_set};
 use super::*;
 
 /// `ShapeAnalysis_Wire::CheckLacking(num, Tolerance, p2d1, p2d2)`
@@ -18,14 +19,19 @@ pub(in crate::shhealing) struct LackingCheck {
 }
 
 pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, tolerance: f64) -> Option<LackingCheck> {
-    let nb = wire_edges_nb(wire);
+    // `ShapeAnalysis_Wire` indexes `WireData()`, i.e. [`stored_manifold_edges`],
+    // not `TopoDS_Iterator` child order (`ShapeAnalysis_Wire.cxx:1723-1728`).
+    let edges = stored_manifold_edges(wire);
+    let nb = edges.len();
     if nb < 1 {
         return None;
     }
     // `cxx:1723-1726`.
     let n2 = if num > 0 { num } else { nb };
     let n1 = if n2 > 1 { n2 - 1 } else { nb };
-    let edges = edges_of_wire(wire);
+    if n1 > nb || n2 > nb {
+        return None;
+    }
     let e1 = edges[n1 - 1].clone();
     let e2 = edges[n2 - 1].clone();
     let surf = BRepTool::face_surface(face)?;
@@ -156,51 +162,89 @@ pub(in crate::shhealing) fn try_bending_pcurve(
     out.curve = Some(c2d.clone());
     out.first = first;
     out.last = last;
-    // `cxx:3550-3586`: `c2d->IsKind(Geom2d_BSplineCurve)` (with a seam, the
-    // second pcurve) takes the copy arm; every other kind goes through
-    // `Geom2dTrimmedCurve` + `Geom2dConvert::CurveToBSplineCurve`
-    // (`cxx:3556-3559`). This port does not expose a knot vector, so the
-    // `SetPole` edit cannot be reproduced on an imported B-spline pcurve; only
-    // the Line arm (`Geom2dConvert.cxx:211-225`) is ported. Any other kind
-    // reports "no bend candidate" - the same outcome OCCT gives when its own
-    // `CurveToBSplineCurve` throws (`cxx:3605-3612`).
-    if !is_geom2d_line_curve(c2d.as_ref()) {
-        return false;
-    }
-    // `cxx:3555-3559`: the trimmed-line B-spline. `GeomLib::SameRange` builds
-    // the same curve through `pcurve_full::trimmed_reparam_bspline`; here the
-    // knots stay the trimmed curve's own, because `Segment` is never reached
-    // (below).
-    let tc = Geom2dTrimmedCurve::new(c2d.clone(), first, last);
-    let (k0, k1) = (tc.first_parameter(), tc.last_parameter());
-    let (u0, u1) = (k0, k1);
-    if (u1 - u0).abs() <= PCONFUSION {
-        return false;
-    }
-    let (p_at_u0, p_at_u1) = if first <= last {
-        (tc.d0(first), tc.d0(last))
+    // `cxx:3550-3564`: exact `Geom2d_BSplineCurve` is copied; every other kind
+    // (including `Geom2d_TrimmedCurve`) goes through
+    // `Geom2dTrimmedCurve` + `Geom2dConvert::CurveToBSplineCurve`.
+    // `Curve2d::bspline2d` is `None` for trimmed wrappers (not `IsKind`).
+    let exact_bs = c2d.bspline2d().is_some();
+    let mut bs = if exact_bs {
+        match c2d.bspline_copy2d() {
+            Some(b) => b,
+            None => return false,
+        }
     } else {
-        (tc.d0(last), tc.d0(first))
+        // `cxx:3556-3559` / catch at `:3605-3612`: one Convert call; failure
+        // is "no bend".
+        let trim = Geom2dTrimmedCurve::new(c2d.clone(), first, last);
+        match occt_geom2d::curve_to_bspline_curve_bspl(
+            &trim,
+            occt_geom2d::DEFAULT_PARAMETERISATION,
+        ) {
+            Some(b) => b,
+            None => {
+                if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+                    eprintln!(
+                        "LACKING bend-fail convert exact_bs=0 first={first:.6e} last={last:.6e}"
+                    );
+                }
+                return false;
+            }
+        }
     };
-    // `cxx:3567-3591`: `par = (end ? last : first)`; the pole test succeeds
-    // because the flat knot vector has multiplicity 2 > degree 1 at both ends
-    // (`Multiplicity(1) > Degree()` at `cxx:3569`, `Multiplicity(NbKnots) >
-    // Degree()` at `cxx:3573`), so `SetPole` always applies at `par` and
-    // `Segment` at `cxx:3579` is unreachable for this arm.
+    // `cxx:3567-3594`: bend the end pole; `Segment` when multiplicity is
+    // insufficient at the current ends.
+    // OCCT calls `Segment(first, last)` with the raw (possibly reversed) range
+    // (`cxx:3579`); Geom2d_BSplineCurve::Segment requires U1 <= U2, so order
+    // them the same way OCCT's Segment does after its DomainError check.
     let par = if end { last } else { first };
-    let (np0, np1) = if (par - u0).abs() <= (par - u1).abs() {
-        (p2d, p_at_u1) // `SetPole(1, p2d)`
-    } else {
-        (p_at_u0, p2d) // `SetPole(NbPoles, p2d)`
+    let deg = bs.degree();
+    let bend_end = |bs: &mut Geom2dBSplineCurve, par: f64, p2d: GpPnt2d| -> bool {
+        let (_, umults) = bs.distinct_knots_and_mults();
+        let m1 = umults.first().copied().unwrap_or(0) as usize;
+        let mn = umults.last().copied().unwrap_or(0) as usize;
+        if (bs.first_parameter() - par).abs() < PCONFUSION && m1 > deg {
+            bs.set_pole(1, &p2d);
+            true
+        } else if (bs.last_parameter() - par).abs() < PCONFUSION && mn > deg {
+            bs.set_pole(bs.nb_poles(), &p2d);
+            true
+        } else {
+            false
+        }
     };
-    let Ok(bs) = Geom2dBSplineCurve::new(
-        vec![np0.x(), np1.x()],
-        vec![np0.y(), np1.y()],
-        vec![u0, u0, u1, u1],
-        1,
-    ) else {
-        return false;
-    };
+    if !bend_end(&mut bs, par, p2d) {
+        // `cxx:3579-3593`: `Segment(first, last)` then retry SetPole.
+        let (u1, u2) = if first <= last {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        if bs.segment(u1, u2, PCONFUSION).is_err() {
+            if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+                eprintln!(
+                    "LACKING bend-fail segment exact_bs={} deg={deg} f={first:.6e} l={last:.6e} par={par:.6e} bf={:.6e} bl={:.6e}",
+                    exact_bs as u8,
+                    bs.first_parameter(),
+                    bs.last_parameter(),
+                );
+            }
+            return false;
+        }
+        if !bend_end(&mut bs, par, p2d) {
+            if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+                let (_, umults) = bs.distinct_knots_and_mults();
+                eprintln!(
+                    "LACKING bend-fail setpole exact_bs={} deg={deg} m1={:?} mn={:?} par={par:.6e} bf={:.6e} bl={:.6e}",
+                    exact_bs as u8,
+                    umults.first(),
+                    umults.last(),
+                    bs.first_parameter(),
+                    bs.last_parameter(),
+                );
+            }
+            return false;
+        }
+    }
     let candidate: Arc<dyn Curve2d> = Arc::new(bs);
     // `cxx:3593`: `c2d = bs` happens before the tolerance check.
     out.curve = Some(candidate.clone());
@@ -213,7 +257,12 @@ pub(in crate::shhealing) fn try_bending_pcurve(
             out.tol = tol;
             true
         }
-        None => false,
+        None => {
+            if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+                eprintln!("LACKING bend-fail try_new_pcurve exact_bs={}", exact_bs as u8);
+            }
+            false
+        }
     }
 }
 
@@ -233,8 +282,10 @@ pub(in crate::shhealing) fn fix_lacking_one(
     max_tol: f64,
 ) -> bool {
     // `ShapeAnalysis_Wire::IsReady()`: `!myWire.IsNull() && NbEdges() > 0`
-    // (`ShapeAnalysis_Wire.hxx`), checked at `cxx:3620-3623`.
-    let nb = wire_edges_nb(wire);
+    // (`ShapeAnalysis_Wire.hxx`), checked at `cxx:3620-3623`. `NbEdges` is
+    // WireData manifold count (`ShapeExtend_WireData.cxx:576-579`).
+    let edges = stored_manifold_edges(wire);
+    let nb = edges.len();
     if nb == 0 {
         return false;
     }
@@ -247,7 +298,9 @@ pub(in crate::shhealing) fn fix_lacking_one(
     // `cxx:3640-3647`.
     let n2 = if num > 0 { num } else { nb };
     let n1 = if n2 > 1 { n2 - 1 } else { nb };
-    let edges = edges_of_wire(wire);
+    if n1 > nb || n2 > nb {
+        return false;
+    }
     let e1 = edges[n1 - 1].clone();
     let e2 = edges[n2 - 1].clone();
     let (Some(v1), Some(v2)) = (last_vertex(&e1), first_vertex(&e2)) else {
@@ -278,12 +331,14 @@ pub(in crate::shhealing) fn fix_lacking_one(
     // (`ShapeFix_Wire.cxx:169`).
     let mut bp1 = BendParam::new();
     let mut bp2 = BendParam::new();
+    let mut ok1 = false;
+    let mut ok2 = false;
     if !is_closed(&e1) && !is_closed(&e2) {
         let mid = GpPnt2d::new(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()));
         let end1 = e1.0.orientation() == Orientation::Forward;
         let end2 = e2.0.orientation() == Orientation::Reversed;
-        let mut ok1 = try_bending_pcurve(&e1, face, mid, end1, &mut bp1);
-        let mut ok2 = try_bending_pcurve(&e2, face, mid, end2, &mut bp2);
+        ok1 = try_bending_pcurve(&e1, face, mid, end1, &mut bp1);
+        ok2 = try_bending_pcurve(&e2, face, mid, end2, &mut bp2);
         if ok1 && !ok2 {
             // `cxx:3686-3697`.
             bp2.tol = tol_e2;
@@ -442,23 +497,94 @@ pub(in crate::shhealing) fn fix_lacking_one(
         if do_add_long {
             let first_arg = if n1 == n2 { Some(&new_v2) } else { None };
             let ne1 = copy_replace_vertices_with(&e1, first_arg, Some(&new_v1));
-            wire_set_edge_composed(wire, n1, &ne1);
+            // WireData numbering, not child slot (`ShapeExtend_WireData::Set`).
+            wire_data_set(wire, n1, &ne1);
             if n1 != n2 {
                 let ne2 = copy_replace_vertices_with(&e2, Some(&new_v2), None);
-                wire_set_edge_composed(wire, n2, &ne2);
+                wire_data_set(wire, n2, &ne2);
             }
         }
         // `cxx:3905-3920`: `DONE2` is encoded on every arm of this branch.
         done = true;
         // `ShapeExtend_WireData::Add(edge, n2)` (`cxx:3919`) inserts before
-        // `n2`; the stored children keep the wire's own orientation composed
-        // (`ShapeExtend_WireData.cxx:114-121`), so undo it here as
-        // `wire_set_edge_composed` does for `Set`.
-        let mut ins = new_edge.clone();
-        if wire.0.orientation() == Orientation::Reversed {
-            ins.0.reverse();
+        // `n2` in WireData order (`ShapeExtend_WireData.cxx:259-281`).
+        if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+            let mid = GpPnt2d::new(
+                0.5 * (p2d1.x() + p2d2.x()),
+                0.5 * (p2d1.y() + p2d2.y()),
+            );
+            let deg_tol = 2.0 * tol;
+            let a3 = surf.d0(p2d1.x(), p2d1.y());
+            let b3 = surf.d0(p2d2.x(), p2d2.y());
+            let m3 = surf.d0(mid.x(), mid.y());
+            let max3d = a3
+                .distance(&b3)
+                .max(m3.distance(&a3))
+                .max(m3.distance(&b3));
+            let ru = occt_geom::approx_same_parameter::u_resolution(surf.as_ref(), 1.0);
+            let rv = occt_geom::approx_same_parameter::v_resolution(surf.as_ref(), 1.0);
+            let du = if ru >= PCONFUSION {
+                (p2d1.x() - p2d2.x()).abs() / ru
+            } else {
+                0.0
+            };
+            let dv = if rv >= PCONFUSION {
+                (p2d1.y() - p2d2.y()).abs() / rv
+            } else {
+                0.0
+            };
+            let is_deg = is_degenerated_2d(surf.as_ref(), p2d1, p2d2, deg_tol, 10.0);
+            let mut stype = "other";
+            let mut nu = 0i32;
+            let mut nv = 0i32;
+            let mut du_ = 0i32;
+            let mut dv_ = 0i32;
+            let mut up = 0u8;
+            let mut vp = 0u8;
+            let mut ur = 0u8;
+            let mut vr = 0u8;
+            let trimmed = surf.rectangular_trimmed_basis();
+            let basis: &dyn occt_geom::Surface = match trimmed.as_ref() {
+                Some(b) => b.as_ref(),
+                None => surf.as_ref(),
+            };
+            if basis.is_bspline_surface() {
+                stype = "bspl";
+                nu = basis.nb_u_poles();
+                nv = basis.nb_v_poles();
+                du_ = basis.u_degree();
+                dv_ = basis.v_degree();
+                up = basis.is_u_periodic() as u8;
+                vp = basis.is_v_periodic() as u8;
+                if let Some((a, b)) = basis.bspline_rational_flags() {
+                    ur = a as u8;
+                    vr = b as u8;
+                }
+            } else if surf.gp_pln().is_some() {
+                stype = "plane";
+            } else if surf.revolution_basis_curve().is_some() {
+                stype = "rev";
+            }
+            eprintln!(
+                "LACKING insert n1={n1} n2={n2} nb={nb} degen={} surf={stype} nu={nu} nv={nv} deg={du_}/{dv_} per={up}/{vp} rat={ur}/{vr} p2d1=({:.6},{:.6}) p2d2=({:.6},{:.6}) mid=({:.6},{:.6}) inctol={inctol:.6e} dist2d={dist2d:.6e} tol={tol:.6e} preci={preci:.6e} maxtol={max_tol:.6e} ok1={} ok2={} bt1={:.6e} bt2={:.6e} te1={tol_e1:.6e} te2={tol_e2:.6e} isdeg={} max3d={max3d:.6e} degtol={deg_tol:.6e} ru={ru:.6e} rv={rv:.6e} du={du:.6e} dv={dv:.6e} lim={:.6e} bend={} inc={}",
+                do_add_degen as u8,
+                p2d1.x(),
+                p2d1.y(),
+                p2d2.x(),
+                p2d2.y(),
+                mid.x(),
+                mid.y(),
+                ok1 as u8,
+                ok2 as u8,
+                bendtol1,
+                bendtol2,
+                is_deg as u8,
+                max3d * 10.0,
+                do_bend as u8,
+                do_increase as u8,
+            );
         }
-        wire_insert_edge_before(wire, n2, &ins);
+        wire_data_insert(wire, n2, &new_edge);
     } else if inctol > tol && inctol < max_tol {
         // `cxx:3924-3933`.
         if bend_ready && bendtol1 < inctol && bendtol2 < inctol {

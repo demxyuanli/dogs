@@ -18,7 +18,7 @@ use super::fix_tails;
 /// `FixAddPCurve` reports `DONE2`. The STEP path `check_pcurves_and_shift`
 /// does not call it.
 pub fn trace_wire(tag: &str, wire: &Wire) {
-    let edges = edges_of_wire(wire);
+    let edges = stored_manifold_edges(wire);
     eprintln!("TRACEWIRE {tag} n={}", edges.len());
     for (i, e) in edges.iter().enumerate() {
         let fmt = |v: &Option<Vertex>| match v {
@@ -126,7 +126,7 @@ pub fn perform_wire_first_round(
         && need_fix(modes.fix_reversed2d_mode, true)
     {
         let mut sfe = crate::shhealing::ShapeFixEdge::new();
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             edge_curves_changed |= sfe.fix_reversed_2d(&edge, &face.0);
         }
     }
@@ -135,13 +135,13 @@ pub fn perform_wire_first_round(
         && need_fix(modes.fix_remove_pcurve_mode, false)
     {
         let mut sfe = crate::shhealing::ShapeFixEdge::new();
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             edge_curves_changed |= sfe.fix_remove_pcurve(&edge, face);
         }
     }
     let mut i = 0usize;
-    while i < edges_of_wire(wire).len() {
-        let edges = edges_of_wire(wire);
+    while i < stored_manifold_edges(wire).len() {
+        let edges = stored_manifold_edges(wire);
         let edge = edges[i].clone();
         let is_seam = is_seam_use(&edges, i);
         cache.done4 = false;
@@ -165,7 +165,7 @@ pub fn perform_wire_first_round(
         && need_fix(modes.fix_remove_curve3d_mode, false)
     {
         let mut sfe = crate::shhealing::ShapeFixEdge::new();
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             edge_curves_changed |= sfe.fix_remove_curve3d(&edge);
         }
     }
@@ -181,7 +181,7 @@ pub fn perform_wire_first_round(
     // `cxx:920-936`: `NeedFix(myFixSeamMode, false)` — off at `-1` unless the
     // mode is explicitly positive; algorithm body is `FixSeam` (`cxx:1615-1637`).
     if need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_seam_mode, false) {
-        let nb = edges_of_wire(wire).len();
+        let nb = stored_manifold_edges(wire).len();
         for i in 1..=nb {
             edge_curves_changed |= fix_seam(wire, face, i, preci);
         }
@@ -211,7 +211,7 @@ pub fn perform_wire_first_round(
     // `BRepLib::SameParameter` (`iges_process_shape.rs`, `same_parameter_shape`)
     // instead of that function. Bringing the two into line is tracked as the
     // next worker package; the oracle meshes are the check on it.
-    let edges = edges_of_wire(wire);
+    let edges = stored_manifold_edges(wire);
     let reg = GeometryRegistry::global();
     let same_parameter_arm =
         need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_same_parameter_mode, true);
@@ -237,7 +237,7 @@ pub fn perform_wire_first_round(
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:1009-1022`):
     // `NeedFix(myFixVertexToleranceMode)`.
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             fix_vertex_tolerance_edge_on_face(&edge, face);
         }
     }
@@ -249,7 +249,13 @@ pub fn perform_wire_first_round(
     // `ShapeFix_Wire::Perform` (`cxx:400-406`): FixNotchedEdges, then FixShifted.
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
-        && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, SHAPE_FIX_MAX_TOLERANCE)
+        && fix_notched_edges(
+            wire,
+            face,
+            SHAPE_FIX_MIN_TOLERANCE,
+            SHAPE_FIX_MAX_TOLERANCE,
+            Some(ctx),
+        )
     {
         status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
@@ -269,7 +275,7 @@ pub fn perform_wire_first_round(
     // `ShapeFix_Wire::Perform` (`ShapeFix_Wire.cxx:462-470`): face overload,
     // not `CheckVertexTolerance(edge)` with `checkAll=true`.
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             fix_vertex_tolerance_edge_on_face(&edge, face);
         }
     }
@@ -305,6 +311,7 @@ pub fn perform_wire_second_round(
     wire: &mut Wire,
     face: &Face,
     preci: f64,
+    ctx: &mut crate::shape_fix_compose_shell::SharedReShape,
     modes: &WireFixModes,
 ) -> WireSecondRoundStatus {
     let mut status = WireSecondRoundStatus::default();
@@ -316,7 +323,13 @@ pub fn perform_wire_second_round(
     }
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
-        && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, SHAPE_FIX_MAX_TOLERANCE)
+        && fix_notched_edges(
+            wire,
+            face,
+            SHAPE_FIX_MIN_TOLERANCE,
+            SHAPE_FIX_MAX_TOLERANCE,
+            Some(ctx),
+        )
     {
         status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
@@ -358,7 +371,7 @@ pub fn perform_wire_second_round(
         status.fixed |= fix_lacking_all(wire, face, false, preci, SHAPE_FIX_MAX_TOLERANCE);
     }
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             fix_vertex_tolerance_edge_on_face(&edge, face);
         }
     }
@@ -388,7 +401,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         fixed |= fix_connected_all(wire, precision, precision);
     }
     let mut cache = crate::pcurve_full::ProjectorCache::new();
-    let edges = edges_of_wire(wire);
+    let edges = stored_manifold_edges(wire);
     // `cxx:618-633` / `cxx:636-650` / `cxx:866-880` / `cxx:920-936`.
     if need_fix(modes.fix_edge_curves_mode, true) {
         if need_fix(modes.fix_reversed2d_mode, true) {
@@ -411,12 +424,12 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         }
         if need_fix(modes.fix_remove_curve3d_mode, false) {
             let mut sfe = crate::shhealing::ShapeFixEdge::new();
-            for edge in edges_of_wire(wire) {
+            for edge in stored_manifold_edges(wire) {
                 fixed |= sfe.fix_remove_curve3d(&edge);
             }
         }
         if need_fix(modes.fix_seam_mode, false) {
-            let nb = edges_of_wire(wire).len();
+            let nb = stored_manifold_edges(wire).len();
             for i in 1..=nb {
                 fixed |= fix_seam(wire, face, i, precision);
             }
@@ -430,7 +443,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         // `fixed` flag follows the status bit, not the return value.
         fixed |= fix_shifted_outcome(wire, face).status.done();
     }
-    let edges = edges_of_wire(wire);
+    let edges = stored_manifold_edges(wire);
     let reg = GeometryRegistry::global();
     for (i, edge) in edges.iter().enumerate() {
         if let Some((c2d, fp2d, lp2d)) = curve_on_surface_oriented(edge, face, false) {
@@ -460,7 +473,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         }
     }
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             fix_vertex_tolerance_edge_on_face(&edge, face);
         }
     }
@@ -469,7 +482,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
     }
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
-        && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, precision)
+        && fix_notched_edges(wire, face, SHAPE_FIX_MIN_TOLERANCE, precision, None)
     {
         fixed = true;
     }
@@ -499,7 +512,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         let _ = fix_lacking_all(wire, face, false, precision, precision);
     }
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
-        for edge in edges_of_wire(wire) {
+        for edge in stored_manifold_edges(wire) {
             fix_vertex_tolerance_edge_on_face(&edge, face);
         }
     }

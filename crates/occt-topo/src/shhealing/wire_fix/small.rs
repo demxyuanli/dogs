@@ -30,7 +30,8 @@ pub(in crate::shhealing) fn check_small(wire: &Wire, face: &Face, precsmall: f64
     if nb <= 1 {
         return SmallCheck { ok: false, fail: false, done2: false };
     }
-    let edges = edges_of_wire(wire);
+    // `cxx:774-776`: `sbwd->Edge(n)` — WireData order, not TopoDS_Iterator.
+    let edges = stored_manifold_edges(wire);
     let n = if num > 0 { num } else { nb };
     let Some(e) = edges.get(n - 1) else {
         return SmallCheck { ok: false, fail: false, done2: false };
@@ -120,11 +121,12 @@ pub(in crate::shhealing) fn fix_small_one(
     // `cxx:1459-1467`: `Context()->Remove(WireData()->Edge(n))` then
     // `WireData()->Remove(n)`. `SendWarning` / `Message_Msg` is unported.
     if let Some(ctx) = context {
-        if let Some(e) = edges_of_wire(wire).get(n - 1) {
+        if let Some(e) = stored_manifold_edges(wire).get(n - 1) {
             ctx.remove(&e.0);
         }
     }
-    wire_remove_edge(wire, n);
+    // `WireData()->Remove(n)` — WireData numbering.
+    remove_wire_edge(wire, n);
     // `cxx:1469-1479`: `FixConnected(n <= NbEdges() ? n : 1, precsmall)` when the
     // removed edge had two distinct vertices. A `FAIL` there only sets `FAIL3`
     // in `myLastFixStatus`, which the driver ignores, so the result is dropped.

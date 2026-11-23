@@ -744,10 +744,15 @@ impl WriteCtx {
 
     pub(crate) fn emit_shell(&mut self, sh: &Shell) -> usize {
         let faces = children_of_type(&sh.0, ShapeType::Face);
-        let refs: Vec<usize> = faces
-            .iter()
-            .map(|f| self.emit_face(&Face(f.clone())))
-            .collect();
+        let n = faces.len();
+        let mut refs = Vec::with_capacity(n);
+        let trace = std::env::var("DOGS_WRITE").is_ok();
+        for (i, f) in faces.iter().enumerate() {
+            if trace && (i % 50 == 0 || i + 1 == n) {
+                eprintln!("DOGS_WRITE emit_shell face {}/{}", i + 1, n);
+            }
+            refs.push(self.emit_face(&Face(f.clone())));
+        }
         self.w
             .emit(format!("CLOSED_SHELL('',({}))", join_refs(&refs)))
     }
@@ -765,15 +770,49 @@ impl WriteCtx {
             let outer = self.emit_shell(&Shell(shells[0].clone()));
             return self.w.emit(format!("MANIFOLD_SOLID_BREP('',#{outer})"));
         }
-        let out = outer_shell(&s.0).unwrap_or_else(|| shells[0].clone());
+        let trace = std::env::var("DOGS_WRITE").is_ok();
+        if trace {
+            eprintln!(
+                "DOGS_WRITE emit_solid shells={} calling outer_shell",
+                shells.len()
+            );
+        }
+        // Probe: `DOGS_WRITE_OUTER=first` skips `BRepClass3d::OuterShell` and
+        // uses the first solid child (CreateSolids adds the outer root first).
+        // Default remains cxx OuterShell (`MakeBrepWithVoids.cxx:82-84`).
+        let out = if std::env::var("DOGS_WRITE_OUTER")
+            .map(|v| {
+                let v = v.to_ascii_lowercase();
+                v == "first" || v == "1" || v == "child0"
+            })
+            .unwrap_or(false)
+        {
+            if trace {
+                eprintln!("DOGS_WRITE emit_solid outer=shells[0] (DOGS_WRITE_OUTER)");
+            }
+            shells[0].clone()
+        } else {
+            outer_shell(&s.0).unwrap_or_else(|| shells[0].clone())
+        };
+        if trace {
+            eprintln!("DOGS_WRITE emit_solid outer_shell done");
+        }
         let mut outer_id = None;
         let mut void_ids = Vec::new();
-        for sh in &shells {
+        for (si, sh) in shells.iter().enumerate() {
             let is_outer = is_same(&out, sh);
             let mut shell = Shell(sh.clone());
             // `cxx:106-110`: reverse voids before building the closed shell.
             if !is_outer {
                 shell.0.reverse();
+            }
+            if trace {
+                eprintln!(
+                    "DOGS_WRITE emit_solid shell {}/{} outer={}",
+                    si + 1,
+                    shells.len(),
+                    is_outer
+                );
             }
             let closed = self.emit_shell(&shell);
             if is_outer {

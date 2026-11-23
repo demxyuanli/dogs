@@ -3,9 +3,15 @@ use super::*;
 
 impl<'a> Resolver<'a> {
     pub(in crate::step) fn new(records: &'a HashMap<usize, Record>) -> Self {
+        // `ActorRead.cxx:2370-2384` / `ShapeFix_Shape` construction: FixShape
+        // `Precision()` is the transfer precision, not the DE bag default
+        // `1.e-6` (`DE_ShapeFixParameters.hxx:29`).
+        let precision = step_precision(records);
+        let mut shape_fix_parameters = occt_topo::shhealing::ShapeFixParameters::step_reader();
+        shape_fix_parameters.tolerance_3d = precision;
         Self {
             records,
-            precision: step_precision(records),
+            precision,
             // `ResetUnits` (`ActorRead.cxx:2397-2403`): factors start at 1; per-rep
             // `PrepareUnits` / `prepare_units_for_rep` switches ContextOfItems GUAC
             // (no invented file-wide GUAC bake-in).
@@ -27,7 +33,7 @@ impl<'a> Resolver<'a> {
             edge_curve_ref: RefCell::new(HashMap::new()),
             resolving: RefCell::new(HashSet::new()),
             warnings: RefCell::new(Vec::new()),
-            shape_fix_parameters: occt_topo::shhealing::ShapeFixParameters::step_reader(),
+            shape_fix_parameters,
             heal_context: RefCell::new(Vec::new()),
         }
     }

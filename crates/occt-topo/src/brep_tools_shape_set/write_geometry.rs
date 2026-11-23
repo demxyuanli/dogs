@@ -9,23 +9,6 @@ use occt_topology::tgeometry::GeometryRegistry;
 
 use super::mesh_tables::{AsciiPolygon3DSet, AsciiPotSet, AsciiTriangulationSet};
 
-/// Keep a written edge range inside the parameter domain of the curve that is
-/// about to be serialized with it.
-///
-/// OCCT-written BREPs keep `BRep_Tool::Range` inside `Curve::First/LastParameter`
-/// of the dumped 3d curve. When the live edge range sits slightly outside that
-/// domain (TDB shared edge: range first `-7.306e-5` vs BSpline first
-/// `-7.304e-5`), OCCT `BRep_Tool::CurveOnSurface` on a planar face without its
-/// own pcurve builds a `Geom_TrimmedCurve` and throws
-/// `parameters out of range`, aborting whole-shape `BRepMesh` (shaded view shows
-/// edges only). Clamping the dumped First/Last to the dumped curve domain restores
-/// the same file invariant OCCT Write produces; it does not change live topology.
-fn clamp_range_to_domain(first: f64, last: f64, c_first: f64, c_last: f64) -> (f64, f64) {
-    let lo = c_first.min(c_last);
-    let hi = c_first.max(c_last);
-    (first.clamp(lo, hi), last.clamp(lo, hi))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_geometry_tables(
     curves2d: &Curve2dSet,
@@ -172,17 +155,11 @@ fn write_edge_geom(
     });
     out.push('\n');
 
-    // Domain of the 3d curve as dumped (`GeomTools_CurveSet::PrintCurve`). Used
-    // to keep every representation range in the ASCII dump inside that domain.
-    let curve3d_domain = reg.edge_curve(&e.0).map(|c| (c.first_parameter(), c.last_parameter()));
-
+    // `BRepTools_ShapeSet::WriteGeometry` (`cxx`): dump `BRep_Tool::Range` as-is
+    // for every representation — no clamp into the curve/surface domain.
     if let Some(c) = reg.edge_curve(&e.0) {
         let loc = reg.edge_curve3d_location(&e.0);
         let (first, last) = BRepTool::edge_parameters(&e);
-        let (first, last) = match curve3d_domain {
-            Some((cf, cl)) => clamp_range_to_domain(first, last, cf, cl),
-            None => (first, last),
-        };
         out.push_str("1 ");
         out.push(' ');
         out.push_str(&curves.index(&c).unwrap_or(0).to_string());
@@ -222,12 +199,6 @@ fn write_edge_geom(
                     .map(|c| (c.first, c.last))
                     .unwrap_or((0.0, 0.0))
             });
-            // Same-range edges share one parameter window with the 3d curve; keep
-            // the dumped pcurve window inside that 3d domain too.
-            let (first, last) = match curve3d_domain {
-                Some((cf, cl)) => clamp_range_to_domain(first, last, cf, cl),
-                None => (first, last),
-            };
             let loc = g.location(key);
             let closed = pcs.len() >= 2;
             if closed {

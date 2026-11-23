@@ -460,16 +460,27 @@ pub fn outer_shell(solid: &TopoShape) -> Option<TopoShape> {
     }
 
     let mut sc = SolidClassifier::new();
-    for shell in shells {
+    for (i, shell) in shells.into_iter().enumerate() {
         if shell_is_internal(&shell) {
             continue;
         }
-        let mut a_s_dx = solid.empty_copied();
-        let builder = crate::builder::TopoBuilder::new();
-        builder.add(&mut a_s_dx, &shell);
+        // `BRepClass3d.cxx:80-86`: `B.MakeSolid(aSDx); B.Add(aSDx, aShell)`.
+        // Prefer `make_solid` so the trial solid matches `CreateSolids`
+        // `classify_infinite` (`ShapeFix_Solid.cxx` CollectSolids path).
+        let trial = shell.clone();
+        if !trial.free() {
+            trial.set_free(true);
+        }
+        let a_s_dx = crate::builder::TopoBuilder::new()
+            .make_solid(&[crate::shape::Shell(trial)])
+            .0;
         sc.load(a_s_dx);
         sc.perform_infinite_point(1.0e-7);
-        if sc.state() == FaceState::Out {
+        let st = sc.state();
+        if std::env::var("DOGS_WRITE").is_ok() {
+            eprintln!("DOGS_WRITE outer_shell[{i}] state={st:?}");
+        }
+        if st == FaceState::Out {
             return Some(shell);
         }
     }

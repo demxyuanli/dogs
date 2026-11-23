@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::shape_fix_compose_shell::ReShape;
 
 /// `Geom_Curve::IsClosed()`: `Geom_Circle::IsClosed()` (`Geom_Circle.cxx:73-76`)
 /// and `Geom_Ellipse` (base `Geom_Curve::IsClosed()` is `IsPeriodic()`) are the
@@ -223,11 +224,15 @@ pub(in crate::shhealing) fn copy_reverse_pcurves(to: &Edge, from: &Edge, reverse
 
 /// `ShapeFix_Wire::FixDummySeam(num)` (`ShapeFix_Wire.cxx:4213-4289`).
 ///
-/// The `Context()` branches (`cxx:4241-4256`, `:4264-4272`) are the port's
-/// in-place wire mutations instead of a `ShapeBuild_ReShape` record, exactly as
-/// in the other wire passes; `toRemove` is hard-coded false at `cxx:4227`, so
-/// the `Context()->Remove` arm is dead.
-pub(in crate::shhealing) fn fix_dummy_seam(wire: &mut Wire, num: usize) {
+/// `toRemove` is hard-coded false at `cxx:4227`, so the `Context()->Remove`
+/// arm is dead. The `Context()->Replace` branches (`cxx:4241-4256`,
+/// `:4264-4272`) must still run so neighboring faces see the merged edge
+/// (`a3n00` free-edge leak when skipped).
+pub(in crate::shhealing) fn fix_dummy_seam(
+    wire: &mut Wire,
+    num: usize,
+    mut ctx: Option<&mut crate::shape_fix_compose_shell::SharedReShape>,
+) {
     let nb = wire_edges_nb(wire);
     if nb < 2 || num == 0 || num > nb {
         return;
@@ -261,16 +266,37 @@ pub(in crate::shhealing) fn fix_dummy_seam(wire: &mut Wire, num: usize) {
     reg.set_same_range(&new_edge.0, false); // `cxx:4237-4238`
     reg.set_same_parameter(&new_edge.0, false);
 
+    // `cxx:4241-4255`: `Replace(E2, newEdge)`, `Replace(E1, newEdge.Reversed())`,
+    // vertices -> `Vm` (toRemove is false).
+    if let Some(ctx) = ctx.as_deref_mut() {
+        ctx.replace(&e2.0, &new_edge.0);
+        let mut e1_as_new = new_edge.0.clone();
+        e1_as_new.reverse();
+        ctx.replace(&e1.0, &e1_as_new);
+        let mut v1o = vm.0.clone();
+        v1o.set_orientation(v1.0.orientation());
+        let mut v2o = vm.0.clone();
+        v2o.set_orientation(v2.0.orientation());
+        ctx.replace(&v1.0, &v1o);
+        ctx.replace(&v2.0, &v2o);
+    }
+
     // `cxx:4258-4272`: the neighboring edges are re-pointed at `Vm`.
     let next = if num1 == nb { 1 } else { num1 + 1 };
     let prev = if num > 1 { num - 1 } else { nb };
     if let Some(prev_e) = edges.get(prev - 1).cloned() {
         let tmp = copy_replace_vertices_with(&prev_e, None, Some(&vm));
         wire_set_edge_composed(wire, prev, &tmp);
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.replace(&prev_e.0, &tmp.0);
+        }
     }
     if let Some(next_e) = edges.get(next - 1).cloned() {
         let tmp = copy_replace_vertices_with(&next_e, Some(&vm), None);
         wire_set_edge_composed(wire, next, &tmp);
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.replace(&next_e.0, &tmp.0);
+        }
     }
 
     // `cxx:4275-4288`: both notch edges leave the wire, the higher index first.
@@ -293,11 +319,16 @@ pub(in crate::shhealing) fn fix_dummy_seam(wire: &mut Wire, num: usize) {
 /// in-memory wire; `myStatusNotches` (`cxx:4102`) is a status no caller of this
 /// port reads.
 ///
-/// Wiring this pass moved no count: a temporary probe on `check_notched_edges`'s
-/// `Some` return (since removed) fired 0 times on a full `export_data_obj` run,
-/// i.e. `ShapeAnalysis_Wire::CheckNotchedEdges` finds no notched pair in this
-/// corpus, exactly as it does in OCCT.
-pub(in crate::shhealing) fn fix_notched_edges(wire: &mut Wire, face: &Face, min_tol: f64, max_tol: f64) -> bool {
+/// `Context()->Replace(wE, wire(newE1,newE2))` (`cxx:4068-4075`) and
+/// `UpdateWire` (`cxx:4095-4098`) keep neighboring faces on the shared edge;
+/// without them `a3n00` leaves free edges and `CreateSolids` yields SO=0.
+pub(in crate::shhealing) fn fix_notched_edges(
+    wire: &mut Wire,
+    face: &Face,
+    min_tol: f64,
+    max_tol: f64,
+    mut ctx: Option<&mut crate::shape_fix_compose_shell::SharedReShape>,
+) -> bool {
     let mut done = false;
     let mut i = 1usize;
     // `cxx:3994`: `i <= NbEdges() && NbEdges() > 2`, both re-read every pass.
@@ -329,7 +360,7 @@ pub(in crate::shhealing) fn fix_notched_edges(wire: &mut Wire, face: &Face, min_
             || (edge_is_closed_3d(&split_e)
                 && (check.param - if is_remove_first { a } else { b }).abs() <= PCONFUSION);
         if on_end {
-            fix_dummy_seam(wire, n1);
+            fix_dummy_seam(wire, n1, ctx.as_deref_mut());
             // `cxx:4019-4021`: the seam edge left the list; the cxx's `i--`
             // cancels the loop's `i++`, so `i` stays put.
         } else {
@@ -374,6 +405,13 @@ pub(in crate::shhealing) fn fix_notched_edges(wire: &mut Wire, face: &Face, min_
             reg.set_same_range(&new_e2.0, false);
             reg.set_same_parameter(&new_e2.0, false);
 
+            // `cxx:4068-4075`: `Context()->Replace(wE, wire(newE1,newE2))`
+            // before local `Set`/`Add`, so other faces sharing `wE` expand.
+            if let Some(ctx) = ctx.as_deref_mut() {
+                let split_wire = TopoBuilder::new().make_wire(&[new_e1.clone(), new_e2.clone()]);
+                ctx.replace(&we.0, &split_wire.0);
+            }
+
             // `cxx:4078-4084`: both halves take the split edge's orientation,
             // and a REVERSED edge swaps them.
             new_e1.0.set_orientation(orient);
@@ -393,8 +431,16 @@ pub(in crate::shhealing) fn fix_notched_edges(wire: &mut Wire, face: &Face, min_
             wire_insert_edge_before(wire, at, &ins);
             // `cxx:4089`: `FixDummySeam(isRemoveLast ? NbEdges() : toRemove)`.
             let is_remove_last = n1 == nb_now && n2 == 1;
-            let target = if is_remove_last { wire_edges_nb(wire) } else { check.short_num };
-            fix_dummy_seam(wire, target);
+            let target = if is_remove_last {
+                wire_edges_nb(wire)
+            } else {
+                check.short_num
+            };
+            fix_dummy_seam(wire, target, ctx.as_deref_mut());
+        }
+        // `cxx:4095-4098`: `UpdateWire` after each fix when Context is set.
+        if let Some(ctx) = ctx.as_deref_mut() {
+            update_wire_from_context(wire, ctx);
         }
         // `cxx:4099`: `DONE1` on both arms. The cxx's `i--` after each fix
         // cancels the loop's `i++`, so `i` is left unchanged here; the `Set` /

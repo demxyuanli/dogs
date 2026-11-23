@@ -6,16 +6,40 @@ use super::context::WriteCtx;
 /// `STEPControl_Writer::InitializeMissingParameters` (`STEPControl_Writer.cxx`,
 /// OCCT 8.0.1 #1334): default ShapeProcess ops when the writer has no session
 /// flags — `SplitCommonVertex` then `DirectFaces` (same pair ActorWrite seeds).
+///
+/// Probe: `DOGS_WRITE_OPS=none` skips preheal; `scv` / `directfaces` /
+/// `scv,directfaces` selects a subset (comma-separated, case-insensitive).
 fn write_preheal(shape: &TopoShape) -> TopoShape {
+    let ops = write_preheal_ops();
+    if ops.is_empty() {
+        return shape.clone();
+    }
     let defaults = occt_topo::shhealing::ShapeFixParameters::default();
     let mut proc = crate::xs_algo::ShapeProcessor::from_shape_fix(&defaults);
-    proc.process_shape(
-        shape,
-        &[
+    proc.process_shape(shape, &ops)
+}
+
+fn write_preheal_ops() -> Vec<String> {
+    let Ok(raw) = std::env::var("DOGS_WRITE_OPS") else {
+        return vec![
             "SplitCommonVertex".to_string(),
             "DirectFaces".to_string(),
-        ],
-    )
+        ];
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.trim().is_empty() || lower == "none" || lower == "off" {
+        return Vec::new();
+    }
+    let mut ops = Vec::new();
+    for tok in lower.split(|c: char| c == ',' || c.is_whitespace()) {
+        match tok.trim() {
+            "" => {}
+            "scv" | "splitcommonvertex" => ops.push("SplitCommonVertex".to_string()),
+            "directfaces" | "df" => ops.push("DirectFaces".to_string()),
+            other => eprintln!("DOGS_WRITE_OPS: unknown token {other}"),
+        }
+    }
+    ops
 }
 
 /// Serialize the whole model to a STEP physical file.

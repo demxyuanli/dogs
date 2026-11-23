@@ -60,6 +60,12 @@ pub struct FaceIntersector {
     /// Parameter window of the intersected surface (see [`adaptor_domain`]).
     domain: (f64, f64, f64, f64),
     polyhedron: Option<ThePolyhedron>,
+    /// Cached UV classifier — OCCT `myTopolTool`
+    /// (`IntCurvesFace_Intersector.cxx:139`), built once in the constructor and
+    /// reused across every `Perform` / `ClassifyUVPoint`. Rebuilding
+    /// `FClass2d` inside `InternalCall` made `PerformInfinitePoint` O(N^2)
+    /// classifiers on multi-shell solids (OuterShell).
+    topol: Option<FClass2d>,
     pub(crate) pnts: Vec<FaceHit>,
 }
 
@@ -69,15 +75,19 @@ impl FaceIntersector {
         let box_ = shape_bbox(&face.0);
         let domain = adaptor_domain(&face, restr);
         let polyhedron = build_polyhedron(&face, domain);
+        let tol = if tol > 0.0 { tol } else { CONFUSION };
+        // `myTopolTool = new BRepTopAdaptor_TopolTool(Hsurface)` (`cxx:139`).
+        let topol = FClass2d::new(&face, tol).ok();
         Self {
             face,
-            tol: if tol > 0.0 { tol } else { CONFUSION },
+            tol,
             use_bound_tol,
             done: false,
             parallel: false,
             box_,
             domain,
             polyhedron,
+            topol,
             pnts: Vec::new(),
         }
     }
@@ -123,7 +133,9 @@ impl FaceIntersector {
     }
 
     pub fn classify_uv_point(&self, puv: GpPnt2d) -> FaceState {
-        FClass2d::new(&self.face, self.tol)
+        // `myTopolTool->Classify(Puv, 1e-7)` (`cxx:543-545`).
+        self.topol
+            .as_ref()
             .map(|c| c.perform(puv))
             .unwrap_or(FaceState::Unknown)
     }
@@ -238,33 +250,33 @@ impl FaceIntersector {
         if res.nb_segments() > 0 {
             self.parallel = true;
         }
-        let cl = match FClass2d::new(&self.face, self.tol) {
-            Ok(c) => c,
-            Err(_) => {
-                for &p in res.points() {
-                    self.pnts.push(FaceHit {
-                        w: p.param,
-                        u: p.u,
-                        v: p.v,
-                        pnt: p.pnt,
-                        transition: match p.state {
-                            State::In => Transition::In,
-                            State::Out => Transition::Out,
-                            State::On | State::Unknown => Transition::Tangent,
-                        },
-                        state: FaceState::In,
-                    });
-                }
-                self.pnts.sort_by(|a, b| a.w.total_cmp(&b.w));
-                self.done = true;
-                return;
+        // Reuse `myTopolTool` (`cxx:139`, Classify at `:257`). When the
+        // classifier failed to build, keep every CS point as IN (same as the
+        // previous Err arm).
+        let Some(cl) = self.topol.as_ref() else {
+            for &p in res.points() {
+                self.pnts.push(FaceHit {
+                    w: p.param,
+                    u: p.u,
+                    v: p.v,
+                    pnt: p.pnt,
+                    transition: match p.state {
+                        State::In => Transition::In,
+                        State::Out => Transition::Out,
+                        State::On | State::Unknown => Transition::Tangent,
+                    },
+                    state: FaceState::In,
+                });
             }
+            self.pnts.sort_by(|a, b| a.w.total_cmp(&b.w));
+            self.done = true;
+            return;
         };
         for &p in res.points() {
             if p.param + PCONFUSION < lo || p.param - PCONFUSION > hi {
                 continue;
             }
-            if let Some(hit) = keep_point(&self.face, &cl, p) {
+            if let Some(hit) = keep_point(&self.face, cl, p) {
                 self.pnts.push(hit);
             }
         }

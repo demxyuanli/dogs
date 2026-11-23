@@ -174,32 +174,35 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
             };
         }
         const MAX_TOL: f64 = SHAPE_FIX_MAX_TOLERANCE;
+        // `cxx:1819-1850`: near-degen probe on a surface of revolution. A failed
+        // `PCurve` read `continue`s the outer junction loop (`cxx:1823-1826`,
+        // `:1838-1841`), so that junction never reaches the period-shift arm.
         if surf.is_surface_of_revolution() {
             if is_deg == 0 && !v_closed {
-                if let Some((_, _, _, _, p_b1)) = pcurve_at(e1, face) {
-                    let q1 = GpPnt2d::new(suf, p_b1.y());
-                    let q2 = GpPnt2d::new(sul, p_b1.y());
-                    if let Some((_, a1, b1, pa, pb)) = pcurve_at(e1, face) {
-                        let _ = (a1, b1, pa);
-                        if is_degenerated_2d(surf.as_ref(), q1, q2, MAX_TOL, 10.0)
-                            && !is_degenerated_2d(surf.as_ref(), pa, pb, MAX_TOL, 10.0)
-                        {
-                            is_deg = 1;
-                        }
-                    }
+                // `cxx:1823-1826`: failed PCurve -> `continue` the junction loop
+                // (no FAIL1; that bit is only set at `cxx:2007-2011`).
+                let Some((_, _a1, _b1, pa, pb)) = pcurve_at(e1, face) else {
+                    continue;
+                };
+                let q1 = GpPnt2d::new(suf, pb.y());
+                let q2 = GpPnt2d::new(sul, pb.y());
+                if is_degenerated_2d(surf.as_ref(), q1, q2, MAX_TOL, 10.0)
+                    && !is_degenerated_2d(surf.as_ref(), pa, pb, MAX_TOL, 10.0)
+                {
+                    is_deg = 1;
                 }
             }
             if is_deg == 0 && !u_closed {
-                if let Some((_, _, _, _, p_b1)) = pcurve_at(e1, face) {
-                    let q1 = GpPnt2d::new(p_b1.x(), svf);
-                    let q2 = GpPnt2d::new(p_b1.x(), svl);
-                    if let Some((_, _, _, pa, pb)) = pcurve_at(e1, face) {
-                        if is_degenerated_2d(surf.as_ref(), q1, q2, MAX_TOL, 10.0)
-                            && !is_degenerated_2d(surf.as_ref(), pa, pb, MAX_TOL, 10.0)
-                        {
-                            is_deg = 2;
-                        }
-                    }
+                // `cxx:1838-1841`.
+                let Some((_, _, _, pa, pb)) = pcurve_at(e1, face) else {
+                    continue;
+                };
+                let q1 = GpPnt2d::new(pb.x(), svf);
+                let q2 = GpPnt2d::new(pb.x(), svl);
+                if is_degenerated_2d(surf.as_ref(), q1, q2, MAX_TOL, 10.0)
+                    && !is_degenerated_2d(surf.as_ref(), pa, pb, MAX_TOL, 10.0)
+                {
+                    is_deg = 2;
                 }
             }
         }
@@ -317,7 +320,17 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
     if du == 0.0 && dv == 0.0 {
         return FixShiftedOutcome { ok: true, status };
     }
-    for e in edges_of_wire(wire) {
+    // Probe: `DOGS_SF_OFF=shifted2` skips the whole-wire period shift
+    // (`cxx:2106-2124`) so the cascade after junction-only DONE1 can be bisected
+    // against the OCCT E count.
+    if crate::shhealing::ShapeFixParameters::dogs_sf_off_has("shifted2") {
+        return FixShiftedOutcome { ok: true, status };
+    }
+    // `cxx:2111-2124`: walk `sbwdOring` (the unfiltered WireData), not the
+    // filtered `sbwd` used by the junction pass. WireData manifold order is
+    // [`stored_manifold_edges`]; `edges_of_wire` alone does not reverse a
+    // REVERSED wire and would also pick INTERNAL/EXTERNAL children.
+    for e in stored_manifold_edges(wire) {
         let Some((c2, _, _, _, _)) = pcurve_at(&e, face) else {
             continue;
         };

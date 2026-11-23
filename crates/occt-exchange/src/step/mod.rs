@@ -61,7 +61,8 @@ pub(crate) use occt_geom::{
     bspline_surface::GeomBSplineSurface, Curve, GeomBSplineCurve, GeomBezierCurve, GeomCircle,
     GeomCone, GeomCylinder, GeomEllipse, GeomHyperbola, GeomLine, GeomOffsetCurve,
     GeomOffsetSurface, GeomParabola, GeomPlane, GeomRectangularTrimmedSurface, GeomSphere,
-    GeomSurfaceOfLinearExtrusion, GeomSurfaceOfRevolution, GeomTorus, GeomTrimmedCurve, Surface,
+    GeomSurfaceOfLinearExtrusion, GeomSurfaceOfRevolution, GeomTorus, GeomTrimmedCurve,
+    GeomTrimmedCurveBasis, Surface,
 };
 pub(crate) use occt_geom2d::curve::Curve2d;
 pub(crate) use occt_geom2d::{

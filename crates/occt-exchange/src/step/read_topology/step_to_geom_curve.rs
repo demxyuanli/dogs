@@ -261,13 +261,16 @@ impl<'a> Resolver<'a> {
                     _ => (1.0, 0.0),
                 };
                 // `cxx:2394-2425`: a conic whose placement has no reference direction
-                // cannot be trimmed by parameters; OCCT returns the full period with
-                // the sense of `SenseAgreement` (the port's `GeomTrimmedCurve` carries
-                // no sense flag, so the full-period span is what is modelled).
+                // cannot be trimmed by parameters; OCCT returns the full period
+                // (`Geom_TrimmedCurve(C, 0, 2*PI)` → `SetTrim` with AdjustPeriodic).
                 if matches!(basis_kind.as_str(), "CIRCLE" | "ELLIPSE") && !is_point && master_rep != 1 {
                     let ax_ref = parse_ref(&basis_rec.args[1]).ok_or("conic: bad axis ref")?;
                     if !self.axis2_has_ref_direction(ax_ref)? {
-                        return Ok(Arc::new(GeomTrimmedCurve::new(basis, 0.0, 2.0 * PI)));
+                        return Ok(Arc::new(
+                            GeomTrimmedCurveBasis::with_sense(basis, 0.0, 2.0 * PI, true).map_err(
+                                |e| format!("TRIMMED_CURVE full period: {e} (#{id})"),
+                            )?,
+                        ));
                     }
                 }
                 let t1 = self.extract_parameter(&*basis, &params1, &points1, master_rep, fact, shift)?;
@@ -300,15 +303,20 @@ impl<'a> Resolver<'a> {
                         return Err(format!("TRIMMED_CURVE: degenerate trim on closed basis (#{id})"));
                     }
                 }
-                // `cxx:2486-2493`: `SenseAgreement` selects the argument order. The
-                // port's `GeomTrimmedCurve` stores only the span (no `Sense` flags,
-                // `trimmed.rs`), so an agreed trim is written as-is and an opposite one
-                // is written reversed — the reversal flags themselves are UNPORTED.
-                if sense {
-                    Arc::new(GeomTrimmedCurve::new(basis, trim1, trim2))
+                // `cxx:2486-2493`: `SenseAgreement` selects argument order; both
+                // arms use `Geom_TrimmedCurve(C, U1, U2)` with default Sense=true
+                // (AdjustPeriodic). Remapped `GeomTrimmedCurve::new` (min/max →
+                // [0,1]) is not that constructor.
+                let (u1, u2) = if sense {
+                    (trim1, trim2)
                 } else {
-                    Arc::new(GeomTrimmedCurve::new(basis, trim2, trim1))
-                }
+                    (trim2, trim1)
+                };
+                Arc::new(
+                    GeomTrimmedCurveBasis::with_sense(basis, u1, u2, true).map_err(|e| {
+                        format!("TRIMMED_CURVE SetTrim: {e} (#{id})")
+                    })?,
+                )
             }
             "OFFSET_CURVE_3D" => {
                 // Layout: name, basis_curve, direction, distance, self_intersect,

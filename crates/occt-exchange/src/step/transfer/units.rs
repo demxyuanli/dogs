@@ -214,40 +214,44 @@ fn measure_value(arg: &str) -> Option<f64> {
 /// `myUnit` is the local `STEPConstruct_UnitContext` filled by
 /// `STEPControl_ActorRead::PrepareUnits` (`cxx:2312-2384`): `ComputeFactors`
 /// (`cxx:2347`) sets the length factor and `ComputeTolerance` (`cxx:2363`) the
-/// uncertainty.
+/// uncertainty for the *representation's* `ContextOfItems` only. A file can
+/// carry several `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` values (T0M has both
+/// `0.01` on the ADVANCED_BREP context and `1.E-6` on another); taking the
+/// global minimum would under-state `ShapeFix` precision and push
+/// `FixLacking` into `doAddDegen` for gaps OCCT absorbs with `doIncrease`.
 pub(in crate::step) fn step_precision(records: &HashMap<usize, Record>) -> f64 {
     if READ_PRECISION_MODE == 1 {
         return READ_PRECISION_VAL;
     }
-    // `STEPConstruct_UnitContext::ComputeTolerance` (`cxx:480-541`): only a
-    // `UNCERTAINTY_MEASURE_WITH_UNIT` whose unit component is an SI (`cxx:504`)
-    // or conversion-based (`cxx:521`) length unit counts, and `theUncertainty`
-    // (initialised to `RealLast`) is only ever lowered.
-    let mut uncertainty = f64::MAX;
-    let mut has_uncertainty = false;
-    for rec in records.values() {
-        if rec.type_name != "UNCERTAINTY_MEASURE_WITH_UNIT" {
-            continue;
-        }
-        let Some(value) = rec.args.first().and_then(|a| measure_value(a)) else {
-            continue;
-        };
-        let Some(unit_id) = rec.args.get(1).and_then(|a| parse_ref(a)) else {
-            continue;
-        };
-        let Some(unit) = records.get(&unit_id) else {
+    // Prefer the context of the first shape representation in entity-id order
+    // (`ADVANCED_BREP_SHAPE_REPRESENTATION` / `SHAPE_REPRESENTATION`), matching
+    // `PrepareUnits` for that transfer root (`ActorRead.cxx:2299-2384`).
+    let mut rep_ids: Vec<usize> = records
+        .iter()
+        .filter(|(_, r)| {
+            let t = r.type_name.as_str();
+            t == "ADVANCED_BREP_SHAPE_REPRESENTATION" || t == "SHAPE_REPRESENTATION"
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    rep_ids.sort_unstable();
+    for rep_id in rep_ids {
+        let Some(rec) = records.get(&rep_id) else {
             continue;
         };
-        if !unit.members.iter().any(|(t, _)| t == "LENGTH_UNIT") {
+        // `StepRepr_Representation::ContextOfItems` — third attribute.
+        let Some(ctx_id) = rec.args.get(2).and_then(|a| parse_ref(a)) else {
             continue;
+        };
+        let mut my_unit = crate::step::construct::UnitContext::default();
+        let cascade = CASCADE_UNIT;
+        let _ = my_unit.compute_factors_context(records, ctx_id, cascade);
+        let _ = my_unit.compute_tolerance(records, ctx_id);
+        if my_unit.has_uncertainty() {
+            return my_unit.uncertainty() * my_unit.length_factor();
         }
-        if uncertainty > value {
-            uncertainty = value;
-        }
-        has_uncertainty = true;
     }
-    if !has_uncertainty {
-        return READ_PRECISION_VAL;
-    }
-    uncertainty * context_length_factor(records)
+    // Fallback: no shape-rep context with a length uncertainty — same as the
+    // ActorRead warning arm (`cxx:2379-2383`).
+    READ_PRECISION_VAL
 }

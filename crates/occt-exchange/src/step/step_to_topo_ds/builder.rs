@@ -119,6 +119,10 @@ impl Builder {
         }
         if self.precision > 0.0 {
             resolver.precision = self.precision;
+            // `ShapeFix_Shape::SetPrecision` (`ShapeFix_Shape.cxx` / Actor
+            // `myPrecision` after PrepareUnits): FixLacking's `Precision()` is
+            // this value, not the DE bag default `1.e-6`.
+            resolver.shape_fix_parameters.tolerance_3d = self.precision;
         }
         // Actor `myMaxTol` after PrepareUnits (`ActorRead.cxx:2384`) reaches
         // ShapeFix max tolerance via the resolver's DE bag.

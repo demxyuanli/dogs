@@ -81,7 +81,7 @@ fn wire_data_child(wire: &Wire, num: usize) -> usize {
 /// insert so the edge becomes element `atnum` (`0` appends). For a REVERSED
 /// wire the child list runs the other way, so element `atnum` sits after child
 /// `nb + 1 - atnum`.
-fn wire_data_insert(wire: &mut Wire, atnum: usize, edge: &Edge) {
+pub(in crate::shhealing) fn wire_data_insert(wire: &mut Wire, atnum: usize, edge: &Edge) {
     let mut e = edge.clone();
     if wire.0.orientation() == Orientation::Reversed {
         let nb = wire_edges_nb(wire);
@@ -97,13 +97,13 @@ fn wire_data_insert(wire: &mut Wire, atnum: usize, edge: &Edge) {
 }
 
 /// `ShapeExtend_WireData::Remove(num)` in `ShapeExtend_WireData` numbering.
-fn wire_data_remove(wire: &mut Wire, num: usize) {
+pub(in crate::shhealing) fn wire_data_remove(wire: &mut Wire, num: usize) {
     let child = wire_data_child(wire, num);
     wire_remove_edge(wire, child);
 }
 
 /// `ShapeExtend_WireData::Set(edge, num)` in `ShapeExtend_WireData` numbering.
-fn wire_data_set(wire: &mut Wire, num: usize, edge: &Edge) {
+pub(in crate::shhealing) fn wire_data_set(wire: &mut Wire, num: usize, edge: &Edge) {
     let child = wire_data_child(wire, num);
     wire_set_edge_composed(wire, child, edge);
 }
@@ -142,6 +142,9 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
             let p12 = pc1.4;
             let p31 = pc3.3;
             if (p12.distance(&p31) - p21.distance(&p22)).abs() > 2.0 * PCONFUSION {
+                if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                    eprintln!("DEGEN_TRACE path=OCC7630");
+                }
                 return DegeneratedCheck::Remove;
             }
         }
@@ -153,6 +156,9 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     // pcurve.
     if n1 != n2 && BRepTool::is_degenerated(&e1) && !has_pcurve(&e1, face) {
         if BRepTool::is_degenerated(&e2) {
+            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                eprintln!("DEGEN_TRACE path=OCC320");
+            }
             return DegeneratedCheck::Remove;
         }
         return DegeneratedCheck::None;
@@ -225,6 +231,9 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     }
     if !lack && !dgnr {
         if BRepTool::is_degenerated(&e2) && !has_pcurve(&e2, face) {
+            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                eprintln!("DEGEN_TRACE path=NoPCurve");
+            }
             return DegeneratedCheck::Remove;
         }
         return DegeneratedCheck::None;
@@ -246,6 +255,9 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     // the pcurve is no longer degenerate.
     if !is_degenerated_2d(surf.as_ref(), p2d1, p2d2, prec_vtx, 10.0) {
         if BRepTool::is_degenerated(&e2) {
+            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                eprintln!("DEGEN_TRACE path=NotDeg2d");
+            }
             return DegeneratedCheck::Remove;
         }
         return DegeneratedCheck::None;
@@ -357,8 +369,10 @@ pub(in crate::shhealing) fn wire_add_wire_at(dst: &mut Wire, src: &Wire, at: usi
 }
 
 /// Number of edges `ShapeExtend_WireData` holds (`ShapeExtend_WireData.cxx:576-579`).
+/// Manifold WireData length, not raw `TopoDS_Iterator` children (INTERNAL /
+/// EXTERNAL sit in `myNonmanifoldEdges` and are outside `NbEdges`).
 pub(in crate::shhealing) fn wire_edges_nb(wire: &Wire) -> usize {
-    edges_of_wire(wire).len()
+    stored_manifold_edges(wire).len()
 }
 
 /// `ShapeFix_Wire::FixDegenerated(const int num)`
@@ -375,6 +389,9 @@ pub(in crate::shhealing) fn fix_degenerated(wire: &mut Wire, face: &Face, prec: 
         DegeneratedCheck::None => (false, false),
         // `cxx:2148-2152`: FAIL2 -> `WireData()->Remove(num)` + DONE3.
         DegeneratedCheck::Remove => {
+            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                eprintln!("DEGEN_TRACE Remove");
+            }
             wire_data_remove(wire, num);
             (true, false)
         }
@@ -434,8 +451,14 @@ pub(in crate::shhealing) fn fix_degenerated(wire: &mut Wire, face: &Face, prec: 
 
             // `cxx:2188-2198`: `Add` (DONE1) inserts, `Set` (DONE2) replaces.
             if lack {
+                if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                    eprintln!("DEGEN_TRACE Lack");
+                }
                 wire_data_insert(wire, n2, &deg);
             } else {
+                if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                    eprintln!("DEGEN_TRACE Replace");
+                }
                 wire_data_set(wire, n2, &deg);
             }
             (true, !lack)
@@ -466,6 +489,9 @@ pub fn fix_degenerated_all(wire: &mut Wire, face: &Face, prec: f64) -> bool {
             && (prev_coded == 1 || (i == 1 && last_coded == 1))
             && wire_edges_nb(wire) > 1
         {
+            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                eprintln!("DEGEN_TRACE DupRemove");
+            }
             wire_data_remove(wire, idx);
             if prev_coded == 0 {
                 i = wire_edges_nb(wire) as isize;

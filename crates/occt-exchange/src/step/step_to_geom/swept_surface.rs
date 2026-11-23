@@ -8,7 +8,7 @@ use occt_core::gp::{GpAx2, GpDir, GpLin};
 use occt_core::precision::{ANGULAR, CONFUSION};
 use occt_geom::{
     Curve, GeomCircle, GeomEllipse, GeomSurfaceOfLinearExtrusion, GeomSurfaceOfRevolution,
-    GeomTrimmedCurve, Surface,
+    GeomTrimmedCurveBasis, Surface,
 };
 
 use crate::step::control::write_params::StepDataFactors;
@@ -75,18 +75,27 @@ pub fn make_surface_of_revolution(
                 let axnew = GpAx2::new(pc, norm, dirline.reversed()).ok()?;
                 if let Some(mut circ) = c.gp_circ() {
                     circ.set_position(&axnew);
-                    c = Arc::new(GeomTrimmedCurve::new(
-                        Arc::new(GeomCircle::new(circ)),
-                        0.0,
-                        PI,
-                    )) as Arc<dyn Curve>;
+                    // `cxx:2078-2082`: `Geom_TrimmedCurve(C, 0, PI)`.
+                    c = Arc::new(
+                        GeomTrimmedCurveBasis::with_sense(
+                            Arc::new(GeomCircle::new(circ)),
+                            0.0,
+                            PI,
+                            true,
+                        )
+                        .ok()?,
+                    ) as Arc<dyn Curve>;
                 } else if let Some(mut el) = c.gp_ellipse() {
                     el.set_position(axnew);
-                    c = Arc::new(GeomTrimmedCurve::new(
-                        Arc::new(GeomEllipse::new(el)),
-                        0.0,
-                        PI,
-                    )) as Arc<dyn Curve>;
+                    c = Arc::new(
+                        GeomTrimmedCurveBasis::with_sense(
+                            Arc::new(GeomEllipse::new(el)),
+                            0.0,
+                            PI,
+                            true,
+                        )
+                        .ok()?,
+                    ) as Arc<dyn Curve>;
                 }
             }
         }

@@ -492,7 +492,11 @@ pub fn fix_connected_all_in_context(
 /// into several edges (`cxx:4303-4306`); `CopyReplaceVertices` never changes
 /// the edge count, so here the replacement is one edge.
 pub(in crate::shhealing) fn update_wire_from_context(wire: &mut Wire, ctx: &mut SharedReShape) {
-    let mut i = 1;
+    // `ShapeFix_Wire::UpdateWire` (`cxx:4293-4309`): when `Apply` returns a
+    // wire (or other multi-edge shape), every edge is `Add`'d at `i` and the
+    // original slot is `Remove`'d — required for `FixNotchedEdges`
+    // `Context()->Replace(wE, wire(newE1,newE2))` (`cxx:4068-4075`).
+    let mut i = 1usize;
     loop {
         let nb = wire_edges_nb(wire);
         if i > nb {
@@ -503,12 +507,23 @@ pub(in crate::shhealing) fn update_wire_from_context(wire: &mut Wire, ctx: &mut 
             break;
         }
         let e = edges[i - 1].clone();
-        // `cxx:4299-4302`: `if (S == E) continue;`.
         let applied = ctx.apply(&e.0);
-        if !is_same(&applied, &e.0) && applied.shape_type() == ShapeType::Edge {
-            let slot = wiredata_storage_index(wire, i, nb);
-            wire_set_edge_composed(wire, slot, &Edge(applied));
+        // `cxx:4299-4302`.
+        if is_same(&applied, &e.0) {
+            i += 1;
+            continue;
         }
-        i += 1;
+        let new_edges: Vec<Edge> = crate::topo_tools::explorer_shapes(&applied, ShapeType::Edge)
+            .into_iter()
+            .filter_map(Edge::wrap)
+            .collect();
+        // `cxx:4304-4306`: `Add(Current, i++)` for each replacement edge.
+        for ne in &new_edges {
+            super::degenerated::wire_insert_edge_before(wire, i, ne);
+            i += 1;
+        }
+        // `cxx:4308`: `Remove(i--)` drops the original edge now at `i`.
+        super::degenerated::wire_data_remove(wire, i);
+        i = i.saturating_sub(1);
     }
 }

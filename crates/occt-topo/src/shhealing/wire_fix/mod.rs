@@ -168,8 +168,9 @@ fn is_degenerated_2d(surf: &dyn Surface, p1: GpPnt2d, p2: GpPnt2d, tol: f64, rat
 }
 
 /// `ShapeExtend_WireData::Remove(num)` (`ShapeExtend_WireData.cxx:446-452`).
+/// `num` is WireData numbering (1-based), not raw child order on a REVERSED wire.
 pub fn remove_wire_edge(wire: &mut Wire, at: usize) {
-    degenerated::wire_remove_edge(wire, at);
+    degenerated::wire_data_remove(wire, at);
 }
 
 /// One junction of `FixConnected(num, prec)` (`ShapeFix_Wire.cxx:1476-1485`).

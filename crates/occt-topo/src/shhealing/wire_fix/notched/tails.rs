@@ -411,7 +411,7 @@ pub(in crate::shhealing) fn fix_tails(
                 } else {
                     split_counts[1]
                 };
-            fix_dummy_seam(wire, dummy_at);
+            fix_dummy_seam(wire, dummy_at, None);
             done = true;
 
             if split_counts[0] + split_counts[1] == 2 {

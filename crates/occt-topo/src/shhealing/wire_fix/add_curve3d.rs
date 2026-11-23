@@ -18,10 +18,9 @@
 use crate::shhealing::shape_fix_edge::ShapeFixEdge;
 use crate::shape::{Face, Wire};
 use crate::tgeometry::GeometryRegistry;
-use crate::topo_tools::edges_of_wire;
-
 use super::degenerated::fix_degenerated;
 use super::lacking::fix_lacking_one;
+use super::reorder_connected::stored_manifold_edges;
 use super::{fix_connected_at, remove_wire_edge};
 
 /// `FixAddCurve3d` (`ShapeFix_Wire.cxx:881-918`). Reuses one `ShapeFix_Edge`
@@ -45,9 +44,10 @@ pub fn fix_add_curve3d_or_drop(wire: &mut Wire, face: &Face, precision: f64) -> 
     let mut sfe = ShapeFixEdge::new();
     let mut changed = false;
     let mut index = 1usize;
-    let mut nb = edges_of_wire(wire).len();
+    // `cxx:881-918`: walk `sbwd->Edge(i)` — WireData order.
+    let mut nb = stored_manifold_edges(wire).len();
     while index <= nb {
-        let edges = edges_of_wire(wire);
+        let edges = stored_manifold_edges(wire);
         let edge = &edges[index - 1];
         // `cxx:883`: `myFixEdge->FixAddCurve3d(sbwd->Edge(i))`.
         sfe.fix_add_curve3d(edge);
@@ -66,7 +66,7 @@ pub fn fix_add_curve3d_or_drop(wire: &mut Wire, face: &Face, precision: f64) -> 
                 let removed_at = index;
                 remove_wire_edge(wire, removed_at);
                 changed = true; // `cxx:906` DONE5 on removal
-                nb = edges_of_wire(wire).len();
+                nb = stored_manifold_edges(wire).len();
                 // `cxx:905`: `sbwd->Remove(i--)`, so the loop's own `i++` puts
                 // `i` back on the same slot, which now holds the next edge. The
                 // two arms below test that decremented index.

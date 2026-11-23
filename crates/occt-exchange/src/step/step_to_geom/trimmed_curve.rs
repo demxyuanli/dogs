@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_core::precision::PCONFUSION;
-use occt_geom::{Curve, GeomTrimmedCurve};
+use occt_geom::{Curve, GeomTrimmedCurveBasis};
 
 use crate::step::control::write_params::StepDataFactors;
 use crate::step::step_geom::{
@@ -100,8 +100,10 @@ pub fn make_trimmed_curve(
             if is_point {
                 master_rep = 1;
             } else {
-                return Some(Arc::new(GeomTrimmedCurve::new(the_curve, 0.0, 2.0 * PI))
-                    as Arc<dyn Curve>);
+                // `Geom_TrimmedCurve(C, 0, 2*PI)` → SetTrim + AdjustPeriodic.
+                return Some(Arc::new(
+                    GeomTrimmedCurveBasis::with_sense(the_curve, 0.0, 2.0 * PI, true).ok()?,
+                ) as Arc<dyn Curve>);
             }
         }
     }
@@ -144,11 +146,14 @@ pub fn make_trimmed_curve(
             return None;
         }
     }
-    if sc.sense_agreement {
-        Some(Arc::new(GeomTrimmedCurve::new(the_curve, trim1, trim2)) as Arc<dyn Curve>)
+    // `cxx:2486-2493`: SenseAgreement swaps U1/U2; ctor Sense defaults to true.
+    let (u1, u2) = if sc.sense_agreement {
+        (trim1, trim2)
     } else {
-        Some(Arc::new(GeomTrimmedCurve::new(the_curve, trim2, trim1)) as Arc<dyn Curve>)
-    }
+        (trim2, trim1)
+    };
+    Some(Arc::new(GeomTrimmedCurveBasis::with_sense(the_curve, u1, u2, true).ok()?)
+        as Arc<dyn Curve>)
 }
 
 /// Convenience for cartesian-point trim lists built outside typed decode.

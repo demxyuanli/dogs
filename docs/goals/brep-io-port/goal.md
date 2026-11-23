@@ -56,7 +56,7 @@ Mismatch → stop package, report diff, fix via same `.cxx` branch only.
 
 Already present (not counted as remaining): triangulation dump only in `brep_tools_write.rs`.
 
-## Status (2026-11-21)
+## Status (2026-11-21; re-verified 2026-11-23)
 
 - **Phase A ASCII**: closed — `brep_tools_io` + ShapeSet/GeomTools; G0-RT ascii PASS 6/6.
 - **Phase B BinTools**: closed — `bin_tools` (streams, sets, ShapeSet, mesh_sets); G0-RT bin PASS 6/6.
@@ -66,6 +66,8 @@ Already present (not counted as remaining): triangulation dump only in `brep_too
 - ASCII mesh tables (Polygon3D / POT / Triangulation): landed — `notes/T013-ascii-mesh.md`; G0-RT still PASS with WithTriangles=false.
 - G0-XR: landed — geom + WithTriangles fixtures; `notes/T014-g0-xr.md`, `notes/T015-g0-xr-tri.md` (`G0-XR PASS 24`).
 - PolygonOnSurface / `myPolygons2D`: AddGeometry-only landed (`notes/T016-polygons2d-add-only.md`); no stream IO in cxx — closed as intentional gap.
+- 2026-11-23: ASCII write no longer clamps periodic 3d ranges or COS ranges to 3d domain; re-ran oracle → `G0-RT PASS ascii+bin (6 models)` + `G0-XR PASS (24 fixture reads)`.
+- 2026-11-23: TDB shade — `UpdateParam3d` uses `Geom_BoundedCurve && !IsClosed()` (not `preci` chord); regenerated `data/output/occ/TDB.brep`; OCCT whole mesh `with=2170`; `step_obj` 2 passed. Audit canvas revision a2.
 
 ## Non-Negotiable Constraints
 
