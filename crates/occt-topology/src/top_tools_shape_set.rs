@@ -32,7 +32,15 @@ pub trait ShapeSetGeomHooks {
 
     fn write_geometry_of(&self, _s: &TopoShape, _locations: &LocationSet, _out: &mut String) {}
 
-    fn read_geometry<I: Iterator<Item = String>>(&mut self, _tokens: &mut Peekable<I>) {}
+    /// `BRepTools_ShapeSet::ReadGeometry` — called after `FormatNb` is set from
+    /// the file banner (`TopTools_ShapeSet.cxx` Read), so `format_nb` is the
+    /// file's version (not the ShapeSet default).
+    fn read_geometry<I: Iterator<Item = String>>(
+        &mut self,
+        _tokens: &mut Peekable<I>,
+        _format_nb: i32,
+    ) {
+    }
 
     fn read_geometry_of<I: Iterator<Item = String>>(
         &mut self,
@@ -317,7 +325,9 @@ impl ShapeSet {
             self.locations.read(&loc_buf);
         }
 
-        geom.read_geometry(&mut tokens);
+        // `cxx`: FormatNb already set from the banner; triangulation / V2 UV
+        // tables must see that version (`BRepTools_ShapeSet::ReadTriangulation`).
+        geom.read_geometry(&mut tokens, self.format_nb);
 
         let Some(hdr) = tokens.next() else {
             return Vec::new();

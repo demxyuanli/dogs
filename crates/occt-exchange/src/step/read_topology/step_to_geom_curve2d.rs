@@ -350,7 +350,8 @@ impl<'a> Resolver<'a> {
         let (u_fact, v_fact) = if let Some((_, alpha)) = surf.cone_ref() {
             (angle_fact, length_fact / alpha.cos())
         } else if surf.is_surface_of_revolution() {
-            (angle_fact, length_fact)
+            // `GeomConvert_Units.cxx:201-204`: U = AngleFact, V unchanged (1).
+            (angle_fact, 1.0)
         } else {
             match classify_surface(surf) {
                 SurfaceKind::Sphere | SurfaceKind::Torus => (angle_fact, angle_fact),

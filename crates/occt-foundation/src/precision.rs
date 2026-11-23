@@ -65,3 +65,40 @@ pub fn epsilon(value: f64) -> f64 {
         value - next
     }
 }
+
+/// Format a real the way OCCT ASCII writers do: `ostream` with
+/// `precision(17)` and `defaultfloat` (same family as `printf("%.17g")`).
+///
+/// Used by `GeomTools` / `TopLoc_LocationSet` writers so values such as
+/// `1e-30` are not flushed to fixed-point zeros (`GeomTools.cxx` precision
+/// setup; audit A-06).
+pub fn format_ostream_real(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    let abs = v.abs();
+    let exp = abs.log10().floor() as i32;
+    // `%g`: scientific when exponent < -4 or >= precision.
+    if exp < -4 || exp >= 17 {
+        format!("{v:.16e}")
+    } else {
+        let frac = (16 - exp).clamp(0, 17) as usize;
+        let mut s = format!("{v:.frac$}");
+        if s.contains('.') {
+            while s.ends_with('0') {
+                s.pop();
+            }
+            if s.ends_with('.') {
+                s.pop();
+            }
+        }
+        if s == "-0" {
+            "0".into()
+        } else {
+            s
+        }
+    }
+}

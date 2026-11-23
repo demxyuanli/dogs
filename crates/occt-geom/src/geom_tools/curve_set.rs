@@ -34,9 +34,12 @@ const TRIMMED: i32 = 8;
 const OFFSET: i32 = 9;
 
 /// Indexed set of 3D curves (`GeomTools_CurveSet`).
+///
+/// Slots are `Option` so a failed/null `ReadCurve` still occupies a 1-based
+/// index (`GeomTools_CurveSet.cxx:974-975` unconditional `myMap.Add`).
 #[derive(Default, Clone)]
 pub struct CurveSet {
-    curves: Vec<Arc<dyn Curve>>,
+    curves: Vec<Option<Arc<dyn Curve>>>,
 }
 
 impl CurveSet {
@@ -53,7 +56,14 @@ impl CurveSet {
         if let Some(i) = self.index(&c) {
             return i;
         }
-        self.curves.push(c);
+        self.curves.push(Some(c));
+        self.curves.len()
+    }
+
+    /// Occupy the next 1-based slot with a null curve (`myMap.Add` of a null
+    /// handle after `ReadCurve` failed).
+    pub fn add_null(&mut self) -> usize {
+        self.curves.push(None);
         self.curves.len()
     }
 
@@ -61,14 +71,11 @@ impl CurveSet {
         if i == 0 {
             return None;
         }
-        self.curves.get(i - 1).cloned()
+        self.curves.get(i - 1).and_then(|c| c.clone())
     }
 
     pub fn index(&self, c: &Arc<dyn Curve>) -> Option<usize> {
-        self.curves
-            .iter()
-            .position(|x| Arc::ptr_eq(x, c))
-            .map(|p| p + 1)
+        self.curves.iter().position(|x| matches!(x, Some(y) if Arc::ptr_eq(y, c))).map(|p| p + 1)
     }
 
     pub fn extent(&self) -> usize {
@@ -81,7 +88,11 @@ impl CurveSet {
         out.push_str(&self.curves.len().to_string());
         out.push('\n');
         for c in &self.curves {
-            print_curve(c.as_ref(), out, true);
+            match c {
+                Some(c) => print_curve(c.as_ref(), out, true),
+                // Null slot: type tag 0 → `ReadCurve` default → null again.
+                None => out.push_str("0\n"),
+            }
         }
     }
 
@@ -97,8 +108,14 @@ impl CurveSet {
         }
         let nb = get_real(&mut tokens) as i32;
         for _ in 0..nb {
-            if let Some(c) = read_curve(&mut tokens) {
-                self.curves.push(c);
+            // Unconditional Add (`cxx:974-975`), including null handles.
+            match read_curve(&mut tokens) {
+                Some(c) => {
+                    self.curves.push(Some(c));
+                }
+                None => {
+                    self.curves.push(None);
+                }
             }
         }
     }
@@ -143,24 +160,18 @@ pub fn print_curve(c: &dyn Curve, out: &mut String, compact: bool) {
         print_bspline(bs, out, compact);
         return;
     }
-    // UNPORTED: GeomTools_UndefinedTypeHandler::PrintCurve
-    // (GeomTools_UndefinedTypeHandler.cxx) — unknown DynamicType.
-    if compact {
-        out.push_str("0\n");
-    } else {
-        out.push_str("****** UNKNOWN CURVE TYPE ******\n");
-    }
+    super::get_undefined_type_handler().print_curve(c, out, compact);
 }
 
 /// `GeomTools_CurveSet::ReadCurve` (`cxx:705-796`).
 pub fn read_curve(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn Curve>> {
     let ctype = get_real(tokens) as i32;
     match ctype {
-        LINE => Some(Arc::new(read_line(tokens))),
-        CIRCLE => Some(Arc::new(read_circle(tokens))),
-        ELLIPSE => Some(Arc::new(read_ellipse(tokens))),
-        PARABOLA => Some(Arc::new(read_parabola(tokens))),
-        HYPERBOLA => Some(Arc::new(read_hyperbola(tokens))),
+        LINE => Some(Arc::new(read_line(tokens)?)),
+        CIRCLE => Some(Arc::new(read_circle(tokens)?)),
+        ELLIPSE => Some(Arc::new(read_ellipse(tokens)?)),
+        PARABOLA => Some(Arc::new(read_parabola(tokens)?)),
+        HYPERBOLA => Some(Arc::new(read_hyperbola(tokens)?)),
         BEZIER => read_bezier(tokens).map(|b| Arc::new(b) as Arc<dyn Curve>),
         BSPLINE => read_bspline(tokens).map(|b| Arc::new(b) as Arc<dyn Curve>),
         TRIMMED => {
@@ -171,12 +182,12 @@ pub fn read_curve(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn Cu
         }
         OFFSET => {
             let offset = get_real(tokens);
-            let dir = read_dir(tokens);
+            let dir = read_dir(tokens)?;
             let basis = read_curve(tokens)?;
             Some(Arc::new(GeomOffsetCurve::new(basis, offset, dir)))
         }
-        // UNPORTED: UndefinedTypeHandler::ReadCurve for unknown ctype.
-        _ => None,
+        // `GeomTools::GetUndefinedTypeHandler()->ReadCurve` (`cxx:939-942`).
+        _ => super::get_undefined_type_handler().read_curve(ctype, tokens),
     }
 }
 
@@ -452,44 +463,45 @@ fn print_offset(basis: &dyn Curve, offset: f64, dir: &GpDir, out: &mut String, c
     print_curve(basis, out, compact);
 }
 
-fn read_line(tokens: &mut dyn Iterator<Item = String>) -> GeomLine {
+fn read_line(tokens: &mut dyn Iterator<Item = String>) -> Option<GeomLine> {
     let p = read_pnt(tokens);
-    let ax = read_dir(tokens);
-    GeomLine::from_pnt_dir(p, ax)
+    let ax = read_dir(tokens)?;
+    Some(GeomLine::from_pnt_dir(p, ax))
 }
 
-fn read_ax2(tokens: &mut dyn Iterator<Item = String>) -> GpAx2 {
+/// `operator>>(gp_Ax2)` — ConstructionError on parallel/zero dirs → null curve.
+fn read_ax2(tokens: &mut dyn Iterator<Item = String>) -> Option<GpAx2> {
     let p = read_pnt(tokens);
-    let a = read_dir(tokens);
-    let ax = read_dir(tokens);
-    let _ay = read_dir(tokens);
-    GpAx2::new(p, a, ax).unwrap_or_else(|_| GpAx2::standard())
+    let a = read_dir(tokens)?;
+    let ax = read_dir(tokens)?;
+    let _ay = read_dir(tokens)?;
+    GpAx2::new(p, a, ax).ok()
 }
 
-fn read_circle(tokens: &mut dyn Iterator<Item = String>) -> GeomCircle {
-    let pos = read_ax2(tokens);
+fn read_circle(tokens: &mut dyn Iterator<Item = String>) -> Option<GeomCircle> {
+    let pos = read_ax2(tokens)?;
     let r = get_real(tokens);
-    GeomCircle::new(GpCirc::new(pos, r))
+    Some(GeomCircle::new(GpCirc::new(pos, r)))
 }
 
-fn read_ellipse(tokens: &mut dyn Iterator<Item = String>) -> GeomEllipse {
-    let pos = read_ax2(tokens);
+fn read_ellipse(tokens: &mut dyn Iterator<Item = String>) -> Option<GeomEllipse> {
+    let pos = read_ax2(tokens)?;
     let r1 = get_real(tokens);
     let r2 = get_real(tokens);
-    GeomEllipse::new(GpElips::new(pos, r1, r2))
+    Some(GeomEllipse::new(GpElips::new(pos, r1, r2)))
 }
 
-fn read_parabola(tokens: &mut dyn Iterator<Item = String>) -> GeomParabola {
-    let pos = read_ax2(tokens);
+fn read_parabola(tokens: &mut dyn Iterator<Item = String>) -> Option<GeomParabola> {
+    let pos = read_ax2(tokens)?;
     let f = get_real(tokens);
-    GeomParabola::new(GpParab::new(pos, f))
+    Some(GeomParabola::new(GpParab::new(pos, f)))
 }
 
-fn read_hyperbola(tokens: &mut dyn Iterator<Item = String>) -> GeomHyperbola {
-    let pos = read_ax2(tokens);
+fn read_hyperbola(tokens: &mut dyn Iterator<Item = String>) -> Option<GeomHyperbola> {
+    let pos = read_ax2(tokens)?;
     let r1 = get_real(tokens);
     let r2 = get_real(tokens);
-    GeomHyperbola::new(GpHypr::new(pos, r1, r2))
+    Some(GeomHyperbola::new(GpHypr::new(pos, r1, r2)))
 }
 
 fn read_bezier(tokens: &mut dyn Iterator<Item = String>) -> Option<GeomBezierCurve> {

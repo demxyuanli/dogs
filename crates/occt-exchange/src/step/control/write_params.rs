@@ -91,6 +91,9 @@ pub struct StepWriteParams {
     pub read_max_precision_val: f64,
     pub local_length_unit: f64,
     pub write_length_unit: f64,
+    /// `DESTEP_Parameters::WriteUnit` / `write.step.unit` enum
+    /// (`STEPControl_Controller.cxx:151-164`): 1=INCH .. 11=UIN, default 2=MM.
+    pub write_unit: i32,
     pub unit_initialized: bool,
 }
 
@@ -111,7 +114,52 @@ impl Default for StepWriteParams {
             read_max_precision_val: 1.0,
             local_length_unit: 1.0,
             write_length_unit: 1.0,
+            write_unit: 2, // MM
             unit_initialized: false,
+        }
+    }
+}
+
+/// `StepData_StepModel::WriteLengthUnit` map (`StepData_StepModel.cxx:281-311`)
+/// and `STEPConstruct_UnitContext::Init` scale (`cxx:81-122`): millimetres per
+/// STEP length unit.
+pub fn write_unit_length_mm(write_unit: i32) -> f64 {
+    match write_unit {
+        1 => 25.4,
+        4 => 304.8,
+        5 => 1_609_344.0,
+        6 => 1000.0,
+        7 => 1_000_000.0,
+        8 => 0.0254,
+        9 => 0.001,
+        10 => 10.0,
+        11 => 0.0000254,
+        // 2 = MM (default); 0 / 3 / unknown → MM
+        _ => 1.0,
+    }
+}
+
+/// Parse `write.step.unit` cval / ival (`STEPControl_Controller.cxx:151-164`).
+pub fn write_unit_from_statics() -> i32 {
+    let c = Static::cval("write.step.unit");
+    match c.to_ascii_uppercase().as_str() {
+        "INCH" => 1,
+        "MM" | "" => 2,
+        "FT" => 4,
+        "MI" => 5,
+        "M" => 6,
+        "KM" => 7,
+        "MIL" => 8,
+        "UM" => 9,
+        "CM" => 10,
+        "UIN" => 11,
+        _ => {
+            let v = Static::ival("write.step.unit");
+            if (1..=11).contains(&v) && v != 3 {
+                v
+            } else {
+                2
+            }
         }
     }
 }
@@ -149,9 +197,9 @@ impl StepWriteParams {
         }
         p.write_surface_curve_mode = Static::ival("write.surfacecurve.mode");
         p.read_surface_curve_mode = Static::ival("read.surfacecurve.mode");
-        p.write_scaling_trsf = Static::ival("write.step.unit") != 0
-            || Static::cval("write.step.scaling.trsf")
-                .eq_ignore_ascii_case("ON");
+        p.write_unit = write_unit_from_statics();
+        p.write_length_unit = write_unit_length_mm(p.write_unit);
+        p.write_scaling_trsf = Static::cval("write.step.scaling.trsf").eq_ignore_ascii_case("ON");
         p.write_product_name = Static::cval("write.step.product.name");
         let ang = Static::cval("step.angleunit.mode");
         p.angle_unit = match ang.to_ascii_uppercase().as_str() {

@@ -164,6 +164,28 @@ impl Geom2dBSplineCurve {
     pub fn first_parameter(&self) -> f64 { self.knots[self.degree] }
     pub fn last_parameter(&self) -> f64 { self.knots[self.knots.len() - 1 - self.degree] }
 
+    /// `Geom2d_BSplineCurve::IsClosed()` (`Geom2d_BSplineCurve_1.cxx:147-150`):
+    /// `StartPoint().SquareDistance(EndPoint()) <= Precision::Computational()`.
+    pub fn is_closed(&self) -> bool {
+        let a = self.d0(self.first_parameter());
+        let b = self.d0(self.last_parameter());
+        a.square_distance(&b) <= occt_core::precision::COMPUTATIONAL
+    }
+
+    /// `Geom2d_BSplineCurve::KnotDistribution()` (`Geom2d_BSplineCurve_1.cxx:364-367`),
+    /// via `BSplCLib::KnotAnalysis` on distinct knots / mults
+    /// (`Geom2d_BSplineCurve.cxx` updateKnots path).
+    pub fn knot_distribution(&self) -> occt_core::kernel::geomabs::BSplKnotDistribution {
+        let (distinct, mults) = self.distinct_knots_and_mults();
+        occt_core::bspl::knot_analysis::knot_analysis(
+            self.degree as i32,
+            self.periodic,
+            &distinct,
+            &mults,
+        )
+        .0
+    }
+
     /// `Geom2d_BSplineCurve::Pole(Index)` 1-based
     /// (`Geom2d_BSplineCurve_1.cxx:406-418`).
     pub fn pole(&self, index: usize) -> Option<GpPnt2d> {

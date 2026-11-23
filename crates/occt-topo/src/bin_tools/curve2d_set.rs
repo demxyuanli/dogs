@@ -174,7 +174,9 @@ pub fn write_curve2d(c: &dyn Curve2d, out: &mut BinOStream) {
         write_bspline(&bs, out);
         return;
     }
-    out.write_byte(0);
+    // `BinTools_Curve2dSet`: same throw path as 3D (`UNKNOWN CURVE2d TYPE`).
+    let _ = out;
+    panic!("UNKNOWN CURVE2d TYPE");
 }
 
 /// `BinTools_Curve2dSet::ReadCurve2d`.
@@ -302,7 +304,7 @@ fn write_offset(basis: &dyn Curve2d, offset: f64, out: &mut BinOStream) {
 fn read_dir2d(is: &mut BinIStream<'_>) -> Result<GpDir2d, BinCurve2dError> {
     let x = is.read_real()?;
     let y = is.read_real()?;
-    Ok(GpDir2d::new(x, y).unwrap_or_default())
+    GpDir2d::new(x, y).map_err(|_| BinCurve2dError::BadGeometry)
 }
 
 fn read_pnt2d(is: &mut BinIStream<'_>) -> Result<GpPnt2d, BinCurve2dError> {
@@ -321,7 +323,7 @@ fn read_ax22d(is: &mut BinIStream<'_>) -> Result<GpAx22d, BinCurve2dError> {
     let p = read_pnt2d(is)?;
     let ax = read_dir2d(is)?;
     let ay = read_dir2d(is)?;
-    Ok(GpAx22d::new(p, ax, ay).unwrap_or_else(|_| GpAx22d::from_xdir(p, GpDir2d::default())))
+    GpAx22d::new(p, ax, ay).map_err(|_| BinCurve2dError::BadGeometry)
 }
 
 fn read_circle(is: &mut BinIStream<'_>) -> Result<Geom2dCircle, BinCurve2dError> {

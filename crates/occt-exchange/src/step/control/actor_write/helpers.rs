@@ -727,41 +727,116 @@ pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> 
     format!("#{id}={ty}({});\n", parts.join(","))
 }
 
-/// `WriteCtx` SI scaffolding + OCCT-style unit-bearing geom context complex.
-///
-/// Refs of the returned context are length/angle `SI_UNIT` entities (each
-/// holding a `DIMENSIONAL_EXPONENTS` child), so `AddWithRefs` pulls the full
-/// unit graph. OwnParams body matches
-/// `GEOMETRIC_REPRESENTATION_CONTEXT` ∧ `GLOBAL_UNIT_ASSIGNED_CONTEXT`.
-pub fn make_geom_rep_context_with_units() -> Arc<StepGeomItem> {
-    let len_dim = Arc::new(
-        StepGeomItem::new("DIMENSIONAL_EXPONENTS")
-            .with_args(vec!["1.,0.,0.,0.,0.,0.,0.".into()]),
-    );
+/// `STEPConstruct_UnitContext::Init` geom context
+/// (`STEPConstruct_UnitContext.cxx:61-191`; `data/Cylinder.step:135-143`):
+/// length + plane-angle + solid-angle units, `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT`,
+/// and `WriteUnit`-selected length unit.
+pub fn make_geom_rep_context_with_units(params: &StepWriteParams) -> Arc<StepGeomItem> {
+    let len_unit = make_length_unit_item(params.write_unit);
     let ang_dim = Arc::new(
         StepGeomItem::new("DIMENSIONAL_EXPONENTS")
             .with_args(vec!["0.,0.,0.,1.,0.,0.,0.".into()]),
     );
-    // Match WriteCtx / data/Cylinder.step / Shape-1.step: milli-metre cascade
-    // so LengthFactor=1 on read. Bare SI_UNIT(*,.METRE.) yields factor 1000.
-    // Emit LENGTH_UNIT complex (not a lone SI_UNIT) so ComputeFactors sees it.
-    let mut len_unit = StepGeomItem::new("COMPLEX_INSTANCE");
-    len_unit.refs = vec![len_dim];
-    len_unit.args = vec!["(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))".into()];
-    let len_unit = Arc::new(len_unit);
     let mut ang_unit = StepGeomItem::new("COMPLEX_INSTANCE");
     ang_unit.refs = vec![ang_dim];
     ang_unit.args = vec!["(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))".into()];
     let ang_unit = Arc::new(ang_unit);
 
+    let sol_dim = Arc::new(
+        StepGeomItem::new("DIMENSIONAL_EXPONENTS")
+            .with_args(vec!["0.,0.,0.,0.,0.,0.,1.".into()]),
+    );
+    let mut sol_unit = StepGeomItem::new("COMPLEX_INSTANCE");
+    sol_unit.refs = vec![sol_dim];
+    sol_unit.args =
+        vec!["(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())".into()];
+    let sol_unit = Arc::new(sol_unit);
+
+    // `cxx:184`: Tol3d / LengthFactor — LengthFactor ≈ write_length_unit when
+    // cascade is mm (local=1).
+    let lf = if params.write_length_unit > 0.0 {
+        params.write_length_unit
+    } else {
+        1.0
+    };
+    let unc_val = params.write_precision_val / lf;
+    let mut unc = StepGeomItem::new("UNCERTAINTY_MEASURE_WITH_UNIT");
+    unc.refs = vec![len_unit.clone()];
+    unc.args = vec![
+        format!("LENGTH_MEASURE({unc_val})"),
+        "#1".into(),
+        "'distance_accuracy_value'".into(),
+        "'confusion accuracy'".into(),
+    ];
+    let unc = Arc::new(unc);
+
     let body = "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
-                GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2)) \
-                REPRESENTATION_CONTEXT('',''))"
+                GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4)) \
+                GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) \
+                REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
         .to_string();
     let mut ctx = StepGeomItem::new("COMPLEX_INSTANCE");
-    ctx.refs = vec![len_unit, ang_unit];
+    ctx.refs = vec![len_unit, ang_unit, sol_unit, unc];
     ctx.args = vec![body];
     Arc::new(ctx)
+}
+
+/// Length unit OwnParams for `WriteUnit` (`UnitContext.cxx:81-151`).
+fn make_length_unit_item(write_unit: i32) -> Arc<StepGeomItem> {
+    let len_dim = Arc::new(
+        StepGeomItem::new("DIMENSIONAL_EXPONENTS")
+            .with_args(vec!["1.,0.,0.,0.,0.,0.,0.".into()]),
+    );
+    match write_unit_si_prefix(write_unit) {
+        Some(si) => {
+            let mut len_unit = StepGeomItem::new("COMPLEX_INSTANCE");
+            len_unit.refs = vec![len_dim];
+            len_unit.args = vec![format!("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT({si}))")];
+            Arc::new(len_unit)
+        }
+        None => {
+            let (name, scale) = write_unit_conversion(write_unit);
+            let mut si_base = StepGeomItem::new("COMPLEX_INSTANCE");
+            si_base.refs = vec![len_dim.clone()];
+            si_base.args =
+                vec!["(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))".into()];
+            let si_base = Arc::new(si_base);
+            let mut measure = StepGeomItem::new("LENGTH_MEASURE_WITH_UNIT");
+            measure.refs = vec![si_base];
+            measure.args = vec![format!("LENGTH_MEASURE({scale})"), "#1".into()];
+            let measure = Arc::new(measure);
+            let mut len_unit = StepGeomItem::new("COMPLEX_INSTANCE");
+            len_unit.refs = vec![len_dim, measure];
+            len_unit.args = vec![format!(
+                "(CONVERSION_BASED_UNIT('{name}',#1,#2) LENGTH_UNIT() NAMED_UNIT(#1))"
+            )];
+            Arc::new(len_unit)
+        }
+    }
+}
+
+/// SI length body suffix (prefix + `.METRE.`), or `None` for conversion units.
+fn write_unit_si_prefix(write_unit: i32) -> Option<&'static str> {
+    match write_unit {
+        6 => Some("$,.METRE."),
+        7 => Some(".KILO.,.METRE."),
+        9 => Some(".MICRO.,.METRE."),
+        10 => Some(".CENTI.,.METRE."),
+        // 2 = MM default; unknown → MM
+        1 | 4 | 5 | 8 | 11 => None,
+        _ => Some(".MILLI.,.METRE."),
+    }
+}
+
+fn write_unit_conversion(write_unit: i32) -> (&'static str, f64) {
+    match write_unit {
+        1 => ("INCH", 25.4),
+        4 => ("FOOT", 304.8),
+        5 => ("MILE", 1_609_344.0),
+        8 => ("MIL", 0.0254),
+        11 => ("MICROINCH", 0.0000254),
+        _ => ("INCH", 25.4),
+    }
 }
 
 /// True for ShapeRepresentation subtypes (not Relationship).

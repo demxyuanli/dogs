@@ -5,7 +5,7 @@ use occt_topology::abs::ShapeType;
 use occt_topology::brep_point_representation::PointRepresentation;
 use occt_topology::builder::TopoBuilder;
 use occt_topology::shape::{Edge, TopoShape};
-use occt_topology::tgeometry::{FaceGeom, GeometryRegistry};
+use occt_topology::tgeometry::GeometryRegistry;
 use occt_topology::tshape_continuity::write_continuity_on_surfaces;
 
 use crate::bin_tools::curve2d_set::BinCurve2dSet;
@@ -308,21 +308,17 @@ fn read_face(
     let tol = is.read_real().map_err(|_| BinShapeError::Eof)?;
     let si = is.read_integer().map_err(|_| BinShapeError::Eof)? as usize;
     let l = is.read_integer().map_err(|_| BinShapeError::Eof)? as usize;
-    let _loc = locations.location(l);
+    let loc = locations.location(l);
     if let Some(surf) = surfaces.surface(si) {
-        GeometryRegistry::global().set_face(
-            s,
-            FaceGeom {
-                surface: surf,
-                tolerance: tol,
-                natural_restriction: nat,
-            },
-        );
+        let reg = GeometryRegistry::global();
+        reg.update_face_surface_at(s, surf, &loc, tol);
+        reg.set_natural_restriction(s, nat);
     } else {
         let mut ts = s.tshape.write().expect("poisoned");
         let fc = ts.face_core_mut();
         fc.tolerance = tol;
         fc.natural_restriction = nat;
+        fc.location = loc;
     }
     let tri_tag = is.read_byte().map_err(|_| BinShapeError::Eof)?;
     if tri_tag == 2 {

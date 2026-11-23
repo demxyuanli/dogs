@@ -63,11 +63,14 @@ Already present (not counted as remaining): triangulation dump only in `brep_too
 - **Oracle command**: `rtk cargo run --manifest-path crates/occt-topo/Cargo.toml --offline --example brep_g0_roundtrip`
 - **Tracking canvas**: IDE canvas `brep-io-port.canvas.tsx` (Cursor projects canvases dir).
 - Bezier/BSpline surface ASCII+binary IO: landed (GeomTools/BinTools SurfaceSet, OCCT 8.0.1).
-- ASCII mesh tables (Polygon3D / POT / Triangulation): landed — `notes/T013-ascii-mesh.md`; G0-RT still PASS with WithTriangles=false.
+- ASCII mesh tables (Polygon3D / POT / Triangulation): landed — `notes/T013-ascii-mesh.md`.
 - G0-XR: landed — geom + WithTriangles fixtures; `notes/T014-g0-xr.md`, `notes/T015-g0-xr-tri.md` (`G0-XR PASS 24`).
 - PolygonOnSurface / `myPolygons2D`: AddGeometry-only landed (`notes/T016-polygons2d-add-only.md`); no stream IO in cxx — closed as intentional gap.
 - 2026-11-23: ASCII write no longer clamps periodic 3d ranges or COS ranges to 3d domain; re-ran oracle → `G0-RT PASS ascii+bin (6 models)` + `G0-XR PASS (24 fixture reads)`.
-- 2026-11-23: TDB shade — `UpdateParam3d` uses `Geom_BoundedCurve && !IsClosed()` (not `preci` chord); regenerated `data/output/occ/TDB.brep`; OCCT whole mesh `with=2170`; `step_obj` 2 passed. Audit canvas revision a2.
+- 2026-11-23: TDB shade — `UpdateParam3d` uses `Geom_BoundedCurve && !IsClosed()` (not `preci` chord); regenerated `data/output/occ/TDB.brep`; OCCT whole mesh `with=2170`; `step_obj` 2 passed.
+- 2026-11-23: Audit a3 — A-04 default `WithTriangles=true`; A-05 binary `CURRENT=V4` + `with_normals` API; A-06 `format_ostream_real` (precision 17). Oracle: `G0-RT` + `G0-XR` + A-04/A-05/A-06 PASS.
+- 2026-11-23: Audit a4 — removed `DOGS_SF_OFF` from production ShapeFix paths (A-09). `G0-RT/XR` PASS; `step_obj_parity` 1 passed.
+- 2026-11-23: Audit a5 — B-01 CDSR TransferEntity: one NAUO-side rep + SRRReversed Trsf/Inverted; complex SRRWT ComputeSRRWT via members.
 
 ## Non-Negotiable Constraints
 

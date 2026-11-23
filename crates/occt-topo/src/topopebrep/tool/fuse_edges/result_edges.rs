@@ -18,18 +18,25 @@
 //!   p-curves cannot be merged is simply not bound, which leaves that chain
 //!   unfused.
 //!
-//! `cxx:334-363`: when `ME.IsDone()` is false OCCT copies the curve as a
-//! `Geom_BoundedCurve`, calls `GeomLib::ExtendCurveToPoint` at both ends
-//! (continuity 1), and retries `ME.Init(ExtC, VF, VL)`. The port converts to a
-//! BSpline via `GeomConvert::CurveToBSplineCurve`, extends with
-//! [`occt_geom::geom_lib_extend_curve::extend_curve_to_point`], then retries.
+//! `cxx:334-363`: when `ME.IsDone()` is false OCCT `down_cast`s to
+//! `Geom_BoundedCurve` (Bezier / BSpline / Trimmed only); a null cast throws
+//! Fusion failed. On success it extends both ends (continuity 1) and retries
+//! `ME.Init(ExtC, VF, VL)`.
 
 use std::sync::Arc;
 
 use occt_core::convert::ParameterisationType;
-use occt_geom::convert_bspl::curve_to_bspline_curve;
+use occt_geom::convert_bspl::{curve_to_bspline_curve, is_bspline};
 use occt_geom::geom_lib_extend_curve::extend_curve_to_point;
 use occt_geom::Curve;
+
+/// `Geom_BoundedCurve` RTTI: Bezier, BSpline, or Trimmed (`Geom_BoundedCurve.hxx`).
+fn is_geom_bounded_curve(c: &dyn Curve) -> bool {
+    is_bspline(c)
+        || c.bezier_poles().is_some()
+        || c.geom_trimmed_immediate().is_some()
+        || c.untrimmed_basis().is_some()
+}
 
 use crate::abs::Orientation;
 use crate::brep_lib_make_edge::init_3d_projecting;
@@ -113,7 +120,12 @@ impl FuseEdges {
             let (curve, build) = match init_3d_projecting(&curve, Some(&v1), Some(&v2)) {
                 Some(build) => (curve, build),
                 None => {
-                    // `cxx:346-358`: ExtendCurveToPoint then retry Init.
+                    // `cxx:346-363`: `down_cast<Geom_BoundedCurve>(C->Copy())`;
+                    // non-bounded (Line/Circle/...) throws Fusion failed — do
+                    // not convert arbitrary curves to BSpline first.
+                    if !is_geom_bounded_curve(curve.as_ref()) {
+                        return Err(FuseEdgesError::FusionFailed);
+                    }
                     let Ok(mut ext) =
                         curve_to_bspline_curve(curve.as_ref(), ParameterisationType::TgtThetaOver2)
                     else {

@@ -11,14 +11,24 @@ use super::istream::BinIStream;
 use super::ostream::BinOStream;
 use super::shape_set::{BinShapeError, BinShapeSet};
 
-/// `BinTools::Write` to bytes (`with_triangles=false`, format CURRENT).
+/// `BinTools::Write` to bytes.
+///
+/// Defaults match OCCT wrappers: `WithTriangles=true`, `WithNormals=false`,
+/// format CURRENT (`BinTools.hxx:62-66`).
 pub fn write_shape_to_bytes(shape: &TopoShape) -> Vec<u8> {
-    write_shape_to_bytes_ex(shape, false, FORMAT_VERSION_CURRENT.as_i32())
+    write_shape_to_bytes_ex(shape, true, false, FORMAT_VERSION_CURRENT.as_i32())
 }
 
-/// `BinTools::Write` with explicit flags.
-pub fn write_shape_to_bytes_ex(shape: &TopoShape, with_triangles: bool, format_nb: i32) -> Vec<u8> {
-    let mut ss = BinShapeSet::new().with_triangles(with_triangles);
+/// `BinTools::Write` with explicit flags (`BinTools.hxx:80-88`).
+pub fn write_shape_to_bytes_ex(
+    shape: &TopoShape,
+    with_triangles: bool,
+    with_normals: bool,
+    format_nb: i32,
+) -> Vec<u8> {
+    let mut ss = BinShapeSet::new()
+        .with_triangles(with_triangles)
+        .with_normals(with_normals);
     ss.set_format_nb(format_nb);
     ss.add(shape);
     let mut out = BinOStream::new();

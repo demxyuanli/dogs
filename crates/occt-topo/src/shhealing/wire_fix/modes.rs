@@ -112,9 +112,6 @@ impl Default for WireFixModes {
 
 impl WireFixModes {
     pub fn from_parameters(parameters: &crate::shhealing::ShapeFixParameters) -> Self {
-        let mut parameters = parameters.clone();
-        parameters.apply_dogs_sf_off();
-        let parameters = &parameters;
         let mut modes = Self::default();
         modes.geom_mode = parameters.modify_geometry_mode > 0;
         modes.topo_mode = parameters.modify_topology_mode > 0;

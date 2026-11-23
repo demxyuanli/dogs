@@ -36,15 +36,12 @@ impl MakeCartesianPoint {
         Self::from_point(p, length_scale(factors))
     }
 
-    /// 2d `CARTESIAN_POINT` (`GeomToStep_MakeCartesianPoint` 2d overload).
+    /// 2d `CARTESIAN_POINT` (`GeomToStep_MakeCartesianPoint` 2d overload,
+    /// `cxx:54-71`): `(void)aFactor` — coordinates stay in parameter units.
     pub fn from_pnt2d(p: &GpPnt2d, length_factor: f64) -> Self {
-        let f = if length_factor == 0.0 {
-            1.0
-        } else {
-            length_factor
-        };
+        let _ = length_factor;
         let mut item = StepGeomItem::new("CARTESIAN_POINT");
-        item.reals = vec![p.x() / f, p.y() / f];
+        item.reals = vec![p.x(), p.y()];
         Self {
             root: GeomToStepRoot { done: true },
             value: Some(Arc::new(item)),

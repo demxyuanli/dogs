@@ -12,6 +12,7 @@ impl GeometryRegistry {
             c.surface = Some(geom.surface.clone());
             c.tolerance = geom.tolerance;
             c.natural_restriction = geom.natural_restriction;
+            c.location = geom.location.clone();
         }
         self.face_surfaces.write().unwrap().insert(k, geom.surface.clone());
         self.surface_by_ptr
@@ -82,12 +83,53 @@ impl GeometryRegistry {
             surface: surf,
             tolerance: c.tolerance,
             natural_restriction: c.natural_restriction,
+            location: c.location.clone(),
         })
     }
 
     /// The underlying surface handle (clone of the Arc).
     pub fn face_surface(&self, s: &TopoShape) -> Option<Arc<dyn Surface>> {
         self.face_geom(s).map(|g| g.surface)
+    }
+
+    /// `BRep_TFace::Location()` (`BRep_TFace.hxx:65`).
+    pub fn face_surface_location(&self, s: &TopoShape) -> occt_core::toploc::TopLocLocation {
+        s.tshape
+            .read()
+            .unwrap()
+            .face_core()
+            .map(|c| c.location.clone())
+            .unwrap_or_else(occt_core::toploc::TopLocLocation::identity)
+    }
+
+    /// `BRep_Builder::UpdateFace(F, S, L, Tol)` (`BRep_Builder.cxx:564-578`):
+    /// `TF->Location(L.Predivided(F.Location()))`. Does not touch
+    /// `NaturalRestriction` (`cxx:574-577`).
+    pub fn update_face_surface_at(
+        &self,
+        s: &TopoShape,
+        surface: Arc<dyn Surface>,
+        location: &occt_core::toploc::TopLocLocation,
+        tolerance: f64,
+    ) {
+        let relative = location.predivided(s.location());
+        let nat = s
+            .tshape
+            .read()
+            .unwrap()
+            .face_core()
+            .map(|c| c.natural_restriction)
+            .unwrap_or(false);
+        self.set_face(
+            s,
+            FaceGeom {
+                surface,
+                tolerance,
+                natural_restriction: nat,
+                location: relative,
+            },
+        );
+        s.tshape.write().unwrap().set_modified(true);
     }
 
     pub fn face_tolerance(&self, s: &TopoShape) -> f64 {

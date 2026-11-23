@@ -359,14 +359,12 @@ pub fn perform_wire_second_round(
             modes.fix_intersecting_edges_mode
         };
         inter = fix_self_intersection(wire, face, preci, need_fix(intersecting_edges, true));
+        // `cxx:440`: unconditional `FixReorder()`; does **not** rewrite
+        // `ReorderOK` (`cxx:449` still uses the pre-self-intersection value).
+        let _ = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
     }
     status.fixed |= inter.done;
     status.removed_segment = inter.removed_segment;
-    // `cxx:441`: `FixReorder()` runs again before `FixLacking`.
-    if need_fix(modes.fix_reorder_mode, !reorder_ok) {
-        let (ok, _) = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
-        reorder_ok = ok;
-    }
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
         status.fixed |= fix_lacking_all(wire, face, false, preci, SHAPE_FIX_MAX_TOLERANCE);
     }
@@ -506,8 +504,9 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
             modes.fix_intersecting_edges_mode
         };
         let _ = fix_self_intersection(wire, face, precision, need_fix(intersecting_edges, true));
+        // `cxx:440`: unconditional; `ReorderOK` for FixLacking stays pre-value.
+        let _ = fix_reorder_wire(wire, face);
     }
-    let _ = fix_reorder_wire(wire, face);
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
         let _ = fix_lacking_all(wire, face, false, precision, precision);
     }

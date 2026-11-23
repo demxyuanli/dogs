@@ -18,6 +18,10 @@ use super::ActorRead;
 
 /// `ShapeRepresentationRelationship` Rep1 / Rep2 entity slots
 /// (`StepRepr_ShapeRepresentationRelationship::Rep1/Rep2`).
+///
+/// Complex SRRWT instances keep Rep1/Rep2 on the
+/// `REPRESENTATION_RELATIONSHIP` member (`entity_parse` leaves `type_name`
+/// empty and fills `members`).
 fn srr_rep12(
     actor: &ActorRead,
     tp: &TransientProcess,
@@ -27,9 +31,86 @@ fn srr_rep12(
     let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
     let fid = step.file_id(srr)?;
     let rec = step.records.get(&fid)?;
-    let r1 = parse_ref(rec.args.get(2)?)?;
-    let r2 = parse_ref(rec.args.get(3)?)?;
+    let (r1, r2) = if !rec.members.is_empty() {
+        let (_, args) = rec
+            .members
+            .iter()
+            .find(|(n, _)| n == "REPRESENTATION_RELATIONSHIP")?;
+        (parse_ref(args.get(2)?)?, parse_ref(args.get(3)?)?)
+    } else {
+        (parse_ref(rec.args.get(2)?)?, parse_ref(rec.args.get(3)?)?)
+    };
     Some((step.slot_of(r1)?, step.slot_of(r2)?))
+}
+
+/// CDSR `RepresentationRelation` / `RepresentedProductRelation`
+/// (`StepShape_ContextDependentShapeRepresentation`: args SRR, PDS).
+fn cdsr_srr_and_pds(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    cdsr: EntityId,
+) -> Option<(EntityId, EntityId)> {
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
+    let fid = step.file_id(cdsr)?;
+    let rec = step.records.get(&fid)?;
+    let srr = parse_ref(rec.args.first()?)?;
+    let pds = parse_ref(rec.args.get(1)?)?;
+    Some((step.slot_of(srr)?, step.slot_of(pds)?))
+}
+
+/// NAUO relating / related ProductDefinition ends from a PDS that wraps the
+/// NAUO (`CDSR->RepresentedProductRelation()->Definition()`).
+fn nauo_ends_from_pds(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    pds: EntityId,
+) -> Option<(EntityId, EntityId)> {
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
+    let graph = tp.graph()?;
+
+    // Prefer the PDS definition attribute when it is a NAUO.
+    if let Some(fid) = step.file_id(pds) {
+        if let Some(rec) = step.records.get(&fid) {
+            if let Some(def) = rec.args.get(2).and_then(|a| parse_ref(a)) {
+                if let Some(nauo_slot) = step.slot_of(def) {
+                    let ty = actor.type_name(tp, nauo_slot).to_ascii_uppercase();
+                    if ty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+                        return nauo_relating_related(actor, tp, nauo_slot);
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: NAUO among PDS shareds (select_instances path).
+    let mut shareds = graph.shareds(pds);
+    shareds.start();
+    while shareds.more() {
+        let sub = shareds.value();
+        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+        if ty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+            return nauo_relating_related(actor, tp, sub);
+        }
+        shareds.next();
+    }
+    None
+}
+
+fn nauo_relating_related(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    nauo: EntityId,
+) -> Option<(EntityId, EntityId)> {
+    let model = tp.model().or_else(|| actor.model())?;
+    let step = model.as_any().downcast_ref::<StepInterfaceModel>()?;
+    let fid = step.file_id(nauo)?;
+    let rec = step.records.get(&fid)?;
+    // NAUO: name, description, id, relating_pd, related_pd
+    let relating = parse_ref(rec.args.get(3)?)?;
+    let related = parse_ref(rec.args.get(4)?)?;
+    Some((step.slot_of(relating)?, step.slot_of(related)?))
 }
 
 /// `mySRContext.IsNull() || aRepr->ContextOfItems() != mySRContext->ContextOfItems()`
@@ -537,36 +618,94 @@ fn transfer_shape_representation(
     Some(binder)
 }
 
+/// `TransferEntity(ContextDependentShapeRepresentation)` (`cxx:1271-1333`).
+///
+/// One NAUO-side representation only; apply `Trsf` or `Trsf.Inverted()` when
+/// `CheckSRRReversesNAUO` reports a reversed relationship.
 fn transfer_cdsr(
     actor: &ActorRead,
     cdsr: EntityId,
     tp: &TransientProcess,
     factors: &StepDataFactors,
 ) -> Option<BinderHandle> {
-    // ContextDependentShapeRepresentation: prefer SRR over bare SR when both
-    // appear among shareds (`ActorRead.cxx` CDSR arm).
-    let graph = tp.graph()?;
-    let mut srr: Option<EntityId> = None;
-    let mut sr: Option<EntityId> = None;
-    let mut shareds = graph.shareds(cdsr);
-    shareds.start();
-    while shareds.more() {
-        let sub = shareds.value();
-        let ty = actor.type_name(tp, sub).to_ascii_uppercase();
-        if srr.is_none() && ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
-            srr = Some(sub);
-        } else if sr.is_none() && ty.contains("SHAPE_REPRESENTATION") {
-            sr = Some(sub);
+    let (srr, pds) = cdsr_srr_and_pds(actor, tp, cdsr)?;
+    let (rep1, rep2) = srr_rep12(actor, tp, srr).or_else(|| {
+        // Graph order fallback when attributes are unavailable.
+        let graph = tp.graph()?;
+        let mut reps: Vec<EntityId> = Vec::new();
+        let mut shareds = graph.shareds(srr);
+        shareds.start();
+        while shareds.more() {
+            let sub = shareds.value();
+            let ty = actor.type_name(tp, sub).to_ascii_uppercase();
+            if ty.contains("SHAPE_REPRESENTATION")
+                || (ty.contains("REPRESENTATION")
+                    && !ty.contains("RELATIONSHIP")
+                    && !ty.contains("CONTEXT"))
+            {
+                reps.push(sub);
+            }
+            shareds.next();
         }
-        shareds.next();
+        let r1 = *reps.first()?;
+        let r2 = *reps.get(1).unwrap_or(&r1);
+        Some((r1, r2))
+    })?;
+
+    let reversed = if let Some((relating, related)) = nauo_ends_from_pds(actor, tp, pds) {
+        if let Some(graph) = tp.graph() {
+            crate::step::construct::Assembly::check_srr_reverses_nauo(
+                &graph, cdsr, related, relating, rep1, rep2,
+            )
+        } else {
+            false
+        }
+    } else {
+        // `cxx:188-193`: no NAUO on CDSR -> not reversed.
+        false
+    };
+    if reversed {
+        if let Some(b) = tp.find(srr) {
+            b.add_warning("SRR reverses relation defined by NAUO; NAUO definition is taken");
+        }
     }
-    if let Some(sub) = srr {
-        return transfer_srr(actor, sub, tp, factors, 0);
+
+    // `cxx:1286-1288`: `rep = SRRReversed ? Rep2 : Rep1`.
+    let rep = if reversed { rep2 } else { rep1 };
+
+    let iatrsf = actor.compute_srrwt(srr, tp, factors);
+
+    let binder = if tp.find(rep).is_none() {
+        transfer_shape_representation(actor, rep, tp, factors, false)
+    } else {
+        tp.find(rep)
+    };
+    let Some(mut shape) = shape_result_from_binder(binder.as_deref()) else {
+        // `cxx:1328-1329`: Nullify binder when the chosen rep has no shape.
+        let empty = ShapeBinder::new().as_binder_handle();
+        tp.bind(cdsr, empty);
+        return None;
+    };
+
+    // `cxx:1314-1324`: ApplyTransformation with Trsf or Trsf.Inverted().
+    if let Some(t) = iatrsf {
+        if t.form() != occt_core::gp::TrsfForm::Identity {
+            let apply = if reversed {
+                t.inverted().ok()
+            } else {
+                Some(t)
+            };
+            if let Some(tr) = apply {
+                if let Ok(copy) = occt_topo::shape_ops::transformed_copy(&shape, &tr) {
+                    shape = copy;
+                }
+            }
+        }
     }
-    if let Some(sub) = sr {
-        return transfer_shape_representation(actor, sub, tp, factors, false);
-    }
-    None
+
+    let out = shape_binder(shape);
+    tp.bind(cdsr, out.clone());
+    Some(out)
 }
 
 /// `TransferEntity(ShapeRepresentationRelationship, …)` (`cxx:1337-1433`).

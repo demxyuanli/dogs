@@ -2,9 +2,8 @@
 //!
 //! Source: `TopTools_LocationSet.cxx`.
 //!
-//! Complex locations with `FirstPower != 1` are supported on Read via
-//! `gp_Trsf::Power`. Write emits power `1` for every stored datum link
-//! (the port's `TopLocLocation` does not retain non-unit powers on links).
+//! Per-link `FirstPower` is retained on [`TopLocLocation`] (`LocNode::power`)
+//! so Read of `Power=2/3` round-trips on Write (audit S-03).
 
 use crate::gp::GpTrsf;
 use crate::toploc::TopLocLocation;
@@ -34,8 +33,8 @@ impl LocationSet {
         }
         let mut n = l.clone();
         loop {
-            self.add_raw(&first_datum(&n));
-            n = next_location(&n);
+            self.add_raw(&n.first_datum());
+            n = n.next_location();
             if n.is_identity() {
                 break;
             }
@@ -80,16 +79,15 @@ impl LocationSet {
         self.locs.len()
     }
 
-    /// Compact write (`cxx:154-194`).
+    /// Compact write (`cxx:181-219`).
     pub fn write(&self, out: &mut String) {
         out.push_str("Locations ");
         out.push_str(&self.locs.len().to_string());
         out.push('\n');
         for loc in &self.locs {
-            let next = next_location(loc);
-            let simple = next.is_identity();
-            // Port stores unit-power links only.
-            let elementary = simple;
+            let next = loc.next_location();
+            let p = loc.first_power();
+            let elementary = next.is_identity() && p == 1;
             if elementary {
                 out.push_str("1\n");
                 write_trsf(&loc.transformation(), out);
@@ -97,13 +95,14 @@ impl LocationSet {
                 out.push_str("2 ");
                 let mut cur = loc.clone();
                 loop {
-                    let d = first_datum(&cur);
+                    let d = cur.first_datum();
                     let idx = self.index(&d).unwrap_or(0);
+                    let power = cur.first_power();
                     out.push(' ');
                     out.push_str(&idx.to_string());
                     out.push(' ');
-                    out.push('1'); // FirstPower always 1 in the port
-                    cur = next_location(&cur);
+                    out.push_str(&power.to_string());
+                    cur = cur.next_location();
                     if cur.is_identity() {
                         break;
                     }
@@ -113,7 +112,7 @@ impl LocationSet {
         }
     }
 
-    /// Compact read (`cxx:224-273`).
+    /// Compact read (`cxx:250-295`).
     pub fn read(&mut self, input: &str) {
         self.clear();
         let mut tokens = input.split_whitespace().map(|s| s.to_string());
@@ -130,6 +129,7 @@ impl LocationSet {
                 let t = read_trsf(&mut tokens);
                 TopLocLocation::composed(&t, TopLocLocation::identity())
             } else if typ == 2 {
+                // `L = L1.Powered(p) * L` (`cxx:286-291`).
                 let mut acc = TopLocLocation::identity();
                 loop {
                     let l1 = parse_real(tokens.next().as_deref().unwrap_or("0")) as i32;
@@ -138,9 +138,7 @@ impl LocationSet {
                     }
                     let p = parse_real(tokens.next().as_deref().unwrap_or("1")) as i32;
                     let base = self.location(l1 as usize);
-                    let powered = powered_location(&base, p);
-                    // `L1.Powered(p) * L` — Other applied first.
-                    acc = powered.multiplied(&acc);
+                    acc = base.powered(p).multiplied(&acc);
                 }
                 acc
             } else {
@@ -153,48 +151,10 @@ impl LocationSet {
     }
 }
 
-fn first_datum(l: &TopLocLocation) -> TopLocLocation {
-    let transforms = l.elementary_transforms();
-    match transforms.first() {
-        Some(t) => TopLocLocation::composed(t, TopLocLocation::identity()),
-        None => TopLocLocation::identity(),
-    }
-}
-
-fn next_location(l: &TopLocLocation) -> TopLocLocation {
-    let transforms = l.elementary_transforms();
-    if transforms.len() <= 1 {
-        return TopLocLocation::identity();
-    }
-    let mut acc = TopLocLocation::identity();
-    // Rebuild inner chain: outermost-first list without the first link.
-    // Inner locations multiply as (t2 * (t3 * ...)); composed(t, parent) is t * parent.
-    for t in transforms.iter().skip(1).rev() {
-        acc = TopLocLocation::composed(t, acc);
-    }
-    acc
-}
-
-fn powered_location(l: &TopLocLocation, p: i32) -> TopLocLocation {
-    if p == 0 || l.is_identity() {
-        return TopLocLocation::identity();
-    }
-    if p == 1 {
-        return l.clone();
-    }
-    let mut t = l.transformation();
-    if t.power(p).is_err() {
-        return l.clone();
-    }
-    TopLocLocation::composed(&t, TopLocLocation::identity())
-}
-
 fn write_trsf(t: &GpTrsf, out: &mut String) {
     let m = t.vectorial_part();
     let v = t.translation_part();
     // Row-major write matching WriteTrsf compact (`cxx:73-105`).
-    // `gp_Mat::Value` is 1-based; `gp_XYZ::Coord` in OCCT is 1-based, but
-    // `GpXyz::coord` in this port is 0-based — use x/y/z explicitly.
     let tx_ty_tz = [v.x(), v.y(), v.z()];
     for row in 1..=3 {
         write_real(m.value(row, 1), out);

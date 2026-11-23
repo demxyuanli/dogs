@@ -15,8 +15,9 @@ pub enum FormatVersion {
     V4 = 4,
 }
 
-/// Current write version (`BinTools_FormatVersion_CURRENT` = VERSION_3).
-pub const FORMAT_VERSION_CURRENT: FormatVersion = FormatVersion::V3;
+/// Current write version (`BinTools_FormatVersion_CURRENT` = VERSION_4).
+/// Matches OCCT 8.0.1 `BinTools_FormatVersion.hxx:30`.
+pub const FORMAT_VERSION_CURRENT: FormatVersion = FormatVersion::V4;
 
 impl FormatVersion {
     pub fn from_i32(v: i32) -> Option<Self> {

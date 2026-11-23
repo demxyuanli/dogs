@@ -507,7 +507,9 @@ impl ShapeFixFace {
             builder.add(&mut tmp_f.0, s);
         }
         let mut comp = ComposeShell::new();
-        comp.init(grid, &tmp_f, CONFUSION); // cxx:2252-2253
+        // `ShapeFix_Face.cxx:2254-2264`: empty `TopLoc_Location L` (identity).
+        let identity = occt_core::toploc::TopLocLocation::identity();
+        comp.init(grid, &identity, &tmp_f, CONFUSION);
         comp.set_closed_mode(true); // cxx:2258
         comp.set_context(self.context.clone()); // cxx:2259
         comp.set_max_tolerance(self.max_tol); // cxx:2260

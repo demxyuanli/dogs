@@ -203,7 +203,8 @@ pub fn split_surface_closed(face_divide: &mut FaceDivide, nb_split: i32) -> bool
 
     let grid = face_divide.get_split_surface_tool().res_surfaces();
     let mut comp = ComposeShell::new();
-    comp.init(grid, &face, face_divide.tool().precision());
+    let loc = face.0.location().clone();
+    comp.init(grid, &loc, &face, face_divide.tool().precision());
     comp.set_max_tolerance(face_divide.tool().max_tolerance());
     comp.set_context(face_divide.tool().context().clone());
     comp.perform();

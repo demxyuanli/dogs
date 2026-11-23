@@ -9,7 +9,7 @@ use occt_topology::abs::ShapeType;
 use occt_topology::brep_point_representation::PointRepresentation;
 use occt_topology::builder::TopoBuilder;
 use occt_topology::shape::{Edge, Face, TopoShape};
-use occt_topology::tgeometry::{FaceGeom, GeometryRegistry};
+use occt_topology::tgeometry::GeometryRegistry;
 use occt_topology::tshape_continuity::write_continuity_on_surfaces;
 
 use super::mesh_tables::{AsciiPolygon3DSet, AsciiPotSet, AsciiTriangulationSet};
@@ -34,8 +34,14 @@ pub(super) fn read_geometry_tables<I: Iterator<Item = String>>(
     let nb = get_real(tokens) as i32;
     curves2d.clear();
     for _ in 0..nb {
-        if let Some(c) = read_curve2d(tokens) {
-            curves2d.add(c);
+        // `GeomTools_Curve2dSet::Read`: unconditional `myMap.Add` (null ok).
+        match read_curve2d(tokens) {
+            Some(c) => {
+                curves2d.add(c);
+            }
+            None => {
+                curves2d.add_null();
+            }
         }
     }
 
@@ -48,8 +54,13 @@ pub(super) fn read_geometry_tables<I: Iterator<Item = String>>(
     let nb = get_real(tokens) as i32;
     curves.clear();
     for _ in 0..nb {
-        if let Some(c) = read_curve(tokens) {
-            curves.add(c);
+        match read_curve(tokens) {
+            Some(c) => {
+                curves.add(c);
+            }
+            None => {
+                curves.add_null();
+            }
         }
     }
 
@@ -65,8 +76,13 @@ pub(super) fn read_geometry_tables<I: Iterator<Item = String>>(
     let nb = get_real(tokens) as i32;
     surfaces.clear();
     for _ in 0..nb {
-        if let Some(s) = read_surface(tokens) {
-            surfaces.add(s);
+        match read_surface(tokens) {
+            Some(s) => {
+                surfaces.add(s);
+            }
+            None => {
+                surfaces.add_null();
+            }
         }
     }
 
@@ -411,21 +427,19 @@ fn read_face<I: Iterator<Item = String>>(
         let tol = get_real(tokens);
         let si = get_real(tokens) as usize;
         let l = get_real(tokens) as usize;
-        let _loc = locations.location(l);
+        let loc = locations.location(l);
         if let Some(surf) = surfaces.surface(si) {
-            GeometryRegistry::global().set_face(
-                s,
-                FaceGeom {
-                    surface: surf,
-                    tolerance: tol,
-                    natural_restriction: val == 1,
-                },
-            );
+            // `cxx:1166-1170`: `UpdateFace(S, Surface, Locations().Location(l), tol)`
+            // then `NaturalRestriction`. Shape location is still identity here.
+            let reg = GeometryRegistry::global();
+            reg.update_face_surface_at(s, surf, &loc, tol);
+            reg.set_natural_restriction(s, val == 1);
         } else {
             let mut ts = s.tshape.write().expect("poisoned");
             let fc = ts.face_core_mut();
             fc.tolerance = tol;
             fc.natural_restriction = val == 1;
+            fc.location = loc;
         }
     } else if val == 2 {
         let ti = get_real(tokens) as usize;

@@ -60,6 +60,7 @@ pub fn transform_shape(shape: &mut TopoShape, t: &GpTrsf) -> Result<(), String> 
                 surface,
                 tolerance: g.tolerance,
                 natural_restriction: g.natural_restriction,
+                location: g.location.clone(),
             });
         }
     }
@@ -189,6 +190,7 @@ pub fn transformed_copy(shape: &TopoShape, t: &GpTrsf) -> Result<TopoShape, Stri
                         surface,
                         tolerance: g.tolerance,
                         natural_restriction: g.natural_restriction,
+                        location: g.location.clone(),
                     });
                 }
             }

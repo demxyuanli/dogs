@@ -531,6 +531,8 @@ impl Static {
         let _ = Self::init("read.iges.onlyvisible", StaticKind::Integer, "0");
         let _ = Self::init("read.step.product.mode", StaticKind::Integer, "1");
         let _ = Self::init("write.step.schema", StaticKind::Text, "AP214IS");
+        // `STEPControl_Controller.cxx:151-164` default MM.
+        let _ = Self::init("write.step.unit", StaticKind::Text, "MM");
         let _ = Self::init("xstep.cascade.unit", StaticKind::Text, "MM");
     }
 }

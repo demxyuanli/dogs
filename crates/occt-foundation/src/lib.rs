@@ -17,5 +17,6 @@ pub mod quantity;
 
 pub use kernel::*;
 pub use precision::{
-    Precision, ANGULAR, APPROXIMATION, CONFUSION, INFINITE, INTERSECTION, RESOLUTION,
+    format_ostream_real, Precision, ANGULAR, APPROXIMATION, CONFUSION, INFINITE, INTERSECTION,
+    RESOLUTION,
 };

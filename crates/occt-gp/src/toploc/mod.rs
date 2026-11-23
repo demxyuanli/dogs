@@ -30,10 +30,15 @@ pub struct TopLocLocation {
 
 /// One link of the chain: the datum's transform plus the shared state derived
 /// from the rest of the chain.
+///
+/// Mirrors `TopLoc_ItemLocation` (`TopLoc_ItemLocation.hxx`): `transform` is
+/// the elementary datum (`myDatum->Transformation()`), `power` is `myPower`.
 #[derive(Debug)]
 struct LocNode {
-    /// This datum's `Transformation()`.
+    /// Elementary datum transform (`TopLoc_ItemLocation::myDatum`).
     transform: GpTrsf,
+    /// Exponent of this datum (`TopLoc_ItemLocation::myPower`). Default 1.
+    power: i32,
     /// The next, older link (a `TopLoc_Location`'s `myNext`).
     parent: Option<Arc<LocNode>>,
     /// Links in this chain; `1` for a single datum.
@@ -62,51 +67,112 @@ impl TopLocLocation {
     /// Identity location (no transform).
     pub fn identity() -> Self { Self { head: None } }
 
-    /// Location holding exactly one datum (`TopLoc_Location(theDatum)`).
+    /// Location holding exactly one datum (`TopLoc_Location(theDatum)`), power 1.
     fn from_transform(t: &GpTrsf) -> Self {
-        if t.form() == crate::gp::TrsfForm::Identity {
+        Self::from_transform_powered(t, 1)
+    }
+
+    /// One-item location with explicit power (`TopLoc_ItemLocation(D, P)`).
+    fn from_transform_powered(t: &GpTrsf, power: i32) -> Self {
+        if power == 0 || t.form() == crate::gp::TrsfForm::Identity {
             return Self::identity();
         }
+        let cumulative = link_powered_trsf(t, power);
         Self {
             head: Some(Arc::new(LocNode {
                 transform: t.clone(),
+                power,
                 parent: None,
                 depth: 1,
-                // The fold's first step is `gp_Trsf().Multiplied(t)`, and
-                // `GpTrsf::multiply` returns `t` itself when the left side is
-                // identity (`gp_Trsf.cxx:392-395`), so this is the exact value.
-                cumulative: Some(t.clone()),
+                cumulative: Some(cumulative),
                 key: OnceLock::new(),
             })),
         }
     }
 
-    /// Compose a transform with an existing location (`t * parent`).
+    /// Compose a transform with an existing location (`t * parent`), power 1.
     pub fn composed(t: &GpTrsf, parent: TopLocLocation) -> Self {
-        // `TopLoc_Location::Multiplied`: an identity datum is not stored, so
-        // composing with one hands back the other side.
-        if t.form() == crate::gp::TrsfForm::Identity {
+        Self::composed_powered(t, 1, parent)
+    }
+
+    /// Prepend datum `t^power` in front of `parent`
+    /// (`TopLoc_Location::Multiplied` Construct path).
+    pub fn composed_powered(t: &GpTrsf, power: i32, parent: TopLocLocation) -> Self {
+        if power == 0 || t.form() == crate::gp::TrsfForm::Identity {
             return parent;
         }
         let Some(parent_node) = parent.head else {
-            return Self::from_transform(t);
+            return Self::from_transform_powered(t, power);
         };
+        let link_trsf = link_powered_trsf(t, power);
         // The fold multiplies the outermost link first, so a two-link chain is
         // `t.Multiplied(parent product)`. From three links on that grouping
         // differs from `((t1 * t2) * t3)`, so no cached product is kept.
         let (depth, cumulative) = if parent_node.depth == 1 {
-            (2, parent_node.cumulative.as_ref().map(|c| t.multiplied(c)))
+            (
+                2,
+                parent_node
+                    .cumulative
+                    .as_ref()
+                    .map(|c| link_trsf.multiplied(c)),
+            )
         } else {
             (parent_node.depth + 1, None)
         };
         Self {
             head: Some(Arc::new(LocNode {
                 transform: t.clone(),
+                power,
                 parent: Some(parent_node),
                 depth,
                 cumulative,
                 key: OnceLock::new(),
             })),
+        }
+    }
+
+    /// `TopLoc_Location::FirstPower` (`TopLoc_Location.hxx:82`).
+    pub fn first_power(&self) -> i32 {
+        self.head.as_ref().map(|n| n.power).unwrap_or(0)
+    }
+
+    /// `TopLoc_Location::FirstDatum` as a unit-power location of the same datum.
+    pub fn first_datum(&self) -> Self {
+        match &self.head {
+            Some(n) => Self::from_transform(&n.transform),
+            None => Self::identity(),
+        }
+    }
+
+    /// `TopLoc_Location::NextLocation` (`TopLoc_Location.hxx:90`).
+    pub fn next_location(&self) -> Self {
+        match &self.head {
+            Some(n) => Self {
+                head: n.parent.clone(),
+            },
+            None => Self::identity(),
+        }
+    }
+
+    /// `TopLoc_Location::Powered` (`TopLoc_Location.cxx:157-188`).
+    pub fn powered(&self, pwr: i32) -> Self {
+        if self.is_identity() || pwr == 1 {
+            return self.clone();
+        }
+        if pwr == 0 {
+            return Self::identity();
+        }
+        // Single-item optimisation (`cxx:173-177`).
+        if self.next_location().is_identity() {
+            let Some(n) = &self.head else {
+                return Self::identity();
+            };
+            return Self::from_transform_powered(&n.transform, n.power.saturating_mul(pwr));
+        }
+        if pwr > 0 {
+            self.multiplied(&self.powered(pwr - 1))
+        } else {
+            self.inverted().powered(-pwr)
         }
     }
 
@@ -123,31 +189,27 @@ impl TopLocLocation {
         let mut result = GpTrsf::identity();
         let mut current = Some(&**node);
         while let Some(link) = current {
-            result = result.multiplied(&link.transform);
+            result = result.multiplied(&link_powered_trsf(&link.transform, link.power));
             current = link.parent.as_deref();
         }
         result
     }
 
-    /// Invert the location.
+    /// Invert the location (`TopLoc_Location.cxx:62-80`): reverse chain with
+    /// negated powers, same elementary datums.
     pub fn inverted(&self) -> Self {
-        let Some(node) = &self.head else {
-            return Self::identity();
-        };
-        let inv = node.transform.inverted().unwrap_or(GpTrsf::identity());
-        match &node.parent {
-            Some(parent) => Self::composed(
-                &inv,
-                Self { head: Some(parent.clone()) }.inverted(),
-            ),
-            None => Self::from_transform(&inv),
+        let mut result = Self::identity();
+        let mut cur = self.head.as_deref();
+        while let Some(link) = cur {
+            result = Self::composed_powered(&link.transform, -link.power, result);
+            cur = link.parent.as_deref();
         }
+        result
     }
 
     /// `TopLoc_Location::Multiplied` / `operator*` (`TopLoc_Location.cxx:88-121`):
-    /// `this * Other` — Other is applied first. Identity short-cuts match the
-    /// reference; non-identity chains are flattened to one datum holding the
-    /// product (same cumulative transform as the reference's prepended chain).
+    /// `this * Other` — Other is applied first. Prepends Other's ItemLocation
+    /// chain, cancelling null exponents when adjacent heads share a datum.
     pub fn multiplied(&self, other: &Self) -> Self {
         if self.is_identity() {
             return other.clone();
@@ -155,7 +217,19 @@ impl TopLocLocation {
         if other.is_identity() {
             return self.clone();
         }
-        Self::composed(&self.transformation(), other.clone())
+        // Prepend the chain of Other (`cxx:103-119`).
+        let mut result = self.multiplied(&other.next_location());
+        let mut p = other.first_power();
+        if !result.is_identity() && other.first_datum().is_equal(&result.first_datum()) {
+            p += result.first_power();
+            result = result.next_location();
+        }
+        if p != 0 {
+            if let Some(t) = other.first_datum().elementary_transforms().into_iter().next() {
+                result = Self::composed_powered(&t, p, result);
+            }
+        }
+        result
     }
 
     /// `TopLoc_Location::Predivided` (`TopLoc_Location.cxx:138-153`):
@@ -175,14 +249,8 @@ impl TopLocLocation {
         if self.is_equal(other) {
             return Self::identity();
         }
-        // `Other.Inverted().Multiplied(*this)`: one datum holding the product,
-        // which has the same cumulative transformation as the reference's
-        // two-datum chain.
-        let inv = other
-            .transformation()
-            .inverted()
-            .unwrap_or_else(|_| GpTrsf::identity());
-        Self::composed(&inv, self.clone())
+        // `Other.Inverted().Multiplied(*this)` (`cxx:152`).
+        other.inverted().multiplied(self)
     }
 
     /// Is identity (no transform)?
@@ -190,10 +258,8 @@ impl TopLocLocation {
         self.head.is_none()
     }
 
-    /// The chain's elementary transforms, outermost link first. Identity links
-    /// carry no datum in OCCT and are never stored, so this is exactly the
-    /// series `TopLoc_Location::IsEqual` (`TopLoc_Location.hxx:136`) compares;
-    /// it is also the comparison unit of [`TopLocLocation::key`].
+    /// The chain's elementary datum transforms (unpowered), outermost first.
+    /// Powers are carried separately via [`Self::first_power`] / LocNode.
     pub fn elementary_transforms(&self) -> Vec<GpTrsf> {
         let mut out = Vec::with_capacity(self.head.as_ref().map_or(0, |n| n.depth as usize));
         let mut cur = self.head.as_deref();
@@ -227,7 +293,7 @@ impl TopLocLocation {
                 let mut keys = Vec::with_capacity(node.depth as usize);
                 let mut cur = Some(&**node);
                 while let Some(link) = cur {
-                    keys.push(TrsfKey::of(&link.transform));
+                    keys.push(TrsfKey::of(&link.transform, link.power));
                     cur = link.parent.as_deref();
                 }
                 LocationKey(Some(Arc::from(keys)))
@@ -258,17 +324,18 @@ impl LocationKey {
     }
 }
 
-/// Hashable value form of one elementary `gp_Trsf`.
+/// Hashable value form of one elementary `gp_Trsf` plus its ItemLocation power.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct TrsfKey {
     scale: u64,
     form: u8,
     matrix: [[u64; 3]; 3],
     loc: [u64; 3],
+    power: i32,
 }
 
 impl TrsfKey {
-    fn of(t: &GpTrsf) -> Self {
+    fn of(t: &GpTrsf, power: i32) -> Self {
         // `-0.0` and `0.0` compare equal field-wise, so they must hash alike.
         fn bits(v: f64) -> u64 {
             if v == 0.0 {
@@ -288,7 +355,24 @@ impl TrsfKey {
             form: form_code(t.shape),
             matrix,
             loc: [bits(t.loc.x), bits(t.loc.y), bits(t.loc.z)],
+            power,
         }
+    }
+}
+
+/// `myDatum.Transformation().Powered(myPower)` for one ItemLocation link.
+fn link_powered_trsf(t: &GpTrsf, power: i32) -> GpTrsf {
+    if power == 1 {
+        return t.clone();
+    }
+    if power == 0 {
+        return GpTrsf::identity();
+    }
+    let mut out = t.clone();
+    if out.power(power).is_err() {
+        t.clone()
+    } else {
+        out
     }
 }
 

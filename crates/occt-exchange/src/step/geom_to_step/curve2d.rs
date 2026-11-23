@@ -88,8 +88,9 @@ impl MakeCurve2d {
         if let Some(d) = dir.value() {
             vec.push_ref(d);
         }
-        // Magnitude 1 in length units (`GeomToStep_MakeLine` 2d).
-        vec.reals.push(1.0 / length_scale(factors).max(1e-30));
+        // 2d `MakeVector` forces `lFactor = 1` (`MakeVector.cxx:45-51`); Dir
+        // magnitude is 1, so VECTOR.magnitude stays 1.
+        vec.reals.push(1.0);
         let mut line = StepGeomItem::new("LINE");
         if let Some(loc) = p.value() {
             line.push_ref(loc);
@@ -175,11 +176,8 @@ impl MakeCurve2d {
             }
         }
         let (knots, mults) = owned.distinct_knots_and_mults();
-        let closed = if bspline2d_is_closed(&owned) {
-            ".T."
-        } else {
-            ".F."
-        };
+        // `MakeBSplineCurveWithKnots_gen.pxx:43-50` / `:71-87`.
+        let closed = if owned.is_closed() { ".T." } else { ".F." };
         let pole_list = (1..=poles.len())
             .map(|i| format!("#{i}"))
             .collect::<Vec<_>>()
@@ -200,8 +198,7 @@ impl MakeCurve2d {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        // 2d makers default knot_spec to unspecified when distribution is absent.
-        let knot_spec = ".UNSPECIFIED.";
+        let knot_spec = knot_spec_token(owned.knot_distribution());
         match &owned.weights {
             None => {
                 let args = vec![
@@ -273,14 +270,14 @@ fn make_axis2_placement_2d(ax: &GpAx22d, factors: &StepDataFactors) -> Arc<StepG
     Arc::new(item)
 }
 
-fn bspline2d_is_closed(bs: &Geom2dBSplineCurve) -> bool {
-    let n = bs.xs.len();
-    if n == 0 {
-        return false;
+fn knot_spec_token(d: occt_core::kernel::geomabs::BSplKnotDistribution) -> &'static str {
+    use occt_core::kernel::geomabs::BSplKnotDistribution as D;
+    match d {
+        D::NonUniform => ".UNSPECIFIED.",
+        D::Uniform => ".UNIFORM_KNOTS.",
+        D::QuasiUniform => ".QUASI_UNIFORM_KNOTS.",
+        D::PiecewiseBezier => ".PIECEWISE_BEZIER_KNOTS.",
     }
-    let dx = bs.xs[0] - bs.xs[n - 1];
-    let dy = bs.ys[0] - bs.ys[n - 1];
-    (dx * dx + dy * dy).sqrt() <= occt_core::precision::CONFUSION
 }
 
 fn format_real(v: f64) -> String {

@@ -1,6 +1,6 @@
 //! AddGeometry for BRepTools_ShapeSet (OCCT 8.0.1).
 
-use occt_core::toploc::{LocationSet, TopLocLocation};
+use occt_core::toploc::LocationSet;
 use occt_geom::geom_tools::{Curve2dSet, CurveSet, SurfaceSet};
 use occt_topology::abs::ShapeType;
 use occt_topology::brep_tool::BRepTool;
@@ -124,11 +124,13 @@ pub(super) fn add_geometry_of(
             }
         }
         ShapeType::Face => {
-            let has_surf = GeometryRegistry::global().face_surface(s);
+            let reg = GeometryRegistry::global();
+            let has_surf = reg.face_surface(s);
             if let Some(surf) = has_surf.clone() {
                 surfaces.add(surf);
             }
-            locations.add(&TopLocLocation::identity());
+            // `cxx:239`: `ChangeLocations().Add(TF->Location())`.
+            locations.add(&reg.face_surface_location(s));
             let need_normals = with_normals || has_surf.is_none();
             if with_triangles || has_surf.is_none() {
                 if let Some(face) = Face::wrap(s.clone()) {

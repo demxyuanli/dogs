@@ -36,9 +36,12 @@ const TRIMMED: i32 = 8;
 const OFFSET: i32 = 9;
 
 /// Indexed set of 2D curves (`GeomTools_Curve2dSet`).
+///
+/// Null slots preserve 1-based indices after a failed `ReadCurve2d`
+/// (`GeomTools_Curve2dSet.cxx` unconditional `myMap.Add`).
 #[derive(Default, Clone)]
 pub struct Curve2dSet {
-    curves: Vec<Arc<dyn Curve2d>>,
+    curves: Vec<Option<Arc<dyn Curve2d>>>,
 }
 
 impl Curve2dSet {
@@ -54,7 +57,12 @@ impl Curve2dSet {
         if let Some(i) = self.index(&c) {
             return i;
         }
-        self.curves.push(c);
+        self.curves.push(Some(c));
+        self.curves.len()
+    }
+
+    pub fn add_null(&mut self) -> usize {
+        self.curves.push(None);
         self.curves.len()
     }
 
@@ -62,13 +70,13 @@ impl Curve2dSet {
         if i == 0 {
             return None;
         }
-        self.curves.get(i - 1).cloned()
+        self.curves.get(i - 1).and_then(|c| c.clone())
     }
 
     pub fn index(&self, c: &Arc<dyn Curve2d>) -> Option<usize> {
         self.curves
             .iter()
-            .position(|x| Arc::ptr_eq(x, c))
+            .position(|x| matches!(x, Some(y) if Arc::ptr_eq(y, c)))
             .map(|p| p + 1)
     }
 
@@ -82,7 +90,10 @@ impl Curve2dSet {
         out.push_str(&self.curves.len().to_string());
         out.push('\n');
         for c in &self.curves {
-            print_curve2d(c.as_ref(), out, true);
+            match c {
+                Some(c) => print_curve2d(c.as_ref(), out, true),
+                None => out.push_str("0\n"),
+            }
         }
     }
 
@@ -99,8 +110,9 @@ impl Curve2dSet {
         }
         let nb = get_real(&mut tokens) as i32;
         for _ in 0..nb {
-            if let Some(c) = read_curve2d(&mut tokens) {
-                self.curves.push(c);
+            match read_curve2d(&mut tokens) {
+                Some(c) => self.curves.push(Some(c)),
+                None => self.curves.push(None),
             }
         }
     }
@@ -147,23 +159,18 @@ pub fn print_curve2d(c: &dyn Curve2d, out: &mut String, compact: bool) {
         print_bspline(&bs, out, compact);
         return;
     }
-    // UNPORTED: GeomTools_UndefinedTypeHandler::PrintCurve2d
-    if compact {
-        out.push_str("0\n");
-    } else {
-        out.push_str("****** UNKNOWN CURVE2D TYPE ******\n");
-    }
+    super::get_undefined_type_handler().print_curve2d(c, out, compact);
 }
 
 /// `GeomTools_Curve2dSet::ReadCurve2d` (`cxx:681-...`).
 pub fn read_curve2d(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn Curve2d>> {
     let ctype = get_real(tokens) as i32;
     match ctype {
-        LINE => Some(Arc::new(read_line(tokens))),
-        CIRCLE => Some(Arc::new(read_circle(tokens))),
-        ELLIPSE => Some(Arc::new(read_ellipse(tokens))),
-        PARABOLA => Some(Arc::new(read_parabola(tokens))),
-        HYPERBOLA => Some(Arc::new(read_hyperbola(tokens))),
+        LINE => Some(Arc::new(read_line(tokens)?)),
+        CIRCLE => Some(Arc::new(read_circle(tokens)?)),
+        ELLIPSE => Some(Arc::new(read_ellipse(tokens)?)),
+        PARABOLA => Some(Arc::new(read_parabola(tokens)?)),
+        HYPERBOLA => Some(Arc::new(read_hyperbola(tokens)?)),
         BEZIER => read_bezier(tokens).map(|b| Arc::new(b) as Arc<dyn Curve2d>),
         BSPLINE => read_bspline(tokens).map(|b| Arc::new(b) as Arc<dyn Curve2d>),
         TRIMMED => {
@@ -177,7 +184,7 @@ pub fn read_curve2d(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn 
             let basis = read_curve2d(tokens)?;
             Some(Arc::new(Geom2dOffsetCurve::new(basis, offset)))
         }
-        _ => None,
+        _ => super::get_undefined_type_handler().read_curve2d(ctype, tokens),
     }
 }
 
@@ -429,43 +436,43 @@ fn print_offset(basis: &dyn Curve2d, offset: f64, out: &mut String, compact: boo
     print_curve2d(basis, out, compact);
 }
 
-fn read_line(tokens: &mut dyn Iterator<Item = String>) -> Geom2dLine {
+fn read_line(tokens: &mut dyn Iterator<Item = String>) -> Option<Geom2dLine> {
     let p = read_pnt2d(tokens);
-    let ax = read_dir2d(tokens);
-    Geom2dLine::from_pnt_dir(p, ax)
+    let ax = read_dir2d(tokens)?;
+    Some(Geom2dLine::from_pnt_dir(p, ax))
 }
 
-fn read_ax22d(tokens: &mut dyn Iterator<Item = String>) -> GpAx22d {
+fn read_ax22d(tokens: &mut dyn Iterator<Item = String>) -> Option<GpAx22d> {
     let p = read_pnt2d(tokens);
-    let ax = read_dir2d(tokens);
-    let ay = read_dir2d(tokens);
-    GpAx22d::new(p, ax, ay).unwrap_or_else(|_| GpAx22d::from_xdir(p, GpDir2d::default()))
+    let ax = read_dir2d(tokens)?;
+    let ay = read_dir2d(tokens)?;
+    GpAx22d::new(p, ax, ay).ok()
 }
 
-fn read_circle(tokens: &mut dyn Iterator<Item = String>) -> Geom2dCircle {
-    let pos = read_ax22d(tokens);
+fn read_circle(tokens: &mut dyn Iterator<Item = String>) -> Option<Geom2dCircle> {
+    let pos = read_ax22d(tokens)?;
     let r = get_real(tokens);
-    Geom2dCircle::new(GpCirc2d::new(pos, r))
+    Some(Geom2dCircle::new(GpCirc2d::new(pos, r)))
 }
 
-fn read_ellipse(tokens: &mut dyn Iterator<Item = String>) -> Geom2dEllipse {
-    let pos = read_ax22d(tokens);
+fn read_ellipse(tokens: &mut dyn Iterator<Item = String>) -> Option<Geom2dEllipse> {
+    let pos = read_ax22d(tokens)?;
     let r1 = get_real(tokens);
     let r2 = get_real(tokens);
-    Geom2dEllipse::new(GpElips2d::new(pos, r1, r2))
+    Some(Geom2dEllipse::new(GpElips2d::new(pos, r1, r2)))
 }
 
-fn read_parabola(tokens: &mut dyn Iterator<Item = String>) -> Geom2dParabola {
-    let pos = read_ax22d(tokens);
+fn read_parabola(tokens: &mut dyn Iterator<Item = String>) -> Option<Geom2dParabola> {
+    let pos = read_ax22d(tokens)?;
     let f = get_real(tokens);
-    Geom2dParabola::new(GpParab2d::new(pos, f))
+    Some(Geom2dParabola::new(GpParab2d::new(pos, f)))
 }
 
-fn read_hyperbola(tokens: &mut dyn Iterator<Item = String>) -> Geom2dHyperbola {
-    let pos = read_ax22d(tokens);
+fn read_hyperbola(tokens: &mut dyn Iterator<Item = String>) -> Option<Geom2dHyperbola> {
+    let pos = read_ax22d(tokens)?;
     let r1 = get_real(tokens);
     let r2 = get_real(tokens);
-    Geom2dHyperbola::new(GpHypr2d::new(pos, r1, r2))
+    Some(Geom2dHyperbola::new(GpHypr2d::new(pos, r1, r2)))
 }
 
 fn read_bezier(tokens: &mut dyn Iterator<Item = String>) -> Option<Geom2dBezierCurve> {

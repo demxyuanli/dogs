@@ -349,7 +349,9 @@ impl FaceDivide {
 
         let grid = self.split_surface.res_surfaces();
         let mut comp = ComposeShell::new();
-        comp.init(grid, &face, self.tool.precision());
+        // `FaceDivide.cxx:114-116` / `:184`: `L` from `BRep_Tool::Surface(face, L)`.
+        let loc = face.0.location().clone();
+        comp.init(grid, &loc, &face, self.tool.precision());
         comp.set_context(self.tool.context().clone());
         comp.set_max_tolerance(self.tool.max_tolerance());
         // `CompShell.SetTransferParamTool(GetWireDivideTool()->GetTransferParamTool())`

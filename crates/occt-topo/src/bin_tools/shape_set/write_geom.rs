@@ -1,6 +1,5 @@
 //! AddGeometry / WriteShape for `BinTools_ShapeSet` (OCCT 8.0.1).
 
-use occt_core::toploc::TopLocLocation;
 use occt_topology::abs::ShapeType;
 use occt_topology::brep_tool::BRepTool;
 use occt_topology::shape::{Edge, Face, TopoShape, Vertex};
@@ -128,11 +127,13 @@ pub(super) fn add_geometry(
             }
         }
         ShapeType::Face => {
-            let has_surf = GeometryRegistry::global().face_surface(s);
+            let reg = GeometryRegistry::global();
+            let has_surf = reg.face_surface(s);
             if let Some(surf) = has_surf.clone() {
                 surfaces.add(surf);
             }
-            locations.add(&TopLocLocation::identity());
+            // `BinTools_ShapeSet.cxx` face AddGeometry: `Locations().Add(TF->Location())`.
+            locations.add(&reg.face_surface_location(s));
             let need_normals = with_normals || has_surf.is_none();
             if with_triangles || has_surf.is_none() {
                 if let Some(face) = Face::wrap(s.clone()) {
@@ -304,11 +305,29 @@ fn write_edge(
             out.write_integer(locations.index(&loc).unwrap_or(0) as i32);
             out.write_real(first);
             out.write_real(last);
+            // UV Points for V2/V3 (`BinTools_ShapeSet.cxx:708-728`):
+            // closed → UVPoints2 (pcurve2); else → UVPoints (pcurve).
             if format_nb == 2 || format_nb == 3 {
-                out.write_real(0.0);
-                out.write_real(0.0);
-                out.write_real(0.0);
-                out.write_real(0.0);
+                use occt_core::precision::Precision;
+                let pc_uv = if closed && pcs.len() >= 2 {
+                    &pcs[1]
+                } else {
+                    &pcs[0]
+                };
+                let pf = if Precision::is_negative_infinite(first) {
+                    occt_core::gp::GpPnt2d::new(0.0, 0.0)
+                } else {
+                    pc_uv.d0(first)
+                };
+                let pl = if Precision::is_positive_infinite(last) {
+                    occt_core::gp::GpPnt2d::new(0.0, 0.0)
+                } else {
+                    pc_uv.d0(last)
+                };
+                out.write_real(pf.x());
+                out.write_real(pf.y());
+                out.write_real(pl.x());
+                out.write_real(pl.y());
             }
         }
     }
@@ -375,7 +394,11 @@ fn write_face(
     } else {
         out.write_integer(0);
     }
-    out.write_integer(locations.index(&TopLocLocation::identity()).unwrap_or(0) as i32);
+    out.write_integer(
+        locations
+            .index(&reg.face_surface_location(&f.0))
+            .unwrap_or(0) as i32,
+    );
     if with_triangles || !has_surface {
         if let Some(tri) = BRepTool::face_triangulation(&f) {
             out.write_byte(2);

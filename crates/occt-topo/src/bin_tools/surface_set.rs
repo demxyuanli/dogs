@@ -189,8 +189,9 @@ pub fn write_surface(s: &dyn Surface, out: &mut BinOStream) {
         write_bspline(&b, out);
         return;
     }
-    // UndefinedTypeHandler → type 0
-    out.write_byte(0);
+    // `BinTools_SurfaceSet.cxx:376-378`: `throw Standard_Failure("UNKNOWN SURFACE TYPE")`.
+    let _ = out;
+    panic!("UNKNOWN SURFACE TYPE");
 }
 
 /// `BinTools_SurfaceSet::ReadSurface`.
@@ -515,7 +516,7 @@ fn read_dir(is: &mut BinIStream<'_>) -> Result<GpDir, BinSurfaceError> {
     let x = is.read_real()?;
     let y = is.read_real()?;
     let z = is.read_real()?;
-    Ok(GpDir::new(x, y, z).unwrap_or_else(|_| GpDir::new(1.0, 0.0, 0.0).unwrap()))
+    GpDir::new(x, y, z).map_err(|_| BinSurfaceError::BadGeometry)
 }
 
 fn read_ax3(is: &mut BinIStream<'_>) -> Result<GpAx3, BinSurfaceError> {
@@ -523,16 +524,7 @@ fn read_ax3(is: &mut BinIStream<'_>) -> Result<GpAx3, BinSurfaceError> {
     let a = read_dir(is)?;
     let ax = read_dir(is)?;
     let ay = read_dir(is)?;
-    let mut ax3 = GpAx3::new(p, a, &ax).unwrap_or_else(|_| {
-        GpAx3::from_point_dir(p, a).unwrap_or_else(|_| {
-            GpAx3::new(
-                GpPnt::zero(),
-                GpDir::new(0.0, 0.0, 1.0).expect("Z"),
-                &GpDir::new(1.0, 0.0, 0.0).expect("X"),
-            )
-            .expect("std Ax3")
-        })
-    });
+    let mut ax3 = GpAx3::new(p, a, &ax).map_err(|_| BinSurfaceError::BadGeometry)?;
     if ay.dot_cross(&a, &ax) < 0.0 {
         ax3.y_reverse();
     }

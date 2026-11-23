@@ -96,9 +96,6 @@ impl Default for ShapeFixShapeModes {
 
 impl ShapeFixShapeModes {
     pub fn from_parameters(parameters: &ShapeFixParameters) -> Self {
-        let mut parameters = parameters.clone();
-        parameters.apply_dogs_sf_off();
-        let parameters = &parameters;
         Self {
             fix_solid_mode: parameters.fix_solid_mode,
             fix_shell_mode: parameters.fix_free_shell_mode,
@@ -192,9 +189,6 @@ impl Default for ShapeFixSolidModes {
 
 impl ShapeFixSolidModes {
     pub fn from_parameters(parameters: &ShapeFixParameters) -> Self {
-        let mut parameters = parameters.clone();
-        parameters.apply_dogs_sf_off();
-        let parameters = &parameters;
         Self {
             fix_shell_mode: parameters.fix_shell_mode,
             fix_shell_orientation_mode: parameters.fix_shell_orientation_mode,
@@ -247,9 +241,6 @@ impl Default for ShapeFixShellModes {
 
 impl ShapeFixShellModes {
     pub fn from_parameters(parameters: &ShapeFixParameters) -> Self {
-        let mut parameters = parameters.clone();
-        parameters.apply_dogs_sf_off();
-        let parameters = &parameters;
         Self {
             fix_face_mode: parameters.fix_face_mode,
             fix_orientation_mode: parameters.fix_face_orientation_mode,

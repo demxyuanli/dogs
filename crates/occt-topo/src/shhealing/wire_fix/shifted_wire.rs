@@ -320,12 +320,6 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
     if du == 0.0 && dv == 0.0 {
         return FixShiftedOutcome { ok: true, status };
     }
-    // Probe: `DOGS_SF_OFF=shifted2` skips the whole-wire period shift
-    // (`cxx:2106-2124`) so the cascade after junction-only DONE1 can be bisected
-    // against the OCCT E count.
-    if crate::shhealing::ShapeFixParameters::dogs_sf_off_has("shifted2") {
-        return FixShiftedOutcome { ok: true, status };
-    }
     // `cxx:2111-2124`: walk `sbwdOring` (the unfiltered WireData), not the
     // filtered `sbwd` used by the junction pass. WireData manifold order is
     // [`stored_manifold_edges`]; `edges_of_wire` alone does not reverse a

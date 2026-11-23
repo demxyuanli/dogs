@@ -295,7 +295,10 @@ impl ShapeSetGeomHooks for BRepGeomHooks<'_> {
     fn read_geometry<I: Iterator<Item = String>>(
         &mut self,
         tokens: &mut std::iter::Peekable<I>,
+        format_nb: i32,
     ) {
+        // Prefer the file version from `read_with` over the hooks snapshot
+        // taken before the banner was parsed (`A-17` / audit).
         read_geometry_tables(
             tokens,
             self.curves2d,
@@ -304,7 +307,7 @@ impl ShapeSetGeomHooks for BRepGeomHooks<'_> {
             self.polygons3d,
             self.pots,
             self.triangulations,
-            self.format_nb,
+            format_nb,
         );
     }
 

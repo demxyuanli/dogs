@@ -176,8 +176,10 @@ pub fn write_curve(c: &dyn Curve, out: &mut BinOStream) {
         write_bspline(bs, out);
         return;
     }
-    // UNPORTED: throw UNKNOWN CURVE TYPE — emit tag 0 as soft fail for dump.
-    out.write_byte(0);
+    // `BinTools_CurveSet.cxx:307-309`: `throw Standard_Failure("UNKNOWN CURVE TYPE")`.
+    // Never emit tag 0 — that would let Read treat the record as an empty curve.
+    let _ = out;
+    panic!("UNKNOWN CURVE TYPE");
 }
 
 /// `BinTools_CurveSet::ReadCurve`.
@@ -319,7 +321,7 @@ fn read_dir(is: &mut BinIStream<'_>) -> Result<GpDir, BinCurveError> {
     let x = is.read_real()?;
     let y = is.read_real()?;
     let z = is.read_real()?;
-    Ok(GpDir::new(x, y, z).unwrap_or_else(|_| GpDir::new(1.0, 0.0, 0.0).unwrap()))
+    GpDir::new(x, y, z).map_err(|_| BinCurveError::BadGeometry)
 }
 
 fn read_line(is: &mut BinIStream<'_>) -> Result<GeomLine, BinCurveError> {
@@ -333,7 +335,7 @@ fn read_ax2(is: &mut BinIStream<'_>) -> Result<GpAx2, BinCurveError> {
     let a = read_dir(is)?;
     let ax = read_dir(is)?;
     let _ay = read_dir(is)?;
-    Ok(GpAx2::new(p, a, ax).unwrap_or_else(|_| GpAx2::standard()))
+    GpAx2::new(p, a, ax).map_err(|_| BinCurveError::BadGeometry)
 }
 
 fn read_circle(is: &mut BinIStream<'_>) -> Result<GeomCircle, BinCurveError> {

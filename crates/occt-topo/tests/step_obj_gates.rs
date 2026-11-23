@@ -26,13 +26,31 @@ struct Case {
 }
 
 /// Read + export every model exactly once for the whole test binary.
+///
+/// Emits per-model progress on stderr: the OnceLock init is the long pole
+/// (~minutes for 23 STEP files) and previously printed nothing until the first
+/// gate assertion, which made a mid-run kill look like a hang with empty logs.
+/// Do **not** wrap this binary in `rtk cargo test` (failures-only filters all
+/// progress); use plain `cargo test --test step_obj_gates -- --nocapture`.
 fn cases() -> &'static [Case] {
     static CASES: OnceLock<Vec<Case>> = OnceLock::new();
     CASES.get_or_init(|| {
-        MODELS
+        use std::io::Write;
+        use std::time::Instant;
+        let n = MODELS.len();
+        let wall = Instant::now();
+        eprintln!("[step_obj_gates] exporting {n} STEP models (shared OnceLock) ...");
+        let _ = std::io::stderr().flush();
+        let out: Vec<Case> = MODELS
             .iter()
-            .map(|m| {
+            .enumerate()
+            .map(|(i, m)| {
+                eprint!("[step_obj_gates]   [{}/{}] {} ... ", i + 1, n, m.step);
+                let _ = std::io::stderr().flush();
+                let t0 = Instant::now();
                 let (obj, mtl) = export(m.step);
+                eprintln!("{:.1}s", t0.elapsed().as_secs_f64());
+                let _ = std::io::stderr().flush();
                 Case {
                     step: m.step,
                     bbox_tol: m.bbox_tol,
@@ -42,7 +60,13 @@ fn cases() -> &'static [Case] {
                     reference: occ_text(m.occ),
                 }
             })
-            .collect()
+            .collect();
+        eprintln!(
+            "[step_obj_gates] export done in {:.1}s",
+            wall.elapsed().as_secs_f64()
+        );
+        let _ = std::io::stderr().flush();
+        out
     })
 }
 

@@ -169,9 +169,7 @@ fn convert_one(src: &Path, dst: &Path) -> Result<(), String> {
             Ok(())
         }
         ("brep", "step" | "stp") => {
-            let shape = read_brep_file(src)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "BREP read returned None".to_string())?;
+            let shape = read_brep_file(src).map_err(|e| e.to_string())?;
             let text = write_shape_step(&shape);
             fs::write(dst, text).map_err(|e| e.to_string())?;
             println!(
@@ -229,7 +227,7 @@ fn roundtrip_one(step: &Path) -> Result<RoundtripReport, String> {
     // STEP -> ASCII BREP -> shape
     let ascii = write_shape_to_string(&shape0);
     let from_ascii = read_shape_from_string(&ascii)
-        .ok_or_else(|| format!("ascii BREP Read None (write {} bytes)", ascii.len()))?;
+        .map_err(|e| format!("ascii BREP Read {e} (write {} bytes)", ascii.len()))?;
     let ca = rust_counts(&from_ascii);
     if ca != c0 {
         return Err(format!(

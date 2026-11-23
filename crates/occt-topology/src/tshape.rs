@@ -285,6 +285,10 @@ pub struct FaceGeomCore {
     pub surface: Option<Arc<dyn Surface>>,
     pub tolerance: f64,
     pub natural_restriction: bool,
+    /// `BRep_TFace::myLocation` (`BRep_TFace.hxx:65-68` / `:142`): location of
+    /// the surface relative to the face shape. `BRep_Tool::Surface(F, L)`
+    /// returns `L = F.Location() * TF->Location()` (`BRep_Tool.cxx:110-113`).
+    pub location: TopLocLocation,
     /// `BRep_TFace::myTriangulations` (`BRep_TFace.hxx:139`): every
     /// triangulation attached to the face, in insertion order. A face built by
     /// meshing holds one; a glTF "proxy" face also holds one while carrying no
@@ -300,12 +304,13 @@ pub struct FaceGeomCore {
 impl Default for FaceGeomCore {
     fn default() -> Self {
         // `BRep_TFace::BRep_TFace()` (`BRep_TFace.cxx:29-30`): tolerance
-        // `RealEpsilon()`, no surface, `myNaturalRestriction` false; the
-        // triangulation list and the active handle start empty.
+        // `RealEpsilon()`, no surface, identity location, `myNaturalRestriction`
+        // false; the triangulation list and the active handle start empty.
         Self {
             surface: None,
             tolerance: occt_core::precision::REAL_EPSILON,
             natural_restriction: false,
+            location: TopLocLocation::identity(),
             triangulations: Vec::new(),
             active_triangulation: None,
         }
@@ -318,6 +323,7 @@ impl fmt::Debug for FaceGeomCore {
             .field("has_surface", &self.surface.is_some())
             .field("tolerance", &self.tolerance)
             .field("natural_restriction", &self.natural_restriction)
+            .field("location_identity", &self.location.is_identity())
             .field("triangulations", &self.triangulations.len())
             .field("active_triangulation", &self.active_triangulation)
             .finish()

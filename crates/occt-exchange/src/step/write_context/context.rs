@@ -3,7 +3,9 @@ use super::super::*;
 
 use super::bspline_convert::{bounded_bspline_of_curve, bounded_bspline_surface, curve_to_bspline};
 use crate::step::control::actor_write::helpers::StepGeomItem;
-use crate::step::control::write_params::StepDataFactors;
+use crate::step::control::write_params::{
+    write_unit_length_mm, StepDataFactors, StepWriteParams,
+};
 use crate::step::geom_to_step::{
     length_scale, prepare_pcurve_for_step, radian_to_degree, rectangular_trimmed_uv_scale,
     MakeCurve2d,
@@ -15,6 +17,35 @@ use occt_topo::topo_tools::{explorer_shapes, is_same};
 
 use super::surface_params::children_of_type;
 
+/// Length unit entity for `WriteUnit` (`UnitContext.cxx:81-151`).
+fn emit_length_unit(w: &mut StepWriter, write_unit: i32) -> usize {
+    match write_unit {
+        6 => w.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.))".into()),
+        7 => w.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.METRE.))".into()),
+        9 => w.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MICRO.,.METRE.))".into()),
+        10 => w.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.))".into()),
+        1 | 4 | 5 | 8 | 11 => {
+            let (name, scale) = match write_unit {
+                1 => ("INCH", 25.4),
+                4 => ("FOOT", 304.8),
+                5 => ("MILE", 1_609_344.0),
+                8 => ("MIL", 0.0254),
+                _ => ("MICROINCH", 0.0000254),
+            };
+            let si_base =
+                w.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))".into());
+            let dim = w.emit("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)".into());
+            let measure = w.emit(format!(
+                "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({scale}),#{si_base})"
+            ));
+            w.emit(format!(
+                "(CONVERSION_BASED_UNIT('{name}',#{dim},#{measure}) LENGTH_UNIT() NAMED_UNIT(#{dim}))"
+            ))
+        }
+        // 2 = MM (default)
+        _ => w.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))".into()),
+    }
+}
 
 /// Internal writer state: the entity writer plus identity maps so shared
 /// vertices/edges/curves are emitted exactly once.
@@ -58,6 +89,12 @@ impl WriteCtx {
     /// `ContextTool::AddAPD` (AP214): application string, product contexts,
     /// and a unit-bearing geom representation context complex.
     pub(crate) fn new() -> Self {
+        let params = StepWriteParams::from_statics();
+        Self::with_params(&params)
+    }
+
+    /// `STEPConstruct_UnitContext::Init` scaffolding (`cxx:61-191`).
+    pub(crate) fn with_params(params: &StepWriteParams) -> Self {
         let mut w = StepWriter::new();
         // `STEPConstruct_ContextTool.cxx` AP214 application name (schema 4).
         let app_ctx = w.emit(
@@ -68,22 +105,25 @@ impl WriteCtx {
         let def_ctx = w.emit(format!(
             "PRODUCT_DEFINITION_CONTEXT('part definition',#{prod_ctx},'design')"
         ));
-        // OCCT / AP214 unit complex (`data/Cylinder.step`): LENGTH_UNIT ∧
-        // NAMED_UNIT(*) ∧ SI_UNIT(.MILLI.,.METRE.) — cascade unit is mm, so
-        // LengthFactor = 1 on read. Bare SI_UNIT($,.METRE.) yields factor 1000
-        // and inflates CARTESIAN_POINT / radius OwnParams on round-trip.
-        // GEOMETRIC_REPRESENTATION_CONTEXT carries only the dimension (3);
-        // context id/type live on REPRESENTATION_CONTEXT.
-        let len_unit = w.emit(
-            "(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))".into(),
-        );
+        let len_unit = emit_length_unit(&mut w, params.write_unit);
         let ang_unit = w.emit(
             "(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))".into(),
         );
+        let sol_unit = w.emit(
+            "(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())".into(),
+        );
+        let lf = write_unit_length_mm(params.write_unit);
+        let unc_val = params.write_precision_val / if lf > 0.0 { lf } else { 1.0 };
+        let unc = w.emit(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({unc_val}),#{len_unit},\
+             'distance_accuracy_value','confusion accuracy')"
+        ));
+        // `data/Cylinder.step:135-143`.
         let geom_ctx = w.emit(format!(
             "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len_unit},#{ang_unit})) \
-             REPRESENTATION_CONTEXT('',''))"
+             GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc})) \
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len_unit},#{ang_unit},#{sol_unit})) \
+             REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
         ));
         Self {
             w,
@@ -98,7 +138,7 @@ impl WriteCtx {
             def_ctx,
             apd_emitted: false,
             splines: false,
-            write_scaling_trsf: false,
+            write_scaling_trsf: params.write_scaling_trsf,
             pcurve_mode: 1,
             current_face: None,
         }

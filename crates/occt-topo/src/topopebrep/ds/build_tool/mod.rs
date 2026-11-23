@@ -296,6 +296,7 @@ impl BuildTool {
                 surface: su,
                 tolerance,
                 natural_restriction,
+                location: reg.face_surface_location(f),
             },
         );
     }

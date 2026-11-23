@@ -18,7 +18,7 @@
 //! So [`ShapeFixFaceModes::default`] and [`ShapeFixFaceModes::reader`] are the
 //! same set; `reader` exists only to state where the values come from.
 
-use crate::shhealing::wire_fix::{need_fix, FIX, FIX_OR_NOT, NOT_FIX};
+use crate::shhealing::wire_fix::{need_fix, FIX, FIX_OR_NOT};
 use crate::shhealing::ShapeFixParameters;
 
 /// The `ShapeFix_Face` mode set (`ShapeFix_Face.hxx:285-295`).
@@ -78,10 +78,9 @@ impl Default for ShapeFixFaceModes {
 
 impl ShapeFixFaceModes {
     pub fn from_parameters(parameters: &ShapeFixParameters) -> Self {
-        let mut parameters = parameters.clone();
-        parameters.apply_dogs_sf_off();
-        let parameters = &parameters;
-        let mut modes = Self {
+        // `myFixPeriodicDegenerated` is not a DE key; ClearModes leaves FIX_OR_NOT
+        // (`ShapeFix_Face.cxx:144`).
+        Self {
             fix_wire_mode: parameters.fix_wire_mode,
             fix_orientation_mode: parameters.fix_orientation_mode,
             fix_add_natural_bound_mode: parameters.fix_add_natural_bound_mode,
@@ -93,11 +92,7 @@ impl ShapeFixFaceModes {
             fix_split_face_mode: parameters.fix_split_face_mode,
             auto_correct_precision_mode: parameters.auto_correct_precision_mode,
             fix_periodic_degenerated: FIX_OR_NOT,
-        };
-        if ShapeFixParameters::dogs_sf_off_has("periodic") {
-            modes.fix_periodic_degenerated = NOT_FIX;
         }
-        modes
     }
 
     /// The mode set `ShapeProcess_OperLibrary::fixshape` produces on the

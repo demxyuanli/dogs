@@ -12,6 +12,29 @@ use crate::transfer::process::TransientProcess;
 
 use super::ActorRead;
 
+/// Complex SRRWT: `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` member present.
+fn srr_members_have_transformation(
+    actor: &ActorRead,
+    tp: &TransientProcess,
+    srr: EntityId,
+) -> bool {
+    let Some(model) = tp.model().or_else(|| actor.model()) else {
+        return false;
+    };
+    let Some(step) = model.as_any().downcast_ref::<StepInterfaceModel>() else {
+        return false;
+    };
+    let Some(fid) = step.file_id(srr) else {
+        return false;
+    };
+    let Some(rec) = step.records.get(&fid) else {
+        return false;
+    };
+    rec.members
+        .iter()
+        .any(|(n, _)| n.contains("WITH_TRANSFORMATION"))
+}
+
 /// `ComputeTransformation` (`cxx:2408-2490`).
 pub(crate) fn compute_transformation(
     actor: &ActorRead,
@@ -113,11 +136,15 @@ pub(crate) fn compute_srrwt(
     factors: &StepDataFactors,
 ) -> Option<GpTrsf> {
     let ty = actor.type_name(tp, srr).to_ascii_uppercase();
+    let members_srrwt = srr_members_have_transformation(actor, tp, srr);
     if !ty.contains("WITH_TRANSFORMATION")
         && !ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
         && !ty.contains("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+        && !members_srrwt
     {
         // DeclareAndCast SRRWT fails when the relationship has no operator.
+        // Complex AND instances often have empty `type_name` with the
+        // `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` member only.
         return None;
     }
 

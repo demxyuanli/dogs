@@ -183,6 +183,11 @@ impl BRepTool {
         GeometryRegistry::global().face_surface(&f.0)
     }
 
+    /// `BRep_TFace::Location()` — surface location relative to the face shape.
+    pub fn face_surface_location(f: &Face) -> TopLocLocation {
+        GeometryRegistry::global().face_surface_location(&f.0)
+    }
+
     /// Face tolerance -- `BRep_Tool::Tolerance(Face)` (`BRep_Tool.cxx:137-150`),
     /// `BRep_TFace::Tolerance()` raised to `Precision::Confusion()`.
     pub fn face_tolerance(f: &Face) -> f64 {

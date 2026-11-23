@@ -53,11 +53,21 @@ impl BRepTool {
         Some(Arc::from(geom.curve.transformed(&loc.transformation())))
     }
 
-    /// World-coordinate face surface: the registered local surface transformed
-    /// by the face's location.
+    /// World-coordinate face surface: local surface transformed by
+    /// `F.Location() * TF->Location()` (`BRep_Tool.cxx:123-133`).
     pub fn face_surface_world(f: &Face) -> Option<Arc<dyn Surface>> {
-        let t = f.0.location().transformation();
-        Self::face_surface(f).map(|s| Arc::from(s.transformed(&t)))
+        let abs = f
+            .0
+            .location()
+            .multiplied(&GeometryRegistry::global().face_surface_location(&f.0));
+        let t = abs.transformation();
+        Self::face_surface(f).map(|s| {
+            if abs.is_identity() {
+                s
+            } else {
+                Arc::from(s.transformed(&t))
+            }
+        })
     }
 
     /// World-coordinate face UV bounds (from the transformed surface).

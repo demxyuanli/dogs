@@ -136,7 +136,8 @@ fn finish_grid(
     let mut grid = CompositeSurface::new();
     grid.init_joints(patches, u_joints, v_joints);
     let mut shell = ComposeShell::new();
-    shell.init(grid, face, CONFUSION);
+    let loc = face.0.location().clone();
+    shell.init(grid, &loc, face, CONFUSION);
     let _ = shell.perform();
     let Some(shape) = shell.result().cloned() else {
         return Err("ShapeUpgrade_FaceDivide::SplitSurface: ShapeUpgrade_FaceDivide.cxx:193".into());

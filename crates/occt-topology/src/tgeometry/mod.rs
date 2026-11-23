@@ -169,6 +169,8 @@ pub struct FaceGeom {
     pub surface: Arc<dyn Surface>,
     pub tolerance: f64,
     pub natural_restriction: bool,
+    /// `BRep_TFace::myLocation` — surface location relative to the face.
+    pub location: occt_core::toploc::TopLocLocation,
 }
 
 impl FaceGeom {
@@ -185,6 +187,7 @@ impl FaceGeom {
             surface,
             tolerance: occt_core::precision::REAL_EPSILON,
             natural_restriction: false,
+            location: occt_core::toploc::TopLocLocation::identity(),
         }
     }
     pub fn surface(&self) -> Arc<dyn Surface> {

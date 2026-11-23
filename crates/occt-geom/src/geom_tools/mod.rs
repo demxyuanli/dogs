@@ -7,6 +7,7 @@ mod curve2d_set;
 mod curve_set;
 mod get_real;
 mod surface_set;
+mod undefined_type_handler;
 
 pub use curve2d_set::{print_curve2d, read_curve2d, Curve2dSet};
 pub use curve_set::{print_curve, read_curve, CurveSet};
@@ -15,3 +16,7 @@ pub use get_real::{
     write_pnt2d, write_real,
 };
 pub use surface_set::{print_surface, read_surface, SurfaceSet};
+pub use undefined_type_handler::{
+    get_undefined_type_handler, set_undefined_type_handler, DefaultUndefinedTypeHandler,
+    UndefinedTypeHandler,
+};

@@ -183,11 +183,18 @@ impl ComposeShell {
         &mut self.transfer_param_tool
     }
 
-    /// Init(Grid, L, Face, Prec) (`cxx:96-202`). `L` is the location from
-    /// `BRep_Tool::Surface(face, L)` (`FaceDivide.cxx:114-116`); stored as
-    /// `myLoc` (`cxx:162`) for `MakeFace(..., myLoc, ...)`.
-    pub fn init(&mut self, grid: CompositeSurface, face: &Face, prec: f64) {
-        self.loc = face.0.location().clone();
+    /// Init(Grid, L, Face, Prec) (`cxx:96-202`). `L` is stored as `myLoc`
+    /// (`cxx:162`) for `MakeFace(..., myLoc, ...)`. Callers must pass the
+    /// same `L` OCCT would: FaceDivide uses `BRep_Tool::Surface(face, L)`;
+    /// FixMissingSeam passes an empty (identity) location
+    /// (`ShapeFix_Face.cxx:2254`).
+    pub fn init(
+        &mut self,
+        grid: CompositeSurface,
+        loc: &TopLocLocation,
+        face: &Face,
+        prec: f64,
+    ) {
         self.u_closed = grid.is_u_closed();
         self.v_closed = grid.is_v_closed();
         self.u_period = grid.u_joint_value(grid.nb_u_patches() + 1) - grid.u_joint_value(1);
@@ -251,6 +258,9 @@ impl ComposeShell {
                 }
             }
         }
+        // `cxx:162`: `myLoc = L` — the Init argument, not the temporary
+        // location from `BRep_Tool::Surface(Face, myLoc)` used above.
+        self.loc = loc.clone();
         // cxx:163-167: `myFace` is always the FORWARD view of the input face
         // ("for correct dealing with seams"); the input orientation is kept in
         // `myOrient` and re-applied to the result (`cxx:251`). Every internal

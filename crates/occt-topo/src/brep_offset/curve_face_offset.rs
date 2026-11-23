@@ -637,8 +637,15 @@ pub fn offset_face(face: &Face, distance: f64) -> Result<Face, String> {
         }
     }
     {
+        // Offset path is not STEP CheckPCurves: missing pcurves must still be
+        // projected (`ShapeFix_Edge::FixAddPCurve`, `cxx:517-534`). Then run the
+        // range / XSAlgo CheckPCurve arm that `check_pcurves_and_shift` owns.
+        let mut sfe = crate::shhealing::ShapeFixEdge::new();
         let mut ws = wires_of_face(&face_out);
         for w in ws.iter_mut() {
+            for e in edges_of_wire(w) {
+                let _ = sfe.fix_add_pcurve(&e, &face_out.0);
+            }
             crate::shhealing::check_pcurves_and_shift(
                 w,
                 &face_out,

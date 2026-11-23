@@ -1,6 +1,6 @@
 //! WriteGeometry for BRepTools_ShapeSet (OCCT 8.0.1).
 
-use occt_core::toploc::{LocationSet, TopLocLocation};
+use occt_core::toploc::LocationSet;
 use occt_geom::geom_tools::{write_real, Curve2dSet, CurveSet, SurfaceSet};
 use occt_topology::abs::ShapeType;
 use occt_topology::brep_tool::BRepTool;
@@ -224,8 +224,35 @@ fn write_edge_geom(
             out.push(' ');
             write_real(last, out);
             out.push('\n');
-            // UV Points only for FormatVersion 2 (`cxx:621-636`).
-            let _ = format_nb;
+            // UV Points only for FormatVersion 2 (`cxx:681-696`).
+            // Closed → `UVPoints2` (pcurve2 D0); else → `UVPoints` (pcurve D0),
+            // matching `BRep_CurveOnSurface::Update` / `CurveOnClosedSurface::Update`.
+            if format_nb == 2 {
+                use occt_core::precision::Precision;
+                let pc_uv = if closed && pcs.len() >= 2 {
+                    &pcs[1]
+                } else {
+                    &pcs[0]
+                };
+                let pf = if Precision::is_negative_infinite(first) {
+                    occt_core::gp::GpPnt2d::new(0.0, 0.0)
+                } else {
+                    pc_uv.d0(first)
+                };
+                let pl = if Precision::is_positive_infinite(last) {
+                    occt_core::gp::GpPnt2d::new(0.0, 0.0)
+                } else {
+                    pc_uv.d0(last)
+                };
+                write_real(pf.x(), out);
+                out.push(' ');
+                write_real(pf.y(), out);
+                out.push(' ');
+                write_real(pl.x(), out);
+                out.push(' ');
+                write_real(pl.y(), out);
+                out.push('\n');
+            }
         }
     }
 
@@ -315,9 +342,10 @@ fn write_face_geom(
         out.push(' ');
         out.push_str(&surfaces.index(&surf).unwrap_or(0).to_string());
         out.push(' ');
+        // `cxx:763`: `Locations().Index(TF->Location())`.
         out.push_str(
             &locations
-                .index(&TopLocLocation::identity())
+                .index(&reg.face_surface_location(&f.0))
                 .unwrap_or(0)
                 .to_string(),
         );

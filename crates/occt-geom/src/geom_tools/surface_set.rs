@@ -39,9 +39,12 @@ const RECTANGULAR: i32 = 10;
 const OFFSET: i32 = 11;
 
 /// Indexed set of surfaces (`GeomTools_SurfaceSet`).
+///
+/// Null slots preserve 1-based indices after a failed `ReadSurface`
+/// (`GeomTools_SurfaceSet.cxx` unconditional `myMap.Add`).
 #[derive(Default, Clone)]
 pub struct SurfaceSet {
-    surfaces: Vec<Arc<dyn Surface>>,
+    surfaces: Vec<Option<Arc<dyn Surface>>>,
 }
 
 impl SurfaceSet {
@@ -57,7 +60,12 @@ impl SurfaceSet {
         if let Some(i) = self.index(&s) {
             return i;
         }
-        self.surfaces.push(s);
+        self.surfaces.push(Some(s));
+        self.surfaces.len()
+    }
+
+    pub fn add_null(&mut self) -> usize {
+        self.surfaces.push(None);
         self.surfaces.len()
     }
 
@@ -65,13 +73,13 @@ impl SurfaceSet {
         if i == 0 {
             return None;
         }
-        self.surfaces.get(i - 1).cloned()
+        self.surfaces.get(i - 1).and_then(|s| s.clone())
     }
 
     pub fn index(&self, s: &Arc<dyn Surface>) -> Option<usize> {
         self.surfaces
             .iter()
-            .position(|x| Arc::ptr_eq(x, s))
+            .position(|x| matches!(x, Some(y) if Arc::ptr_eq(y, s)))
             .map(|p| p + 1)
     }
 
@@ -85,7 +93,10 @@ impl SurfaceSet {
         out.push_str(&self.surfaces.len().to_string());
         out.push('\n');
         for s in &self.surfaces {
-            print_surface(s.as_ref(), out, true);
+            match s {
+                Some(s) => print_surface(s.as_ref(), out, true),
+                None => out.push_str("0\n"),
+            }
         }
     }
 
@@ -101,8 +112,9 @@ impl SurfaceSet {
         }
         let nb = get_real(&mut tokens) as i32;
         for _ in 0..nb {
-            if let Some(s) = read_surface(&mut tokens) {
-                self.surfaces.push(s);
+            match read_surface(&mut tokens) {
+                Some(s) => self.surfaces.push(Some(s)),
+                None => self.surfaces.push(None),
             }
         }
     }
@@ -154,27 +166,23 @@ pub fn print_surface(s: &dyn Surface, out: &mut String, compact: bool) {
         print_bspline(&b, out, compact);
         return;
     }
-    if compact {
-        out.push_str("0\n");
-    } else {
-        out.push_str("***** Unknown Surface ********\n");
-    }
+    super::get_undefined_type_handler().print_surface(s, out, compact);
 }
 
 /// `GeomTools_SurfaceSet::ReadSurface` (`cxx:915-1010`).
 pub fn read_surface(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn Surface>> {
     let stype = get_real(tokens) as i32;
     match stype {
-        PLANE => Some(Arc::new(GeomPlane::new(GpPln::new(read_ax3(tokens))))),
+        PLANE => Some(Arc::new(GeomPlane::new(GpPln::new(read_ax3(tokens)?)))),
         CYLINDER => {
-            let a = read_ax3(tokens);
+            let a = read_ax3(tokens)?;
             let r = get_real(tokens);
             GpCylinder::new(a, r)
                 .ok()
                 .map(|c| Arc::new(GeomCylinder::new(c)) as Arc<dyn Surface>)
         }
         CONE => {
-            let a = read_ax3(tokens);
+            let a = read_ax3(tokens)?;
             let r = get_real(tokens);
             let ang = get_real(tokens);
             GpCone::new(a, r, ang)
@@ -182,14 +190,14 @@ pub fn read_surface(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn 
                 .map(|c| Arc::new(GeomCone::new(c)) as Arc<dyn Surface>)
         }
         SPHERE => {
-            let a = read_ax3(tokens);
+            let a = read_ax3(tokens)?;
             let r = get_real(tokens);
             GpSphere::new(a, r)
                 .ok()
                 .map(|s| Arc::new(GeomSphere::new(s)) as Arc<dyn Surface>)
         }
         TORUS => {
-            let a = read_ax3(tokens);
+            let a = read_ax3(tokens)?;
             let r1 = get_real(tokens);
             let r2 = get_real(tokens);
             GpTorus::new(a, r1, r2)
@@ -197,13 +205,13 @@ pub fn read_surface(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn 
                 .map(|t| Arc::new(GeomTorus::new(t)) as Arc<dyn Surface>)
         }
         LINEAREXTRUSION => {
-            let d = read_dir(tokens);
+            let d = read_dir(tokens)?;
             let c = read_curve(tokens)?;
             Some(Arc::new(GeomSurfaceOfLinearExtrusion::new(c, d)))
         }
         REVOLUTION => {
             let p = read_pnt(tokens);
-            let d = read_dir(tokens);
+            let d = read_dir(tokens)?;
             let c = read_curve(tokens)?;
             Some(Arc::new(GeomSurfaceOfRevolution::new(
                 c,
@@ -227,30 +235,21 @@ pub fn read_surface(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn 
         }
         BEZIER => read_bezier(tokens).map(|s| Arc::new(s) as Arc<dyn Surface>),
         BSPLINE => read_bspline(tokens).map(|s| Arc::new(s) as Arc<dyn Surface>),
-        _ => None,
+        _ => super::get_undefined_type_handler().read_surface(stype, tokens),
     }
 }
 
-fn read_ax3(tokens: &mut dyn Iterator<Item = String>) -> GpAx3 {
-    // `operator>>(gp_Ax3)` (`cxx:664-673`).
+fn read_ax3(tokens: &mut dyn Iterator<Item = String>) -> Option<GpAx3> {
+    // `operator>>(gp_Ax3)` (`cxx:664-673`) — ConstructionError → null surface.
     let p = read_pnt(tokens);
-    let a = read_dir(tokens);
-    let ax = read_dir(tokens);
-    let ay = read_dir(tokens);
-    let mut ax3 = GpAx3::new(p, a, &ax).unwrap_or_else(|_| {
-        GpAx3::from_point_dir(p, a).unwrap_or_else(|_| {
-            GpAx3::new(
-                GpPnt::zero(),
-                GpDir::new(0.0, 0.0, 1.0).expect("Z"),
-                &GpDir::new(1.0, 0.0, 0.0).expect("X"),
-            )
-            .expect("std Ax3")
-        })
-    });
+    let a = read_dir(tokens)?;
+    let ax = read_dir(tokens)?;
+    let ay = read_dir(tokens)?;
+    let mut ax3 = GpAx3::new(p, a, &ax).ok()?;
     if ay.dot_cross(&a, &ax) < 0.0 {
         ax3.y_reverse();
     }
-    ax3
+    Some(ax3)
 }
 
 fn print_ax3_frame(

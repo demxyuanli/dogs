@@ -1,8 +1,8 @@
 //! `BinTools_LocationSet` — binary location table (ASCII header + binary body).
 //! Source: `BinTools_LocationSet.cxx`.
 //!
-//! Write emits FirstPower `1` for compound links (same as ASCII `LocationSet`
-//! port; `TopLocLocation` does not retain non-unit powers).
+//! Per-link `FirstPower` is retained on [`TopLocLocation`] so Read of non-unit
+//! powers round-trips on Write (audit S-03).
 
 use occt_core::toploc::TopLocLocation;
 
@@ -34,8 +34,8 @@ impl BinLocationSet {
         }
         let mut n = l.clone();
         loop {
-            self.add_raw(&first_datum(&n));
-            n = next_location(&n);
+            self.add_raw(&n.first_datum());
+            n = n.next_location();
             if n.is_identity() {
                 break;
             }
@@ -86,8 +86,9 @@ impl BinLocationSet {
             out.write_byte(b);
         }
         for loc in &self.locs {
-            let next = next_location(loc);
-            let elementary = next.is_identity();
+            let next = loc.next_location();
+            let p = loc.first_power();
+            let elementary = next.is_identity() && p == 1;
             if elementary {
                 out.write_byte(1);
                 out.write_trsf(&loc.transformation());
@@ -95,11 +96,11 @@ impl BinLocationSet {
                 out.write_byte(2);
                 let mut cur = loc.clone();
                 loop {
-                    let d = first_datum(&cur);
+                    let d = cur.first_datum();
                     let idx = self.index(&d).unwrap_or(0) as i32;
                     out.write_integer(idx);
-                    out.write_integer(1); // FirstPower always 1 in the port
-                    cur = next_location(&cur);
+                    out.write_integer(cur.first_power());
+                    cur = cur.next_location();
                     if cur.is_identity() {
                         break;
                     }
@@ -131,8 +132,7 @@ impl BinLocationSet {
                 while l1 != 0 {
                     let p = read_i32(is)?;
                     let base = self.location(l1 as usize);
-                    let powered = powered_location(&base, p);
-                    acc = powered.multiplied(&acc);
+                    acc = base.powered(p).multiplied(&acc);
                     l1 = read_i32(is)?;
                 }
                 acc
@@ -171,38 +171,4 @@ impl std::error::Error for BinLocError {}
 
 fn read_i32(is: &mut BinIStream<'_>) -> Result<i32, BinLocError> {
     is.read_integer().map_err(|_| BinLocError::Eof)
-}
-
-fn first_datum(l: &TopLocLocation) -> TopLocLocation {
-    let transforms = l.elementary_transforms();
-    match transforms.first() {
-        Some(t) => TopLocLocation::composed(t, TopLocLocation::identity()),
-        None => TopLocLocation::identity(),
-    }
-}
-
-fn next_location(l: &TopLocLocation) -> TopLocLocation {
-    let transforms = l.elementary_transforms();
-    if transforms.len() <= 1 {
-        return TopLocLocation::identity();
-    }
-    let mut acc = TopLocLocation::identity();
-    for t in transforms.iter().skip(1).rev() {
-        acc = TopLocLocation::composed(t, acc);
-    }
-    acc
-}
-
-fn powered_location(l: &TopLocLocation, p: i32) -> TopLocLocation {
-    if p == 0 || l.is_identity() {
-        return TopLocLocation::identity();
-    }
-    if p == 1 {
-        return l.clone();
-    }
-    let mut t = l.transformation();
-    if t.power(p).is_err() {
-        return l.clone();
-    }
-    TopLocLocation::composed(&t, TopLocLocation::identity())
 }

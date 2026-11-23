@@ -38,10 +38,9 @@ pub fn write_dir(d: &GpDir, out: &mut String) {
     out.push(' ');
 }
 
-/// Compact real write — OCCT `ostream` with `precision(17)`.
+/// Compact real write — OCCT `ostream` with `precision(17)` + `defaultfloat`.
 pub fn write_real(v: f64, out: &mut String) {
-    // Match iostream at precision 17.
-    out.push_str(&format!("{:.17}", v));
+    out.push_str(&occt_core::format_ostream_real(v));
 }
 
 pub fn read_pnt(tokens: &mut dyn Iterator<Item = String>) -> GpPnt {
@@ -51,11 +50,14 @@ pub fn read_pnt(tokens: &mut dyn Iterator<Item = String>) -> GpPnt {
     GpPnt::new(x, y, z)
 }
 
-pub fn read_dir(tokens: &mut dyn Iterator<Item = String>) -> GpDir {
+/// `operator>>(gp_Dir)` (`GeomTools_CurveSet.cxx:682-689`): `D.SetCoord` throws
+/// `Standard_ConstructionError` on a near-zero vector. Port returns `None`
+/// so `ReadCurve` can catch-equivalent to a null handle (cxx:946-954).
+pub fn read_dir(tokens: &mut dyn Iterator<Item = String>) -> Option<GpDir> {
     let x = get_real(tokens);
     let y = get_real(tokens);
     let z = get_real(tokens);
-    GpDir::new(x, y, z).unwrap_or_else(|_| GpDir::new(1.0, 0.0, 0.0).expect("unit X"))
+    GpDir::new(x, y, z).ok()
 }
 
 /// Compact `gp_Pnt2d` write (`GeomTools_Curve2dSet.cxx`).
@@ -80,10 +82,11 @@ pub fn read_pnt2d(tokens: &mut dyn Iterator<Item = String>) -> GpPnt2d {
     GpPnt2d::new(x, y)
 }
 
-pub fn read_dir2d(tokens: &mut dyn Iterator<Item = String>) -> GpDir2d {
+/// 2D counterpart of [`read_dir`] — fail on near-zero instead of defaulting.
+pub fn read_dir2d(tokens: &mut dyn Iterator<Item = String>) -> Option<GpDir2d> {
     let x = get_real(tokens);
     let y = get_real(tokens);
-    GpDir2d::new(x, y).unwrap_or_else(|_| GpDir2d::default())
+    GpDir2d::new(x, y).ok()
 }
 
 /// Split an ASCII `.brep` geometry stream into whitespace tokens.

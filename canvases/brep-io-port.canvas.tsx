@@ -137,10 +137,10 @@ export default function BrepIoPort() {
       <TodoListCard todos={TASKS} />
 
       <Callout tone="neutral" title="Side notes">
-        Bezier/BSpline surface ASCII+binary IO landed. Parked: PolygonOnSurface stream IO;
-        default WithTriangles=true / binary V4 (audit A-04/A-05). Canonical OCCT:{" "}
+        Bezier/BSpline surface ASCII+binary IO landed. Parked: PolygonOnSurface stream IO.
+        A-04/A-05/A-06 green (WithTriangles default, binary V4, precision(17)). Canonical OCCT:{" "}
         <Code>D:\source\OCCT-src</Code> V8_0_1. Audit board:{" "}
-        <Code>canvases/occt-port-audit-2026-11-22.canvas.tsx</Code> revision a2.
+        <Code>canvases/occt-port-audit-2026-11-22.canvas.tsx</Code> revision a3.
       </Callout>
     </Stack>
   );

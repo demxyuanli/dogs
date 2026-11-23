@@ -17,12 +17,10 @@ impl<'a> Resolver<'a> {
                 if owned.is_some() {
                     if let Some(ctx) = self.current_heal_context() {
                         // Mirror `ShapeFixSolid::with_parameters`: shell + face +
-                        // wire modes all come from the DE bag (and `DOGS_SF_OFF`).
+                        // wire modes all come from the DE bag.
                         let params = &self.shape_fix_parameters;
                         let shell_modes =
                             occt_topo::shhealing::ShapeFixShellModes::from_parameters(params);
-                        // `DOGS_SF_OFF=heal` clears face+orientation; skip the
-                        // whole shell Perform so census is raw translate.
                         if shell_modes.need_fix_face() || shell_modes.need_fix_orientation() {
                             let mut fixer = occt_topo::shhealing::ShapeFixShell::new();
                             fixer.modes = shell_modes;
