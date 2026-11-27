@@ -107,6 +107,18 @@ fn verify_u_periodic_bspline(
     while v <= vmax {
         let p1 = s.d0(umin, v);
         let p2 = s.d0(umax, v);
+        if std::env::var("ZZ_UVB").is_ok() {
+            eprintln!(
+                "ZZUVB1 v={v:.17} sq={:.6e} p1=({:.9},{:.9},{:.9}) p2=({:.9},{:.9},{:.9})",
+                p1.square_distance(&p2),
+                p1.x(),
+                p1.y(),
+                p1.z(),
+                p2.x(),
+                p2.y(),
+                p2.z()
+            );
+        }
         if p1.square_distance(&p2) > tol2 {
             is_u_periodic = false;
             break;
@@ -142,6 +154,14 @@ fn verify_u_periodic_bspline(
         for an_ind in 0..nb_pnt {
             let p1 = s.d0(u[an_ind], v);
             let p2 = s.d0(upp[an_ind], v);
+            if std::env::var("ZZ_UVB").is_ok() {
+                eprintln!(
+                    "ZZUVB2 u={:.17} upp={:.17} sq={:.6e}",
+                    u[an_ind],
+                    upp[an_ind],
+                    p1.square_distance(&p2)
+                );
+            }
             if p1.square_distance(&p2) > tol2 {
                 is_u_periodic = false;
                 break;
@@ -267,6 +287,13 @@ pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b_par: &mut BndBox2d) {
             vmin,
             vmax,
         );
+        if std::env::var("ZZ_UVB").is_ok() {
+            eprintln!(
+                "ZZUVB bspl={} closed={} xmin={xmin:.17} umin={umin:.17} xmax={xmax:.17} umax={umax:.17} verified={is_u_periodic}",
+                surface_is_bspline(s),
+                s.is_u_closed()
+            );
+        }
         if !is_u_periodic {
             if xmin < umin && umin < xmax {
                 xmin = umin;

@@ -16,8 +16,8 @@ use occt_geom::Surface;
 use crate::geom_abs_curve_type::{curve_kind, GeomAbsCurveType};
 use crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType;
 
+use super::pl_intersection::mid_parameter;
 use super::trim_inf_surf::{u_trim, v_trim};
-
 /// `FUN_NewFirstLast(ga_ct, Fst, Lst, TrVal, NewFst, NewLst, NeedTr)`
 /// (`cxx:891-961`). Returns `NeedTr`; `NewFst` / `NewLst` start as
 /// `(Fst, Lst)`.
@@ -96,12 +96,15 @@ pub(crate) fn trim_both_surf(
 ) -> (Option<Arc<dyn Surface>>, Option<Arc<dyn Surface>>) {
     let (u1, u2) = s1.u_range();
     let (v1, v2) = s1.v_range();
-    let um1 = 0.5 * (u2 + u1);
-    let vm1 = 0.5 * (v2 + v1);
+    // `UM1 = 0.5 * (S1->LastUParameter() + S1->FirstUParameter())` etc.
+    // (`cxx:979-982`): [`mid_parameter`] keeps the OCCT midpoint of an
+    // unbounded range at `0` instead of NaN.
+    let um1 = mid_parameter(u1, u2);
+    let vm1 = mid_parameter(v1, v2);
     let (u1b, u2b) = s2.u_range();
     let (v1b, v2b) = s2.v_range();
-    let um2 = 0.5 * (u2b + u1b);
-    let vm2 = 0.5 * (v2b + v1b);
+    let um2 = mid_parameter(u1b, u2b);
+    let vm2 = mid_parameter(v1b, v2b);
 
     // `if (T1 != GeomAbs_OffsetSurface) gs1->VIso(VM1) / gs1->UIso(UM1); else`
     // the basis surface's (`cxx:983-996`).

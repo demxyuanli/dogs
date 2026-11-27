@@ -25,14 +25,10 @@ impl LeastSquare {
         self.nbp = ml.nb_p3d();
         let nb_p2d = self.nbp2d;
         let nb_p = self.nbp;
-        let mut mynb_p2d = nb_p2d;
-        let mut mynb_p = nb_p;
-        if nb_p2d == 0 {
-            mynb_p2d = 1;
-        }
-        if nb_p == 0 {
-            mynb_p = 1;
-        }
+        // `gxx:295-303` sizes a local `TabP` / `TabP2d` to at least one entry
+        // for the `ToolLine::Value` overloads. The port reads the tool's
+        // `Vec`s directly below, so that sizing has no counterpart here; the
+        // pole bundles keep the raw counts (`gxx:354`).
 
         self.deg = self.nbpoles - 1;
 
@@ -99,8 +95,8 @@ impl LeastSquare {
             }
         }
 
-        let mut pole1 = MultiPoint::with_size(mynb_p.max(0) as usize, mynb_p2d.max(0) as usize);
-        let mut pole_n = MultiPoint::with_size(mynb_p.max(0) as usize, mynb_p2d.max(0) as usize);
+        let mut pole1 = MultiPoint::with_size(nb_p.max(0) as usize, nb_p2d.max(0) as usize);
+        let mut pole_n = MultiPoint::with_size(nb_p.max(0) as usize, nb_p2d.max(0) as usize);
 
         if at_least_pass(self.first_constraint) {
             let mut i2 = 1;

@@ -157,29 +157,47 @@ pub(crate) fn wire_edges_explorer(wire: &Wire, face: &Face) -> Vec<Edge> {
     // `myMap` / `vmap` (`cxx:226-302`): `myMap(V)` is the list of edges whose
     // cumulated first vertex is `V`, appended in wire order; `vmap` keeps the
     // vertices met an odd number of times (the open ends of the wire).
-    let mut map: Vec<(usize, Vec<Edge>)> = Vec::new();
-    let mut vmap: Vec<(usize, Orientation)> = Vec::new();
+    let mut map: HashMap<usize, Vec<Edge>> = HashMap::new();
+    let mut vmap: HashMap<usize, (Orientation, usize)> = HashMap::new();
+    let mut vmap_order: Vec<(usize, usize)> = Vec::new();
+    let mut vmap_generation = 0usize;
     for e in &edges {
         let (v1, v2) = edge_oriented_ends(e);
         if let Some(v1) = v1 {
             let key = vertex_key(&v1);
-            match map.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, l)) => l.push(e.clone()),
-                None => map.push((key, vec![e.clone()])),
-            }
-            vmap_toggle(&mut vmap, key, Orientation::Forward);
+            map.entry(key).or_default().push(e.clone());
+            vmap_toggle(
+                &mut vmap,
+                &mut vmap_order,
+                &mut vmap_generation,
+                key,
+                Orientation::Forward,
+            );
         }
         if let Some(v2) = v2 {
-            vmap_toggle(&mut vmap, vertex_key(&v2), Orientation::Reversed);
+            vmap_toggle(
+                &mut vmap,
+                &mut vmap_order,
+                &mut vmap_generation,
+                vertex_key(&v2),
+                Orientation::Reversed,
+            );
         }
     }
 
     // First vertex (`cxx:303-373`): the wire's open end when it has one, else the
     // first vertex of the first edge.
     let first_key = if !vmap.is_empty() {
-        vmap.iter()
-            .find(|(_, o)| *o == Orientation::Forward)
-            .map(|(k, _)| *k)
+        vmap_order
+            .iter()
+            .find_map(|&(key, generation)| match vmap.get(&key) {
+                Some((Orientation::Forward, active_generation))
+                    if *active_generation == generation =>
+                {
+                    Some(key)
+                }
+                _ => None,
+            })
     } else {
         if let Some(e) = edges.iter().find(|e| {
             let (v1, v2) = edge_oriented_ends(e);
@@ -204,16 +222,15 @@ pub(crate) fn wire_edges_explorer(wire: &Wire, face: &Face) -> Vec<Edge> {
     let Some(first_key) = first_key else {
         bail!("no first vertex");
     };
-    let Some(entry) = map.iter_mut().find(|(k, _)| *k == first_key) else {
+    let Some(entry) = map.get_mut(&first_key) else {
         bail!("first vertex not in map");
     };
-    let mut out = vec![entry.1.remove(0)];
+    let mut out = vec![entry.remove(0)];
 
     while let Some(lv) = edge_oriented_ends(out.last().unwrap()).1 {
-        let Some(entry) = map.iter_mut().find(|(k, _)| *k == vertex_key(&lv)) else {
+        let Some(list) = map.get_mut(&vertex_key(&lv)) else {
             break;
         };
-        let list = &mut entry.1;
         if list.is_empty() {
             break;
         }
@@ -280,11 +297,19 @@ pub(super) fn same_vertex(a: &Vertex, b: &Vertex) -> bool {
 
 /// `vmap.Add` / `RemoveKey` (`BRepTools_WireExplorer.cxx:252-268`): the map
 /// compares shapes by `IsSame`, so a key added twice is removed again and only
-/// the last orientation written survives.
-pub(super) fn vmap_toggle(vmap: &mut Vec<(usize, Orientation)>, key: usize, ori: Orientation) {
-    if let Some(pos) = vmap.iter().position(|(k, _)| *k == key) {
-        vmap.remove(pos);
-    } else {
-        vmap.push((key, ori));
+/// the last orientation written survives. `order` preserves insertion order;
+/// generation tags make removed and later reinserted keys distinguishable
+/// without linear deletion from that vector.
+pub(super) fn vmap_toggle(
+    vmap: &mut HashMap<usize, (Orientation, usize)>,
+    order: &mut Vec<(usize, usize)>,
+    generation: &mut usize,
+    key: usize,
+    ori: Orientation,
+) {
+    if vmap.remove(&key).is_none() {
+        *generation += 1;
+        vmap.insert(key, (ori, *generation));
+        order.push((key, *generation));
     }
 }

@@ -8,9 +8,12 @@
 //! invariants of this port (Euler characteristic, count sanity, orientation
 //! statistics) and are **not** equivalent.
 //!
-//! ⚠️ [`StubAnalyzer::is_valid`] is a stub that always returns `true` and
-//! [`StubAnalyzer::check_geometry`] always returns [`ValidationReport::ok`]. **They must
-//! not be used as a validation gate** until the `BRepCheck_*` checks are ported.
+//! The actual `BRepCheck_Analyzer` port is `occt_topo::brep_check`
+//! (`BRepCheck_Analyzer::IsValid` / `Perform` and the per-type
+//! `BRepCheck_*` checks); this crate sits below it in the dependency graph and
+//! cannot call it. There is deliberately no always-true stand-in here: a
+//! facade that answers `true` regardless of the shape would be read as a
+//! validity gate (the opposite of `IsValid`).
 use crate::abs::{ShapeType, Orientation};
 use crate::shape::TopoShape;
 
@@ -133,27 +136,6 @@ pub fn validate_euler_characteristic(counts: (usize, usize, usize, usize)) -> i3
 /// Requires knowing it's a solid's boundary. Returns Ok if V-E+F == 2.
 pub fn is_closed_manifold(counts: (usize, usize, usize, usize)) -> bool {
     validate_euler_characteristic(counts) == 2
-}
-
-/// Simple BRepCheck_Analyzer-like wrapper.
-///
-/// **UNPORTED**: see the module header — this is a stub facade, not a port of
-/// `BRepCheck_Analyzer`.
-pub struct StubAnalyzer;
-
-impl StubAnalyzer {
-    pub fn new(_shape: &TopoShape, _children: &[TopoShape]) -> Self { Self }
-    /// **Always `true`** — not a validity check. OCCT's
-    /// `BRepCheck_Analyzer::IsValid` (`BRepCheck_Analyzer.cxx:458-478`) reports
-    /// `false` for any `BRepCheck_Status != BRepCheck_NoError`. Do not gate on
-    /// this value.
-    pub fn is_valid(&self) -> bool { true }
-    /// **Always [`ValidationReport::ok`]** — not a geometry check (OCCT's
-    /// `BRepCheck_Analyzer` fills `BRepCheck_*` results per sub-shape).
-    pub fn check_geometry(&self, _shape: &TopoShape, _children: &[TopoShape]) -> ValidationReport {
-        ValidationReport::ok()
-    }
-    pub fn shape_type_name(t: ShapeType) -> &'static str { t.to_str() }
 }
 
 /// Orientation consistency: count how many sub-shapes are reversed.

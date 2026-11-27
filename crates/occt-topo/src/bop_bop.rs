@@ -136,22 +136,26 @@ fn has_geometry(s: &TopoShape) -> bool {
     match s.shape_type() {
         // `:796-799`: `TopAbs_VERTEX` always has geometry (its point).
         ShapeType::Vertex => true,
-        // `:803-834`: any curve representation counts — `IsCurve3D()` with a
-        // non-null curve, `IsCurveOnSurface()`, `IsRegularity()`, a non-null
-        // `Polygon3D()`, `IsPolygonOnTriangulation()`, `IsPolygonOnSurface()`.
-        // UNPORTED: the three polygon arms — the port's `EdgeGeom` keeps no edge
-        // polygons (`tgeometry.rs`, `EdgeGeom`), so only curves/pcurves are seen.
+        // `:803-834`: any curve or polygon representation counts. The polygon
+        // representations live on TShape's EdgeGeomCore, not GeometryRegistry.
         ShapeType::Edge => {
             let has_pcurve = reg
                 .edge_geom(s)
                 .map(|g| !g.pcurves.is_empty())
                 .unwrap_or(false);
-            has_pcurve || BRepTool::edge_curve(&Edge(s.clone())).is_some()
+            let edge = Edge(s.clone());
+            let has_polygon = BRepTool::edge_polygon3d(&edge).is_some()
+                || !BRepTool::edge_polygons_on_triangulation(&edge).is_empty()
+                || s.tshape.read().unwrap().edge_core().is_some_and(|core| {
+                    !core.polygons_on_surface.is_empty() || !core.regularities.is_empty()
+                });
+            has_pcurve || has_polygon || BRepTool::edge_curve(&edge).is_some()
         }
         // `:838-851`: `Surface()` or `Triangulation()`.
-        // UNPORTED: the triangulation arm — the port has no shape→triangulation
-        // store reachable here, so only the surface is seen.
-        ShapeType::Face => reg.face_geom(s).is_some(),
+        ShapeType::Face => {
+            let face = Face(s.clone());
+            reg.face_geom(s).is_some() || BRepTool::face_triangulation(&face).is_some()
+        }
         // `:853`: wires / shells / solids / compounds carry no geometry of their
         // own — they are decided by their children through `Add`.
         _ => false,

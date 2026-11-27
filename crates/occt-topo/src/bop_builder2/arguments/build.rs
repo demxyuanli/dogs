@@ -138,9 +138,13 @@ impl BopBuilder {
     /// operation type is converted into the object/tool states and forwarded to
     /// [`BopBuilder::build_bop`].
     ///
-    /// UNPORTED: the `BOPAlgo_CUT21` (`TopAbs_IN`, `TopAbs_OUT`) and the
-    /// `default` (`TopAbs_UNKNOWN`, `TopAbs_UNKNOWN`) arms — [`BoolOp2`] has no
-    /// `Cut21`/`Unknown` variant (`crates/occt-topo/src/bop_builder2/data_access.rs:105`).
+    /// Every arm of the `BOPAlgo_Operation` switch is covered:
+    /// `FUSE` → `(Out, Out)`, `CUT` → `(Out, In)`, `COMMON` → `(In, In)` and
+    /// `CUT21` → `(In, Out)` ([`BoolOp2::states`],
+    /// `crates/occt-topo/src/bop_builder2/data_access.rs:137-140`). The
+    /// `default` arm of the reference (`TopAbs_UNKNOWN`, `TopAbs_UNKNOWN`) has
+    /// no [`BoolOp2`] variant; [`BoolOp2::from_states`] answers `None` for that
+    /// pair instead of inventing an operation.
     pub fn build_bop_operation(
         &mut self,
         objects: &[TopoShape],

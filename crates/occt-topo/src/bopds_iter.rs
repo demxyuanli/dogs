@@ -20,9 +20,8 @@ use crate::bopds_tools;
 /// vertices.
 ///
 /// `indices` holds *source* vertex indices (as built by
-/// `BOPAlgo_PaveFiller::RepeatIntersection`). The box-overlap test is done
-/// brute-force (mirroring [`BopdsIterator::prepare`]) rather than with the
-/// OCCT BVH tree — the semantics are identical.
+/// `BOPAlgo_PaveFiller::RepeatIntersection`). Box candidates are selected with
+/// the same AABB tree used by the regular iterator and OCCT's box tree.
 pub fn intersect_ext_pairs(ds: &BopdsDS, indices: &HashSet<usize>) -> Vec<Vec<(usize, usize)>> {
     let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); NB_INTERF_TYPES];
     if indices.is_empty() {
@@ -39,6 +38,19 @@ pub fn intersect_ext_pairs(ds: &BopdsDS, indices: &HashSet<usize>) -> Vec<Vec<(u
             ds.boxes[k].clone()
         }
     };
+    // OCCT builds a box tree from all interfering shapes and runs one query
+    // for each changed vertex. Keep the same-domain representative box for
+    // query indices, and each other shape's own box.
+    let mut tree = crate::bop_aabb_faces::AabbTree::new();
+    tree.set_size(n);
+    for i in 0..n {
+        let si = &ds.shape_infos[i];
+        if si.is_interfering() && si.kind != ShapeType::Solid {
+            tree.add(i, box_of(i, indices.contains(&i)));
+        }
+    }
+    tree.build();
+
     let mut fence: HashSet<(usize, usize)> = HashSet::new();
     for i in 0..n {
         let si = &ds.shape_infos[i];
@@ -52,7 +64,7 @@ pub fn intersect_ext_pairs(ds: &BopdsDS, indices: &HashSet<usize>) -> Vec<Vec<(u
             continue;
         }
         let box_i = box_of(i, true);
-        for j in 0..n {
+        for j in tree.select(&box_i) {
             if i == j {
                 continue;
             }
@@ -190,6 +202,20 @@ impl<'a> BopdsIterator<'a> {
         self.pos = 0;
         let Some(ds) = self.ds else { return };
         let n = ds.nb_source_shapes();
+        let mut tree = crate::bop_aabb_faces::AabbTree::new();
+        tree.set_size(n);
+        for i in 0..n {
+            let info = &ds.shape_infos[i];
+            let eligible = if self.self_intersection {
+                bopds_tools::is_interfering(info.kind)
+            } else {
+                bopds_tools::has_brep(info.kind)
+            };
+            if eligible {
+                tree.add(i, ds.boxes[i]);
+            }
+        }
+        tree.build();
         for i in 0..n {
             let si = &ds.shape_infos[i];
             let ok = if self.self_intersection {
@@ -200,7 +226,7 @@ impl<'a> BopdsIterator<'a> {
             if !ok {
                 continue;
             }
-            for j in (i + 1)..n {
+            for j in tree.select(&ds.boxes[i]).into_iter().filter(|&j| j > i) {
                 let sj = &ds.shape_infos[j];
                 let okj = if self.self_intersection {
                     bopds_tools::is_interfering(sj.kind)
@@ -355,14 +381,22 @@ impl<'a> BopdsSubIterator<'a> {
         if self.subset1.is_empty() || self.subset2.is_empty() {
             return;
         }
+        let mut tree = crate::bop_aabb_faces::AabbTree::new();
+        tree.set_size(self.subset2.len());
+        for &j in &self.subset2 {
+            if j < ds.shape_infos.len() {
+                tree.add(j, ds.boxes[j]);
+            }
+        }
+        tree.build();
         let mut fence = HashSet::new();
         for &i in &self.subset1 {
             if i >= ds.shape_infos.len() {
                 continue;
             }
             let si = &ds.shape_infos[i];
-            for &j in &self.subset2 {
-                if j >= ds.shape_infos.len() || i == j {
+            for j in tree.select(&ds.boxes[i]) {
+                if i == j {
                     continue;
                 }
                 let (a, b) = (i.min(j), i.max(j));

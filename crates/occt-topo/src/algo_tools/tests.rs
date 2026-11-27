@@ -2,7 +2,6 @@ use super::prelude::*;
 use super::*;
     use crate::brep_extrema::test_box::unit_box;
     use crate::builder_face::build_face_with_holes;
-    use crate::topo_tools::wire_is_closed;
     use occt_core::gp::{GpAx3, GpDir, GpLin, GpPln, GpPnt};
     use occt_geom::GeomLine;
 
@@ -290,6 +289,14 @@ use super::*;
         assert_eq!(sizes, vec![1, 2, 2]);
     }
 
+    /// `BOPTools_AlgoTools::OrientEdgesOnWire` (`BOPTools_AlgoTools.cxx:262-359`)
+    /// appends every seed edge as-is, then walks from its first vertex and from
+    /// its second vertex, reorienting each reached edge so the chain stays
+    /// consistent. The walk from the first vertex grows the chain backwards, so
+    /// the rewritten child list is not an end-to-end ordering. OCCT 8.0.0 on
+    /// this shuffled square turns `[e2, e4, e1, e3]` into `[e2, e1, e4, e3]`,
+    /// all FORWARD; `BRepCheck_Wire::Closed` answers `NoError` both before and
+    /// after because it measures connectivity, not child adjacency.
     #[test]
     fn orient_edges_on_wire_chains_shuffled_square() {
         let tb = TopoBuilder::new();
@@ -299,14 +306,40 @@ use super::*;
             GpPnt::new(1.0, 1.0, 0.0),
             GpPnt::new(0.0, 1.0, 0.0),
         ];
-        let e1 = tb.make_edge_segment(&p[0], &p[1]);
-        let e2 = tb.make_edge_segment(&p[1], &p[2]);
-        let e3 = tb.make_edge_segment(&p[2], &p[3]);
-        let e4 = tb.make_edge_segment(&p[3], &p[0]);
+        let v: Vec<Vertex> = p
+            .iter()
+            .map(|q| tb.make_vertex(*q, occt_core::precision::CONFUSION))
+            .collect();
+        let e1 = tb.make_edge_segment_with_vertices(&p[0], &p[1], &v[0], &v[1]);
+        let e2 = tb.make_edge_segment_with_vertices(&p[1], &p[2], &v[1], &v[2]);
+        let e3 = tb.make_edge_segment_with_vertices(&p[2], &p[3], &v[2], &v[3]);
+        let e4 = tb.make_edge_segment_with_vertices(&p[3], &p[0], &v[3], &v[0]);
         let mut wire = tb.make_wire(&[e2, e4, e1, e3]);
-        assert!(!wire_is_closed(&wire));
         AlgoTools::orient_edges_on_wire(&mut wire.0);
-        assert!(wire_is_closed(&wire));
+        let endpoints: Vec<((f64, f64, f64), (f64, f64, f64))> = wire
+            .0
+            .tshape
+            .read()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| {
+                let (a, b) = crate::topo_tools::edge_vertices(&Edge(child.clone()));
+                let a = BRepTool::vertex_point(&a.expect("oriented first vertex"));
+                let b = BRepTool::vertex_point(&b.expect("oriented last vertex"));
+                ((a.x(), a.y(), a.z()), (b.x(), b.y(), b.z()))
+            })
+            .collect();
+        assert_eq!(
+            endpoints,
+            vec![
+                ((1.0, 0.0, 0.0), (1.0, 1.0, 0.0)),
+                ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+                ((0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
+                ((1.0, 1.0, 0.0), (0.0, 1.0, 0.0)),
+            ],
+            "OCCT 8.0.0 rewrites the child list to this order"
+        );
     }
 
     #[test]

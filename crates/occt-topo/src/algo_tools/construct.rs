@@ -248,17 +248,27 @@ impl AlgoTools {
             return ConnexityBlock::new();
         }
         let edge_sets: Vec<Vec<usize>> = shapes.iter().map(AlgoTools::shape_edge_keys).collect();
+        let mut edge_owners: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (shape_index, edges) in edge_sets.iter().enumerate() {
+            let mut seen = HashSet::new();
+            for &edge in edges {
+                if seen.insert(edge) {
+                    edge_owners.entry(edge).or_default().push(shape_index);
+                }
+            }
+        }
         let mut in_block = vec![false; shapes.len()];
         let mut stack = vec![0usize];
         in_block[0] = true;
         while let Some(i) = stack.pop() {
-            for (j, ej) in edge_sets.iter().enumerate() {
-                if in_block[j] {
-                    continue;
-                }
-                if edge_sets[i].iter().any(|e| ej.contains(e)) {
-                    in_block[j] = true;
-                    stack.push(j);
+            for edge in &edge_sets[i] {
+                if let Some(owners) = edge_owners.get(edge) {
+                    for &j in owners {
+                        if !in_block[j] {
+                            in_block[j] = true;
+                            stack.push(j);
+                        }
+                    }
                 }
             }
         }
@@ -283,7 +293,17 @@ impl AlgoTools {
             return Vec::new();
         }
         let edge_sets: Vec<Vec<usize>> = shapes.iter().map(AlgoTools::shape_edge_keys).collect();
+        let mut edge_owners: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (shape_index, edges) in edge_sets.iter().enumerate() {
+            let mut seen = HashSet::new();
+            for &edge in edges {
+                if seen.insert(edge) {
+                    edge_owners.entry(edge).or_default().push(shape_index);
+                }
+            }
+        }
         let mut parent: Vec<usize> = (0..n).collect();
+        let mut sizes = vec![1usize; n];
         pub(super) fn find(parent: &mut [usize], x: usize) -> usize {
             if parent[x] != x {
                 let r = find(parent, parent[x]);
@@ -291,16 +311,22 @@ impl AlgoTools {
             }
             parent[x]
         }
-        pub(super) fn union(parent: &mut [usize], a: usize, b: usize) {
+        pub(super) fn union(parent: &mut [usize], sizes: &mut [usize], a: usize, b: usize) {
             let (ra, rb) = (find(parent, a), find(parent, b));
             if ra != rb {
-                parent[ra] = rb;
+                let (large, small) = if sizes[ra] >= sizes[rb] {
+                    (ra, rb)
+                } else {
+                    (rb, ra)
+                };
+                parent[small] = large;
+                sizes[large] += sizes[small];
             }
         }
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if edge_sets[i].iter().any(|e| edge_sets[j].contains(e)) {
-                    union(&mut parent, i, j);
+        for owners in edge_owners.values() {
+            if let Some((&first, rest)) = owners.split_first() {
+                for &other in rest {
+                    union(&mut parent, &mut sizes, first, other);
                 }
             }
         }
@@ -426,10 +452,9 @@ impl AlgoTools {
     /// vertex coincides with the next edge's start vertex
     /// (`BOPTools_AlgoTools::OrientEdgesOnWire`).
     ///
-    /// The wire's child list is rewritten in place; edges that cannot be chained
-    /// are appended at the tail in their original order. Edges are matched by
-    /// their endpoint 3-D positions (the flat model drops per-edge orientation,
-    /// so the chain is defined geometrically).
+    /// The wire's child list is rewritten in place, walking each connected chain
+    /// from both ends of its seed edge. Edges are matched by shared topological
+    /// vertices, preserving edge occurrences that differ by orientation.
     pub fn orient_edges_on_wire(wire: &mut TopoShape) {
         let edges: Vec<TopoShape> = wire
             .tshape
@@ -441,6 +466,7 @@ impl AlgoTools {
             .cloned()
             .collect();
         let mut unique: Vec<TopoShape> = Vec::new();
+        let mut seen_edges = HashSet::new();
         for e in edges {
             // Collapse only exact duplicate references (same TShape *and* same
             // orientation). A seam edge of a periodic surface appears twice with
@@ -449,57 +475,101 @@ impl AlgoTools {
             // `BOPTools_AlgoTools.cxx:279`: `NCollection_Map<TopoDS_Shape>`
             // without an explicit hasher -> `NCollection_DefaultHasher` ->
             // `TopoDS_Shape::operator==` -> `IsEqual`.
-            if !unique.iter().any(|u| is_equal(u, &e)) {
+            let edge_key = (crate::topo_tools::shape_map_key(&e), e.orientation() as u8);
+            if seen_edges.insert(edge_key) {
                 unique.push(e);
             }
         }
         if unique.is_empty() {
             return;
         }
-        let endpoints: Vec<(GpPnt, GpPnt)> = unique
+        let endpoints: Vec<_> = unique
             .iter()
-            .map(|e| match BRepTool::edge_vertices(&Edge(e.clone())) {
-                Some((a, b)) => (a, b),
-                None => (GpPnt::zero(), GpPnt::zero()),
+            .map(|e| {
+                let vertices: Vec<_> = crate::iterator::cumulated_children(e)
+                    .into_iter()
+                    .filter(|child| child.shape_type() == ShapeType::Vertex)
+                    .collect();
+                let first = vertices
+                    .iter()
+                    .find(|vertex| vertex.orientation() == Orientation::Forward)
+                    .cloned()
+                    .map(Vertex);
+                let last = vertices
+                    .iter()
+                    .find(|vertex| vertex.orientation() == Orientation::Reversed)
+                    .cloned()
+                    .map(Vertex);
+                (first, last)
             })
             .collect();
-        let n = unique.len();
-        let mut order: Vec<usize> = Vec::with_capacity(n);
-        let mut used = vec![false; n];
-        order.push(0);
-        used[0] = true;
-        let mut prev_end = endpoints[0].1;
-        for _ in 1..n {
-            let mut next: Option<(usize, bool)> = None; // (index, reversed?)
-            for j in 0..n {
-                if used[j] {
+        let mut vertex_edges: HashMap<crate::topo_tools::ShapeMapKey, Vec<usize>> = HashMap::new();
+        for (edge_index, (first, last)) in endpoints.iter().enumerate() {
+            for vertex in [first.as_ref(), last.as_ref()].into_iter().flatten() {
+                vertex_edges
+                    .entry(crate::topo_tools::shape_map_key(&vertex.0))
+                    .or_default()
+                    .push(edge_index);
+            }
+        }
+
+        let mut ordered = Vec::with_capacity(unique.len());
+        let mut used = vec![false; unique.len()];
+        for seed in 0..unique.len() {
+            if used[seed] {
+                continue;
+            }
+            used[seed] = true;
+            ordered.push(unique[seed].clone());
+
+            // Match OCCT's walk from both ends of each seed edge. The vertex
+            // index makes each step proportional to the local valence.
+            for from_first in [true, false] {
+                let (Some(first), Some(last)) =
+                    (endpoints[seed].0.as_ref(), endpoints[seed].1.as_ref())
+                else {
                     continue;
+                };
+                let mut current = if from_first {
+                    first.0.clone()
+                } else {
+                    last.0.clone()
+                };
+                loop {
+                    let vertex_key = crate::topo_tools::shape_map_key(&current);
+                    let Some(incident) = vertex_edges.get(&vertex_key) else {
+                        break;
+                    };
+                    if incident.len() != 2 {
+                        break;
+                    }
+                    let Some(&next) = incident.iter().find(|&&index| !used[index]) else {
+                        break;
+                    };
+                    let (Some(next_first), Some(next_last)) =
+                        (endpoints[next].0.as_ref(), endpoints[next].1.as_ref())
+                    else {
+                        break;
+                    };
+                    if crate::topo_tools::is_same(&next_first.0, &next_last.0) {
+                        break;
+                    }
+                    let starts_at_current = crate::topo_tools::is_same(&next_first.0, &current);
+                    let oriented = if starts_at_current != from_first {
+                        unique[next].clone()
+                    } else {
+                        unique[next].oriented(unique[next].orientation().reversed())
+                    };
+                    ordered.push(oriented);
+                    used[next] = true;
+                    current = if starts_at_current {
+                        next_last.0.clone()
+                    } else {
+                        next_first.0.clone()
+                    };
                 }
-                if endpoints[j].0.distance(&prev_end) <= 1e-9 {
-                    next = Some((j, false));
-                    break;
-                }
-                if endpoints[j].1.distance(&prev_end) <= 1e-9 {
-                    next = Some((j, true));
-                    break;
-                }
-            }
-            match next {
-                Some((j, rev)) => {
-                    used[j] = true;
-                    order.push(j);
-                    prev_end = if rev { endpoints[j].0 } else { endpoints[j].1 };
-                }
-                None => break,
             }
         }
-        for j in 0..n {
-            if !used[j] {
-                order.push(j);
-            }
-        }
-        let ordered: Vec<TopoShape> =
-            order.into_iter().map(|i| unique[i].clone()).collect();
         if let Ok(mut t) = wire.tshape.write() {
             t.children = ordered;
         }
@@ -522,36 +592,42 @@ impl AlgoTools {
             .cloned()
             .collect();
         let mut unique: Vec<TopoShape> = Vec::new();
+        let mut seen_faces = HashSet::new();
         for f in faces {
-            if !unique.iter().any(|u| is_same(u, &f)) {
+            if seen_faces.insert(crate::topo_tools::shape_map_key(&f)) {
                 unique.push(f);
             }
         }
         let n = unique.len();
         let edge_sets: Vec<Vec<usize>> = unique.iter().map(AlgoTools::shape_edge_keys).collect();
+        let mut edge_owners: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (face_index, edges) in edge_sets.iter().enumerate() {
+            let mut seen = HashSet::new();
+            for &edge in edges {
+                if seen.insert(edge) {
+                    edge_owners.entry(edge).or_default().push(face_index);
+                }
+            }
+        }
         let mut order: Vec<usize> = Vec::with_capacity(n);
         let mut used = vec![false; n];
         if n > 0 {
             order.push(0);
             used[0] = true;
         }
-        while order.len() < n {
-            let mut progressed = false;
-            for i in 0..n {
-                if used[i] {
-                    continue;
+        let mut cursor = 0;
+        while cursor < order.len() {
+            let face_index = order[cursor];
+            cursor += 1;
+            for edge in &edge_sets[face_index] {
+                if let Some(owners) = edge_owners.get(edge) {
+                    for &neighbor in owners {
+                        if !used[neighbor] {
+                            used[neighbor] = true;
+                            order.push(neighbor);
+                        }
+                    }
                 }
-                if order
-                    .iter()
-                    .any(|&k| edge_sets[k].iter().any(|e| edge_sets[i].contains(e)))
-                {
-                    used[i] = true;
-                    order.push(i);
-                    progressed = true;
-                }
-            }
-            if !progressed {
-                break;
             }
         }
         for i in 0..n {

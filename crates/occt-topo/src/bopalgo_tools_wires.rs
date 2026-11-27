@@ -2,9 +2,9 @@
 //!
 //! Source: `BOPAlgo_Tools.cxx` (`EdgesToWires` at 360, `WiresToFaces` at 665,
 //! `MakeWires` at 805, `FindEdgeTangent` at 852 and 875, `FindPlane` at 910
-//! and 976). Shared-edge glue (`BOPAlgo_Builder`) is left to the caller via
-//! `shared`; when `shared` is false the edges are packed into a
-//! compound without a nested boolean.
+//! and 976). The `shared` flag of `EdgesToWires` selects between the caller's
+//! already-shared edges (`true`) and a nested `BOPAlgo_Builder::Perform` that
+//! intersects them first (`false`, `cxx:404-424`).
 //! T-97: items below are faithful ports of the named OCCT source, but their
 //! OCCT-side consumers are not all ported yet, so parts are not called from this
 //! crate. The `dead_code` allowance is deliberate: **pending wiring**, not dead
@@ -240,8 +240,9 @@ pub fn make_wires(
 /// `BOPAlgo_Tools::EdgesToWires` (`BOPAlgo_Tools.cxx:360`).
 ///
 /// Returns `(error_code, wires_compound)`. `error_code == 1` means no edges;
-/// `error_code == 2` is unused here (the nested boolean of `shared == false`
-/// is the caller's responsibility).
+/// `error_code == 2` is the `shared == false` branch where the nested
+/// `BOPAlgo_Builder` failed to share the edges (`cxx:414-418`; OCCT leaves
+/// `theWires` untouched there, the port returns an empty compound).
 pub fn edges_to_wires(
     edges: &TopoShape,
     shared: bool,
@@ -261,24 +262,40 @@ pub fn edges_to_wires(
         let w = b.make_wire(&[Edge(le[0].clone())]);
         return (0, b.make_compound_of(&[w.0]).0);
     }
+    // `cxx:404-427`: `shared` says the caller already split the edges; when it
+    // is false the General Fuse of the edges produces the shared sub-edges.
     let s_edges = if shared {
         b.make_compound_of(&le).0
     } else {
-        b.make_compound_of(&le).0
+        let mut gf = crate::bop_builder2::BopBuilder::new();
+        gf.set_arguments(&le);
+        let shape = match gf.perform() {
+            Ok(shape) => shape,
+            Err(_) => return (2, b.make_compound_of(&[]).0),
+        };
+        if gf.has_errors() {
+            return (2, b.make_compound_of(&[]).0);
+        }
+        shape
     };
     let mut dm_edge_pln: HashMap<usize, GpPln> = HashMap::new();
     let mut dm_edge_tgt: HashMap<usize, GpDir> = HashMap::new();
     let mut m_no_plane: HashSet<usize> = HashSet::new();
     let mut l_edges: Vec<TopoShape> = Vec::new();
+    let mut s_edges_by_key: HashMap<usize, TopoShape> = HashMap::new();
     for e in edges_of(&s_edges) {
+        let edge_key = shape_key(&e.0);
+        s_edges_by_key
+            .entry(edge_key)
+            .or_insert_with(|| e.0.clone());
         let Some(c) = BRepTool::edge_curve(&e) else {
             continue;
         };
         if let Some(pln) = find_plane_curve(c.as_ref()) {
-            dm_edge_pln.insert(shape_key(&e.0), pln);
+            dm_edge_pln.insert(edge_key, pln);
         } else if let Some(d) = find_edge_tangent(&e, &mut dm_edge_tgt) {
-            dm_edge_tgt.insert(shape_key(&e.0), d);
-            m_no_plane.insert(shape_key(&e.0));
+            dm_edge_tgt.insert(edge_key, d);
+            m_no_plane.insert(edge_key);
             l_edges.push(e.0);
         }
     }
@@ -290,7 +307,7 @@ pub fn edges_to_wires(
         if !me_fence.insert(k_i) {
             continue;
         }
-        let Some(ei) = s_edges_edge_by_key(&s_edges, k_i) else {
+        let Some(ei) = s_edges_by_key.get(&k_i).cloned() else {
             continue;
         };
         let pln_i = dm_edge_pln[&k_i].clone();
@@ -304,7 +321,7 @@ pub fn edges_to_wires(
         for &k_j in pln_keys.iter().skip(ii + 1) {
             let dj = dm_edge_pln[&k_j].position().direction();
             if dirs_parallel(&di, &dj, ang_tol) {
-                if let Some(ej) = s_edges_edge_by_key(&s_edges, k_j) {
+                if let Some(ej) = s_edges_by_key.get(&k_j) {
                     me_pln.push(ej.clone());
                     me_fence.insert(k_j);
                     for v in vertices_of(&ej) {
@@ -316,8 +333,8 @@ pub fn edges_to_wires(
         let mut ce_pln: Vec<TopoShape> = Vec::new();
         for (k_j, dj) in &dm_edge_tgt {
             if dirs_normal(&di, dj, ang_tol) {
-                if let Some(e) = s_edges_edge_by_key(&s_edges, *k_j) {
-                    ce_pln.push(e);
+                if let Some(e) = s_edges_by_key.get(k_j) {
+                    ce_pln.push(e.clone());
                 }
             }
         }
@@ -378,8 +395,8 @@ pub fn edges_to_wires(
                 let mut me_pln = vec![ei1.clone(), ei2.clone()];
                 for (k_j, dj) in &dm_edge_tgt {
                     if dirs_normal(&dni, dj, ang_tol) {
-                        if let Some(e) = s_edges_edge_by_key(&s_edges, *k_j) {
-                            me_pln.push(e);
+                        if let Some(e) = s_edges_by_key.get(k_j) {
+                            me_pln.push(e.clone());
                         }
                     }
                 }
@@ -402,8 +419,8 @@ pub fn edges_to_wires(
     let mut me_alone: Vec<TopoShape> = Vec::new();
     for (k, _) in &dm_edge_tgt {
         if !me_used.contains(k) {
-            if let Some(e) = s_edges_edge_by_key(&s_edges, *k) {
-                me_alone.push(e);
+            if let Some(e) = s_edges_by_key.get(k) {
+                me_alone.push(e.clone());
             }
         }
     }
@@ -415,13 +432,6 @@ pub fn edges_to_wires(
         &mut m_no_plane,
     );
     (0, b.make_compound_of(&r_wires).0)
-}
-
-fn s_edges_edge_by_key(compound: &TopoShape, key: usize) -> Option<TopoShape> {
-    edges_of(compound)
-        .into_iter()
-        .find(|e| shape_key(&e.0) == key)
-        .map(|e| e.0)
 }
 
 /// `BOPAlgo_Tools::WiresToFaces` (`BOPAlgo_Tools.cxx:665`).

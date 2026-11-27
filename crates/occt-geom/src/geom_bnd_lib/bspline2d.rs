@@ -46,6 +46,18 @@ pub fn box_bspline_poles(
         }
     }
     let mut bnd_box = BndBox2d::new();
+    if std::env::var("ZZ_C2D").is_ok() {
+        let mut mx = f64::NEG_INFINITY;
+        let mut mn = f64::INFINITY;
+        for i in 0..curve_val.nb_poles() {
+            mx = mx.max(curve_val.xs[i]);
+            mn = mn.min(curve_val.xs[i]);
+        }
+        eprintln!(
+            "ZZC2D u=({u1:.17},{u2:.17}) trim=({trim1:.17},{trim2:.17}) npoles={} xmin={mn:.17} xmax={mx:.17}",
+            curve_val.nb_poles()
+        );
+    }
     for i in 0..curve_val.nb_poles() {
         bnd_box.add_point(&GpPnt2d::new(curve_val.xs[i], curve_val.ys[i]));
     }

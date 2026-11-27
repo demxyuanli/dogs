@@ -218,7 +218,9 @@ impl LeastSquare {
             resfin: 0,
             nbp2d: 0,
             nbp: 0,
-            nbpoles: 0,
+            // `nbpoles(NbPol)` from the constructor member-init list
+            // (`gxx:161`, `gxx:191`, `gxx:223`, `gxx:261`).
+            nbpoles: nb_pol,
             deg: 0,
             done: false,
             iscalculated: false,
@@ -326,7 +328,9 @@ impl LeastSquare {
             resfin: 0,
             nbp2d: 0,
             nbp: 0,
-            nbpoles: 0,
+            // `nbpoles(NbPol)` from the constructor member-init list
+            // (`gxx:161`, `gxx:191`, `gxx:223`, `gxx:261`).
+            nbpoles: nb_pol,
             deg: 0,
             done: false,
             iscalculated: false,

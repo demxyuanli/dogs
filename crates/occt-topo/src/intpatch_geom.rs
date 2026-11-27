@@ -111,15 +111,28 @@ pub fn point_on_surface(s: &dyn Surface, p: &GpPnt, tol: f64) -> Option<(f64, f6
     }
 }
 
-/// Extract a `GpPln` from a plane-like surface by sampling its geometry.
+/// Extract a `GpPln` from a plane-like surface.
 pub fn plane_from_surface(s: &dyn Surface) -> Option<GpPln> {
+    // `IntSurf_Quadric::SetValue(const gp_Pln&)` stores the adaptor's own
+    // `Adaptor3d_Surface::Plane()` frame, X direction included
+    // (`IntSurf_Quadric.cxx`); the analytic section curve is then re-based onto
+    // that frame. Rebuilding the frame from samples loses the X origin, and a
+    // non-orthogonal X makes `gp_Ax3` construction fail for tilted planes.
+    if let Some(p) = s.gp_pln() {
+        return Some(p);
+    }
     if !crate::face_face::is_plane_like(s) {
         return None;
     }
     let (p, n) = crate::face_face::plane_geometry(s);
     let d = GpDir::from_vec(&n).ok()?;
     let z = GpDir::new(0.0, 0.0, 1.0).ok()?;
-    let x = if d.is_normal(&z) { z } else { GpDir::new(1.0, 0.0, 0.0).ok()? };
+    let x0 = if d.is_normal(&z) { z } else { GpDir::new(1.0, 0.0, 0.0).ok()? };
+    // `gp_Ax3` requires the X direction to be orthogonal to the main direction.
+    let x_vec = GpVec::from_xyz(x0.xyz());
+    let d_vec = GpVec::from_xyz(d.xyz());
+    let ortho = x_vec.subtracted(&d_vec.multiplied_scalar(x_vec.dot(&d_vec)));
+    let x = GpDir::from_vec(&ortho).ok()?;
     Some(GpPln::new(GpAx3::new(p, d, &x).ok()?))
 }
 

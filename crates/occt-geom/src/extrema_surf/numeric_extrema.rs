@@ -405,8 +405,18 @@ pub fn point_surface_extrema_box(
     let nb = ex.nb_ext();
     let mut best: Option<ExtremaPair> = None;
     let mut best_d2 = f64::INFINITY;
+    let dbg = std::env::var("ZZ_VOU").is_ok();
     for n in 1..=nb {
         let d2 = ex.square_distance(n);
+        if dbg {
+            let (u, v, q) = ex.point(n);
+            eprintln!(
+                "ZZ_EXTPS n={n}/{nb} uv=({u:.17},{v:.17}) d2={d2:.9e} q=({:.9},{:.9},{:.9})",
+                q.x(),
+                q.y(),
+                q.z()
+            );
+        }
         if best.is_none() || best_d2 > d2 {
             best_d2 = d2;
             let (u, v, q) = ex.point(n);

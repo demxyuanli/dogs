@@ -5,11 +5,9 @@
 //! renderer inspired by `V3d_View`'s orthographic projection, not a translation.
 //!
 //! Ports OCCT's `V3d_View` orthographic projection to a 2-D SVG scene. A
-//! shape is tessellated (`BRepMesh_IncrementalMesh`), projected perpendicular
-//! to a view direction (`HLRBRep`), painter-sorted, and emitted as either
-//! filled `<polygon>`s (depth-shaded grayscale or per-shape color) or a
-//! `<polyline>` wireframe of the visible edges. Back faces are culled by the
-//! projection stage, so only front-facing (and silhouette) geometry is drawn.
+//! filled output tessellates and painter-sorts faces. Wireframe output uses
+//! the exact BRep hidden-line algorithm (`HLRBRep`) and then discretizes its
+//! resulting curves for SVG.
 
 use occt_core::gp::GpVec;
 use occt_core::quantity::Color;
@@ -52,26 +50,25 @@ impl Default for SvgRenderOptions {
 
 /// Render `shape` to an SVG document.
 ///
-/// The shape's mesh is projected along `options.view_dir`; filled output
-/// painter-sorts the front-facing triangles into `<polygon>` elements, while
-/// `fill=false` emits only the visible edges as `<polyline>`s. The projected
+/// Filled output projects and painter-sorts front-facing mesh triangles;
+/// `fill=false` emits edges classified by exact BRep HLR. The projected
 /// geometry is scaled and centered to fit the `width` × `height` canvas.
 pub fn render_svg(shape: &TopoShape, options: &SvgRenderOptions, deflection: f64) -> String {
+    if !options.fill {
+        let segments = hlr::wireframe_projection(shape, &options.view_dir, deflection);
+        return render_segments(&segments, options);
+    }
     let mesh = occt_topo::shape_mesh::mesh_shape(shape, deflection);
     let pm = hlr::orthographic_project(&mesh, &options.view_dir);
-    if options.fill {
-        render_filled(&pm, None, options)
-    } else {
-        render_wireframe(&pm, options)
-    }
+    render_filled(&pm, None, options)
 }
 
 /// Render every shape of a model as one merged projected scene.
 ///
-/// Each shape is projected independently; the resulting triangles are
-/// concatenated into a single mesh (vertex indices rebased) and drawn in
-/// painter order. When a shape carries a [`Color`], its triangles use that
-/// color; otherwise they fall back to depth-based grayscale.
+/// Filled output concatenates projected meshes and draws them in painter
+/// order. Wireframe output loads all shapes into one HLR algorithm, so shapes
+/// can hide one another. When a shape carries a [`Color`], its fill triangles
+/// use that color; otherwise they fall back to depth-based grayscale.
 pub fn render_svg_scene(model: &BRepModel, options: &SvgRenderOptions, deflection: f64) -> String {
     if options.fill {
         let mut points = Vec::new();
@@ -100,16 +97,10 @@ pub fn render_svg_scene(model: &BRepModel, options: &SvgRenderOptions, deflectio
         let merged = ProjectedMesh { points, triangles };
         render_filled_scene(&merged, &colors, dmin, dmax, options)
     } else {
-        // Wireframe scene: emit each shape's visible edges sequentially.
-        let mut out = String::new();
-        out.push_str(&header(options));
-        for ms in &model.shapes {
-            let mesh = occt_topo::shape_mesh::mesh_shape(&ms.shape, deflection);
-            let pm = hlr::orthographic_project(&mesh, &options.view_dir);
-            out.push_str(&polyline_body(&pm, options));
-        }
-        out.push_str("</svg>\n");
-        out
+        // Load all model shapes into one HLR algorithm so they hide one another.
+        let shapes: Vec<_> = model.shapes.iter().map(|ms| ms.shape.clone()).collect();
+        let segments = hlr::wireframe_projection_many(&shapes, &options.view_dir, deflection);
+        render_segments(&segments, options)
     }
 }
 
@@ -188,28 +179,36 @@ fn render_filled_scene(
     out
 }
 
-/// Wireframe `<polyline>`s of the visible edges of one projection.
-fn polyline_body(pm: &ProjectedMesh, options: &SvgRenderOptions) -> String {
-    let f = fit(&pm.points, options.width, options.height);
-    let edges = hlr::visible_edges(pm, 1e-9);
+fn render_segments(segments: &[((f64, f64), (f64, f64))], options: &SvgRenderOptions) -> String {
+    let mut points = Vec::with_capacity(segments.len() * 2);
+    for &((x1, y1), (x2, y2)) in segments {
+        points.push(hlr::ProjectedPoint { x: x1, y: y1, z: 0.0 });
+        points.push(hlr::ProjectedPoint { x: x2, y: y2, z: 0.0 });
+    }
+    let mut out = header(options);
+    out.push_str(&polyline_segments_body(
+        segments,
+        fit(&points, options.width, options.height),
+        options,
+    ));
+    out.push_str("</svg>\n");
+    out
+}
+
+fn polyline_segments_body(
+    edges: &[((f64, f64), (f64, f64))],
+    f: (f64, f64, f64, f64),
+    options: &SvgRenderOptions,
+) -> String {
     let mut out = String::new();
     for ((x1, y1), (x2, y2)) in edges {
-        let (mx1, my1) = map_xy(x1, y1, f, options.width, options.height);
-        let (mx2, my2) = map_xy(x2, y2, f, options.width, options.height);
+        let (mx1, my1) = map_xy(*x1, *y1, f, options.width, options.height);
+        let (mx2, my2) = map_xy(*x2, *y2, f, options.width, options.height);
         out.push_str(&format!(
             "<polyline points=\"{:.3},{:.3} {:.3},{:.3}\" fill=\"none\" stroke=\"black\" stroke-width=\"{}\" />\n",
             mx1, my1, mx2, my2, options.stroke_width
         ));
     }
-    out
-}
-
-/// Wireframe rendering of a single projection.
-fn render_wireframe(pm: &ProjectedMesh, options: &SvgRenderOptions) -> String {
-    let mut out = String::new();
-    out.push_str(&header(options));
-    out.push_str(&polyline_body(pm, options));
-    out.push_str("</svg>\n");
     out
 }
 

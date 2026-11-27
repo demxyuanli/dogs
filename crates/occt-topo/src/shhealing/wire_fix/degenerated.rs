@@ -294,6 +294,12 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     if p2d1.distance(&p2d2) <= ads_max + occt_core::precision::REAL_SMALL {
         return DegeneratedCheck::None;
     }
+    if std::env::var("ZZ_DEGEN").is_ok() {
+        eprintln!(
+            "ZZ_DEGEN num={num} n1={n1} n2={n2} n3={n3} dgnr={dgnr} lack={lack} p2d1=({:.17},{:.17}) p2d2=({:.17},{:.17})",
+            p2d1.x(), p2d1.y(), p2d2.x(), p2d2.y()
+        );
+    }
     DegeneratedCheck::Found { p2d1, p2d2, lack }
 }
 

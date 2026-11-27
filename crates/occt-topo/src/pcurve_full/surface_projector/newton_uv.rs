@@ -179,6 +179,13 @@ pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
         vf - dv,
         vl + dv,
     );
+    let dbg_vou = crate::debug_flags::value("ZZ_VOU").is_some();
+    if dbg_vou {
+        eprintln!(
+            "ZZ_VOU preci={preci:.3e} du={du:.9e} dv={dv:.9e} p=({:.9},{:.9},{:.9}) win=[{:.9},{:.9}]x[{:.9},{:.9}] ext=({:?},{:?}) d={:.9}",
+            p.x(), p.y(), p.z(), uf, ul, vf, vl, e.u2, e.v2, e.distance
+        );
+    }
     let Some(v_min) = e.v2.filter(|v| e.u2.is_finite() && v.is_finite()) else {
         // `cxx:1448-1472`: no extrema solution, so `myGap = UVFromIso(P3D,
         // preci, UU, VV)` from the middle-of-window seed wins outright.
@@ -221,6 +228,11 @@ pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
         if !poss_lockal {
             // `cxx:1423` (and `cxx:1459` on the failure path above).
             let (iso_dist, iu, iv) = uv_from_iso(s, p, preci, s_par, t_par);
+            if dbg_vou {
+                eprintln!(
+                    "ZZ_VOU iso dist={iso_dist:.9e} uv=({iu:.17},{iv:.17}) dis_surf={dis_surf:.9e} poss={poss_lockal}"
+                );
+            }
             // `cxx:1428-1437`: the iso solution replaces the extrema one only
             // when it is closer.
             if dis_surf > iso_dist {
@@ -229,7 +241,11 @@ pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
             }
         }
     }
-    GpPnt2d::new(s_par, t_par)
+    let out = GpPnt2d::new(s_par, t_par);
+    if dbg_vou {
+        eprintln!("ZZ_VOU out=({:.17},{:.17})", out.x(), out.y());
+    }
+    out
 }
 
 /// [`value_of_uv`] plus the `myGap` that `ShapeAnalysis_Surface::ValueOfUV`
@@ -451,6 +467,13 @@ pub(crate) fn next_value_of_uv(
     maxpreci: f64,
 ) -> (GpPnt2d, f64) {
     use crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType as TypeKind;
+    let dbg2 = crate::debug_flags::value("ZZ_VOU").is_some();
+    if dbg2 {
+        eprintln!(
+            "ZZ_VOU2 in prev=({:.17},{:.17}) p=({:.9},{:.9},{:.9})",
+            p2d_prev.x(), p2d_prev.y(), p3d.x(), p3d.y(), p3d.z()
+        );
+    }
     let takes_newton = matches!(
         crate::geom_bnd_lib_surface3d::surface_kind(s),
         TypeKind::BezierSurface
@@ -476,7 +499,11 @@ pub(crate) fn next_value_of_uv(
                     .iter()
                     .any(|k| (k - p2d_prev.y()).abs() < occt_core::precision::CONFUSION);
             if on_u_knot || on_v_knot {
-                return value_of_uv_with_gap(s, p3d, preci);
+                let r = value_of_uv_with_gap(s, p3d, preci);
+                if dbg2 {
+                    eprintln!("ZZ_VOU2 knot -> ({:.17},{:.17})", r.0.x(), r.0.y());
+                }
+                return r;
             }
         }
         // `cxx:1215-1237`.
@@ -486,14 +513,24 @@ pub(crate) fn next_value_of_uv(
                 // `cxx:1226-1230`: `UVFromIso` writes back into `U` / `V`.
                 let (gap_val, u, v) = uv_from_iso(s, p3d, preci, sol.x(), sol.y());
                 if gap >= gap_val {
+                    if dbg2 {
+                        eprintln!("ZZ_VOU2 newton+iso -> ({u:.17},{v:.17}) gap={gap_val:.9e}");
+                    }
                     return (GpPnt2d::new(u, v), gap_val);
                 }
+            }
+            if dbg2 {
+                eprintln!("ZZ_VOU2 newton -> ({:.17},{:.17}) gap={gap:.9e} res={res}", sol.x(), sol.y());
             }
             return (sol, gap);
         }
     }
     // `cxx:1240`.
-    value_of_uv_with_gap(s, p3d, preci)
+    let r = value_of_uv_with_gap(s, p3d, preci);
+    if dbg2 {
+        eprintln!("ZZ_VOU2 fallthrough -> ({:.17},{:.17})", r.0.x(), r.0.y());
+    }
+    r
 }
 
 

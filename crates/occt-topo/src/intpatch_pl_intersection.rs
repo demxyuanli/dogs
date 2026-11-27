@@ -32,6 +32,28 @@ use crate::geom_abs_curve_type::{curve_kind, GeomAbsCurveType};
 use crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType;
 use crate::pcurve::project_curve_on_plane;
 
+/// `0.5 * (Last + First)` as OCCT evaluates it on `Adaptor3d_Surface` bounds.
+///
+/// OCCT spells an unbounded parameter as `±Precision::Infinite()`
+/// (`Geom_Plane::Bounds`, `Geom_Plane.cxx:178` — `2.0e100`), so the midpoint of
+/// a symmetric unbounded range is `0` and `D1(MS1[0], MS1[1])`
+/// (`IntPatch_Intersection.cxx:771-772`) is evaluated at a real parameter. The
+/// port reports the same bounds as `±f64::INFINITY`, whose sum is NaN; folding
+/// the true infinities back to `±INFINITE` before the sum reproduces the OCCT
+/// arithmetic instead of poisoning every downstream iso test.
+pub(crate) fn mid_parameter(first: f64, last: f64) -> f64 {
+    let fold = |x: f64| {
+        if x == f64::INFINITY {
+            occt_core::precision::INFINITE
+        } else if x == f64::NEG_INFINITY {
+            -occt_core::precision::INFINITE
+        } else {
+            x
+        }
+    };
+    0.5 * (fold(last) + fold(first))
+}
+
 /// `FUN_GetUiso(GS, T, FirstV, LastV, IsVC, IsVP, U, I)`
 /// (`cxx:451-553`): the U-iso of `GS` at `U`, trimmed to `[FirstV, LastV]`
 /// unless V is periodic over a full turn. `None` is the `.cxx`'s null `I`
@@ -210,8 +232,8 @@ pub(crate) fn pl_intersection(
     let (u2f, u2l) = s2.u_range();
     let (v2f, v2l) = s2.v_range();
     // `MS1[0] = 0.5 * (LastU + FirstU)` etc. (`cxx:679-683`).
-    let ms1 = [0.5 * (u1l + u1f), 0.5 * (v1l + v1f)];
-    let ms2 = [0.5 * (u2l + u2f), 0.5 * (v2l + v2f)];
+    let ms1 = [mid_parameter(u1f, u1l), mid_parameter(v1f, v1l)];
+    let ms2 = [mid_parameter(u2f, u2l), mid_parameter(v2f, v2l)];
 
     // 1. Check: both surfaces have U(V)isos - lines (`cxx:685-762`).
     let mut iso_s1_is_line = [false, false];

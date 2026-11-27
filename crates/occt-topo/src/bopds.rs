@@ -36,6 +36,7 @@ use occt_core::kernel::containers::IndexedMap;
 
 use crate::abs::ShapeType;
 use crate::bbox_from_geometry::shape_bbox;
+use crate::bopds_cb::pb_same;
 use crate::bopds_ff::BopdsInterfFf;
 use crate::brep_tool::BRepTool;
 use crate::shape::{Edge, TopoShape};
@@ -502,26 +503,123 @@ impl BopdsDS {
         }
     }
 
-    /// Updates the pave blocks of the edges of the common block and records
-    /// the block. Source: `BOPDS_DS::UpdateCommonBlock` (simplified).
+    /// Updates exactly the pave blocks owned by the common block and rebuilds
+    /// common-block membership for their split pieces.
+    /// Source: `BOPDS_DS::UpdateCommonBlock` (`BOPDS_DS.cxx:557-647`).
     pub fn update_common_block(&mut self, cb: &BopdsCommonBlock) {
-        if cb.indices.is_empty() {
+        self.update_common_block_with_fuzzy(cb, occt_core::precision::CONFUSION);
+    }
+
+    /// `BOPDS_DS::UpdateCommonBlock(theCommonBlock, theFuzzyValue)` with the
+    /// operation's configured fuzzy value.
+    pub fn update_common_block_with_fuzzy(
+        &mut self,
+        cb: &BopdsCommonBlock,
+        fuzzy_value: f64,
+    ) {
+        let Some(first) = cb.pave_blocks().first() else {
+            return;
+        };
+        // `cxx:563`: the OCCT path returns when the first member is not marked
+        // for update.
+        if !first.is_to_update() {
             return;
         }
-        for &e in &cb.indices {
-            let r = self.ensure_pave_blocks(e);
-            let list = &mut self.pave_blocks_pool[r];
-            let mut new_list = Vec::new();
-            for mut pb in list.drain(..) {
-                if !pb.is_to_update() {
-                    new_list.push(pb);
-                } else {
-                    pb.update(&mut new_list, true);
-                }
+
+        // `cxx:573-608`: update only the exact blocks in this common block,
+        // append their elementary replacements to the source-edge pool, then
+        // remove the old block.
+        let mut split_blocks = Vec::new();
+        for member in cb.pave_blocks() {
+            let edge = member.original_edge();
+            let Some(reference) = self.shape_infos.get(edge).map(|info| info.pb_reference) else {
+                continue;
+            };
+            if reference < 0 {
+                continue;
             }
-            *list = new_list;
+            let list = &mut self.pave_blocks_pool[reference as usize];
+            let Some(position) = list.iter().position(|pb| pb_same(pb, member)) else {
+                continue;
+            };
+            let mut old = list[position].clone();
+            let mut replacements = Vec::new();
+            old.update(&mut replacements, true);
+            list.extend(replacements.iter().cloned());
+            list.remove(position);
+            split_blocks.extend(replacements);
         }
-        self.common_blocks.push(cb.clone());
+
+        // `cxx:610-647`: partition blocks by their bound-vertex pair and use
+        // `CheckCoincidence` before rebuilding each common block.
+        let mut by_pair: HashMap<(usize, usize), Vec<BopdsPaveBlock>> = HashMap::new();
+        for pb in split_blocks {
+            let (a, b) = pb.indices();
+            by_pair.entry((a.min(b), a.max(b))).or_default().push(pb);
+        }
+        for (_, mut candidates) in by_pair {
+            while !candidates.is_empty() {
+                let seed = candidates.remove(0);
+                let mut members = vec![seed.clone()];
+                let mut rest = Vec::new();
+                for candidate in candidates {
+                    if self.check_pave_block_coincidence(&seed, &candidate, fuzzy_value) {
+                        members.push(candidate);
+                    } else {
+                        rest.push(candidate);
+                    }
+                }
+                candidates = rest;
+                let mut common = BopdsCommonBlock::new();
+                common.set_pave_blocks(members);
+                common.set_faces(cb.faces().to_vec());
+                common.set_tolerance(cb.tolerance());
+                self.common_blocks.push(common);
+            }
+        }
+    }
+
+    /// `BOPDS_DS::CheckCoincidence` (`BOPDS_DS.cxx:1288-1328`).
+    fn check_pave_block_coincidence(
+        &self,
+        first: &BopdsPaveBlock,
+        second: &BopdsPaveBlock,
+        fuzzy_value: f64,
+    ) -> bool {
+        use crate::shape::Edge;
+
+        let Some(edge1) = self.shape(first.original_edge()).cloned() else {
+            return false;
+        };
+        let Some(edge2) = self.shape(second.original_edge()).cloned() else {
+            return false;
+        };
+        let edge1 = Edge(edge1);
+        let edge2 = Edge(edge2);
+        let middle = crate::boptools_2d::intermediate_point(first.first, first.last);
+        let Some(point) = crate::algo_tools_range::point_on_edge(&edge1, middle) else {
+            return false;
+        };
+        let Some(curve2) = BRepTool::edge_curve(&edge2) else {
+            return false;
+        };
+        let Some(projected) =
+            occt_geom::geom_api::project_point_on_curve(curve2.as_ref(), &point, 0.0)
+        else {
+            return false;
+        };
+        let vertex_tolerance = |edge: &Edge| {
+            crate::topo_tools::vertices_of(&edge.0)
+                .iter()
+                .map(BRepTool::vertex_tolerance)
+                .fold(0.0_f64, f64::max)
+        };
+        let tolerance = vertex_tolerance(&edge1)
+            + vertex_tolerance(&edge2)
+            + fuzzy_value.max(occt_core::precision::CONFUSION);
+        projected.distance < tolerance
+            && projected.parameter > second.first
+            && projected.parameter < second.last
     }
 
     /// Returns the common blocks recorded by [`BopdsDS::update_common_block`].

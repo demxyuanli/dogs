@@ -12,6 +12,10 @@ pub trait PaveFillerLike {
     fn ds(&self) -> &BopdsDS;
     /// Mutable access to the data structure.
     fn ds_mut(&mut self) -> &mut BopdsDS;
+    /// The operation's `BOPAlgo_Options::FuzzyValue`.
+    fn fuzzy_value(&self) -> f64 {
+        CONFUSION
+    }
     /// Record a fatal error (the parallel filler accumulates these).
     fn add_error(&mut self, msg: String);
     /// Record a non-fatal warning.
@@ -140,8 +144,7 @@ pub fn make_blocks_full<F: PaveFillerLike>(f: &mut F) -> Result<(), String> {
                 continue;
             }
             let mut cb = crate::bopds::BopdsCommonBlock::new();
-            cb.add_range(pb1.first, pb1.last);
-            cb.add_index(e1);
+            cb.add_pave_block(pb1.clone());
             used[i][k1] = true;
             for (j, &e2) in edge_indices.iter().enumerate() {
                 if j <= i {
@@ -153,10 +156,7 @@ pub fn make_blocks_full<F: PaveFillerLike>(f: &mut F) -> Result<(), String> {
                         continue;
                     }
                     if blocks_match(pb1, pb2, tol) {
-                        cb.add_index(e2);
-                        if !cb.contains_range(pb2.first, pb2.last, tol) {
-                            cb.add_range(pb2.first, pb2.last);
-                        }
+                        cb.add_pave_block(pb2.clone());
                         used[j][k2] = true;
                     }
                 }
@@ -168,7 +168,9 @@ pub fn make_blocks_full<F: PaveFillerLike>(f: &mut F) -> Result<(), String> {
         }
     }
     for cb in groups {
-        f.ds_mut().update_common_block(&cb);
+        let fuzzy_value = f.fuzzy_value();
+        f.ds_mut()
+            .update_common_block_with_fuzzy(&cb, fuzzy_value);
     }
 
     // 3. Split every block that accumulated extra paves.

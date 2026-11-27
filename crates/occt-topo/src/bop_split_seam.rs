@@ -4,7 +4,8 @@
 //! overload at 236). BuildSplitFaces calls these when a source edge is closed
 //! on a periodic face and a split of that edge is not yet a seam (`_2.cxx:435`).
 //!
-//! AABB / sampling stand-in for `Geom2dAPI_ProjectPointOnCurve`. Dual p-curves
+//! The origin/split overload uses the range-limited
+//! `Geom2dAPI_ProjectPointOnCurve` port for p-curve projection. Dual p-curves
 //! are stored with [`GeometryRegistry::set_edge_pcurves`].
 //! T-97: items below are faithful ports of the named OCCT source, but their
 //! OCCT-side consumers are not all ported yet, so parts are not called from this
@@ -15,10 +16,12 @@
 
 use std::sync::Arc;
 
-use occt_core::gp::{GpDir2d, GpPnt2d, GpTrsf2d, GpVec2d};
-use occt_core::precision::{CONFUSION, PCONFUSION, RESOLUTION};
+use occt_core::gp::{GpDir2d, GpTrsf2d, GpVec2d};
+use occt_core::precision::{PCONFUSION, RESOLUTION};
 use occt_geom::Surface;
 use occt_geom2d::Curve2d;
+use occt_geom2d::geom2d_api_project_point_on_curve::ProjectPointOnCurve2d;
+use occt_geom2d::trimmed::Geom2dTrimmedCurve;
 
 use crate::abs::Orientation;
 use crate::boptools_2d::{curve_on_surface, intermediate_point};
@@ -61,100 +64,73 @@ pub fn isoline_uv(edge: &Edge, face: &Face) -> (bool, bool) {
     (dp_v <= ANG, dp_u <= ANG)
 }
 
-fn surface_period_uv(s: &dyn Surface) -> (f64, f64) {
-    let (umin, umax) = s.u_range();
-    let (vmin, vmax) = s.v_range();
-    let u = if s.is_u_periodic() {
-        umax - umin
-    } else {
-        0.0
-    };
-    let v = if s.is_v_periodic() {
-        vmax - vmin
-    } else {
-        0.0
-    };
-    (u, v)
-}
-
 fn surface_closed_period(s: &dyn Surface, tol: f64) -> (bool, bool, f64, f64) {
     let (umin, umax) = s.u_range();
     let (vmin, vmax) = s.v_range();
-    let mut u_per = s.is_u_periodic();
-    let mut v_per = s.is_v_periodic();
-    let mut an_u = if u_per { umax - umin } else { 0.0 };
-    let mut an_v = if v_per { vmax - vmin } else { 0.0 };
-    if !u_per && !v_per {
-        let (pu, pv) = surface_period_uv(s);
-        if pu > 0.0 {
-            u_per = true;
-            an_u = pu;
-        }
-        if pv > 0.0 {
-            v_per = true;
-            an_v = pv;
+    let mut u_closed = s.is_u_closed();
+    let mut v_closed = s.is_v_closed();
+    let mut u_period = if u_closed { umax - umin } else { 0.0 };
+    let mut v_period = if v_closed { vmax - vmin } else { 0.0 };
+
+    if !u_closed && !v_closed {
+        let Some(basis) = s.rectangular_trimmed_basis() else {
+            return (false, false, 0.0, 0.0);
+        };
+        u_closed = basis.is_u_periodic();
+        v_closed = basis.is_v_periodic();
+        u_period = if u_closed { basis.u_period() } else { 0.0 };
+        v_period = if v_closed { basis.v_period() } else { 0.0 };
+
+        if !u_closed && !v_closed {
+            let (global_umin, global_umax) = basis.u_range();
+            let (global_vmin, global_vmax) = basis.v_range();
+            if basis.is_u_closed()
+                && (umin - global_umin).abs() < tol
+                && (umax - global_umax).abs() < tol
+            {
+                u_closed = true;
+                u_period = umax - umin;
+            }
+            if basis.is_v_closed()
+                && (vmin - global_vmin).abs() < tol
+                && (vmax - global_vmax).abs() < tol
+            {
+                v_closed = true;
+                v_period = vmax - vmin;
+            }
         }
     }
-    let _ = tol;
-    (u_per, v_per, an_u, an_v)
+    (u_closed, v_closed, u_period, v_period)
 }
 
 fn u_v_resolution(s: &dyn Surface, tol: f64) -> (f64, f64) {
-    let (umin, umax) = s.u_range();
-    let (vmin, vmax) = s.v_range();
-    let du_span = (umax - umin).abs().max(CONFUSION);
-    let dv_span = (vmax - vmin).abs().max(CONFUSION);
-    let p0 = s.d0(0.5 * (umin + umax), 0.5 * (vmin + vmax));
-    let pu = s.d0(0.5 * (umin + umax) + 0.01 * du_span, 0.5 * (vmin + vmax));
-    let pv = s.d0(0.5 * (umin + umax), 0.5 * (vmin + vmax) + 0.01 * dv_span);
-    let lu = p0.distance(&pu).max(CONFUSION) / (0.01 * du_span);
-    let lv = p0.distance(&pv).max(CONFUSION) / (0.01 * dv_span);
-    ((tol / lu).max(PCONFUSION), (tol / lv).max(PCONFUSION))
+    (
+        occt_geom::approx_same_parameter::u_resolution(s, tol),
+        occt_geom::approx_same_parameter::v_resolution(s, tol),
+    )
 }
 
-fn project_2d_on_curve(p: &GpPnt2d, c: &dyn Curve2d, t1: f64, t2: f64) -> Option<(f64, f64)> {
-    let n = 48usize;
-    let mut best_d = f64::MAX;
-    let mut best_t = 0.5 * (t1 + t2);
-    for i in 0..=n {
-        let u = i as f64 / n as f64;
-        let t = t1 + u * (t2 - t1);
-        let q = c.d0(t);
-        let d = (q.x() - p.x()).hypot(q.y() - p.y());
-        if d < best_d {
-            best_d = d;
-            best_t = t;
-        }
-    }
-    let span = (t2 - t1).abs().max(PCONFUSION);
-    let mut t = best_t;
-    for _ in 0..8 {
-        let h = 1e-4 * span;
-        let q = c.d0(t);
-        let (_, d1) = c.d1(t);
-        let rx = q.x() - p.x();
-        let ry = q.y() - p.y();
-        let g = rx * d1.x() + ry * d1.y();
-        let mag = d1.square_magnitude().max(RESOLUTION);
-        t -= g / mag;
-        t = t.clamp(t1.min(t2), t1.max(t2));
-        let q2 = c.d0(t);
-        let d2 = (q2.x() - p.x()).hypot(q2.y() - p.y());
-        if d2 < best_d {
-            best_d = d2;
-            best_t = t;
-        }
-        let _ = h;
-    }
-    Some((best_t, best_d))
+fn project_2d_on_curve(
+    p: &occt_core::gp::GpPnt2d,
+    c: &Arc<dyn Curve2d>,
+    t1: f64,
+    t2: f64,
+) -> Option<(f64, f64)> {
+    let projection = ProjectPointOnCurve2d::with_curve_range(p, c, t1, t2);
+    Some((
+        projection.lower_distance_parameter()?,
+        projection.lower_distance()?,
+    ))
+}
+
+fn trimmed_curve(c: &dyn Curve2d, t1: f64, t2: f64) -> Arc<dyn Curve2d> {
+    Arc::new(Geom2dTrimmedCurve::new(clone_curve(c), t1, t2))
 }
 
 fn translate_curve(c: &dyn Curve2d, t1: f64, t2: f64, du: f64, dv: f64) -> Arc<dyn Curve2d> {
     let mut tr = GpTrsf2d::identity();
     tr.set_translation_vec(&GpVec2d::new(du, dv));
-    let moved = c.transformed(&tr);
-    let _ = (t1, t2);
-    Arc::from(moved)
+    Arc::from(trimmed_curve(c, t1, t2).transformed(&tr))
 }
 
 fn clone_curve(c: &dyn Curve2d) -> Arc<dyn Curve2d> {
@@ -215,16 +191,16 @@ pub fn do_split_seam_on_face(split: &Edge, f: &Face) -> bool {
             an_v1 = an_v - an_v_period;
         }
     }
-    if (an_u1 - an_u).abs() <= PCONFUSION && (an_v1 - an_v).abs() <= PCONFUSION {
+    if an_u1 == an_u && an_v1 == an_v {
         return false;
     }
     // `AlgoTools3D.cxx:199`: `aScPr = (anU1 == anU) ? aDir2D1 * aDOX : aDir2D1 * aDOY`.
-    let sc_pr = if (an_u1 - an_u).abs() <= PCONFUSION {
+    let sc_pr = if an_u1 == an_u {
         dir2d1.dot(&dox)
     } else {
         dir2d1.dot(&doy)
     };
-    let c1 = clone_curve(c2d1.as_ref());
+    let c1 = trimmed_curve(c2d1.as_ref(), a, b);
     let c2 = translate_curve(c2d1.as_ref(), a, b, an_u1 - an_u, an_v1 - an_v);
     let fk = shape_key(&f.0);
     let (first, second) = if !b_is_left {
@@ -239,7 +215,6 @@ pub fn do_split_seam_on_face(split: &Edge, f: &Face) -> bool {
         (c2, c1)
     };
     GeometryRegistry::global().set_edge_pcurves(&sp.0, fk, vec![first, second]);
-    let _ = (b_u, b_v, an_u, an_v);
     true
 }
 
@@ -272,8 +247,8 @@ pub fn do_split_seam_on_face_origin(e_origin: &Edge, e_split: &Edge, face: &Face
     let (t1, t2) = GeometryRegistry::global().edge_parameters(&e_origin.0);
     let t_val = intermediate_point(ts1, ts2);
     let (p_mid, v_tgt) = c2d_split.d1(t_val);
-    let proj1 = project_2d_on_curve(&p_mid, c2d1.as_ref(), t1, t2);
-    let proj2 = project_2d_on_curve(&p_mid, c2d2.as_ref(), t1, t2);
+    let proj1 = project_2d_on_curve(&p_mid, &c2d1, t1, t2);
+    let proj2 = project_2d_on_curve(&p_mid, &c2d2, t1, t2);
     if proj1.is_none() && proj2.is_none() {
         return false;
     }
@@ -291,7 +266,7 @@ pub fn do_split_seam_on_face_origin(e_origin: &Edge, e_split: &Edge, face: &Face
     };
     let du = new_pnt.x() - p_mid.x();
     let dv = new_pnt.y() - p_mid.y();
-    let c1 = clone_curve(c2d_split.as_ref());
+    let c1 = trimmed_curve(c2d_split.as_ref(), ts1, ts2);
     let c2 = translate_curve(c2d_split.as_ref(), ts1, ts2, du, dv);
     let (p_proj, v_tgt_origin) = if dist1 < dist2 {
         let t = proj1.map(|(t, _)| t).unwrap_or(t_val);

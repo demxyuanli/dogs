@@ -658,6 +658,9 @@ impl PaveFillerLike for PaveFiller {
     fn ds_mut(&mut self) -> &mut BopdsDS {
         &mut self.ds
     }
+    fn fuzzy_value(&self) -> f64 {
+        self.fuzzy_value()
+    }
     fn add_error(&mut self, msg: String) {
         self.errors.push(msg);
     }
