@@ -3,13 +3,15 @@
 #   occt_probe   (specs/occt_probe, compiled from the OCCT sources/libraries)
 #   record_dump  (crates/occt-topo/examples/record_dump.rs, the port)
 #
-# Both read the same STEP file with their own reader, and in `rt-iges` both also
-# write IGES with their own writer and read that file back with their own
-# reader. The only input is the STEP source file; nothing is compared against a
-# model produced by an external application.
+# Both sides run the same pipeline from the same source file. `read` compares
+# the two readers. `rt-iges`, `rt-iges1`, `rt-step` and `rt-brep` each write
+# with that side's own writer and read the result back. `x-iges`, `x-iges1`,
+# `x-step` and `x-brep` have both readers open the file the port just wrote.
+# `-Set` picks the seed ladder (default `data` is `data\*.step`).
 #
 #   powershell -File specs\record_parity\run_record_parity.ps1 [-Only Cube,rev]
-#                                                              [-Deflection 0.1] [-Angle 0.5]
+#       [-Set l0|l1|l2|occ|iges|brep|flex|all] [-Modes read,rt-brep,rt-step,rt-iges,x-brep]
+#       [-Deflection 0.1] [-Angle 0.5] [-Profile debug|release]
 #
 # Records land in .target-gate/record/ as <stem>.<side>.<mode>.txt so a failure
 # can be inspected by hand. Fields are graded in four bands (see `Classify`):
@@ -17,21 +19,31 @@
 #   REAL    geometry differs above the noise floor
 #   THRESH  mesh node/triangle totals differ (deflection tie-break, not a defect)
 #   TINY    floating fields below 1e-6 relative (last-digit noise)
-# Exit code is the number of STRUCT + REAL records; THRESH and TINY are printed
-# for the record only.
+# A record the run never produced is not a verdict: a non-zero side exit code,
+# a missing record or a record older than its own input is reported as FAIL and
+# fails the gate instead of being diffed. Each printed row labels its bands
+# (`REAL:a,b  THRESH:c  TINY:d`) so a real cell cannot be mistaken for a tie-break.
+# Exit code is the number of STRUCT + REAL + FAIL records; THRESH and TINY are
+# printed for the record only.
 
 param(
     [string[]] $Only = @(),
     [double] $Deflection = 0.1,
     [double] $Angle = 0.5,
-    [string[]] $Modes = @('read', 'rt-iges')
+    [string[]] $Modes = @('read', 'rt-iges'),
+    # data: data\*.step (historical default). Ladder sets are ordered simple to complex.
+    [string] $Set = 'data',
+    # Cargo profile of the port binary. The pipeline and the record format are
+    # the same in either profile; only the wall clock differs, which matters for
+    # the flex set (30 MB and 86 MB solids: minutes per mode under `debug`).
+    [string] $Profile = 'debug'
 )
 
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))
 $Work = Join-Path $Repo '.target-gate\record'
 $Probe = Join-Path $Repo 'specs\occt_probe\probe.bat'
-$Port = Join-Path $Repo 'crates\occt-topo\target\debug\examples\record_dump.exe'
+$Port = Join-Path $Repo "target\$Profile\examples\record_dump.exe"
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
@@ -55,7 +67,7 @@ function Near([double] $a, [double] $b) {
 #         a failure.
 #   REAL  above that: a geometry deviation that has to be explained. Failure.
 function Classify([double] $a, [double] $b) {
-    if ([double]::IsNaN($a) -and [double]::IsNaN($b)) { return 'OK' }
+    if ([double]::IsNaN($a) -or [double]::IsNaN($b)) { return 'REAL' }
     if (Near $a $b) { return 'OK' }
     $abs = [Math]::Abs($a - $b)
     $mag = [Math]::Max([Math]::Abs($a), [Math]::Abs($b))
@@ -169,7 +181,10 @@ function Compare-Record([string] $occPath, [string] $portPath) {
     }
     $va = Num $a.Scalars['VOLUME']
     $vb = Num $b.Scalars['VOLUME']
-    if (($va -ne 0) -and ($vb -ne 0) -and ([Math]::Sign($va) -ne [Math]::Sign($vb))) {
+    if ([double]::IsNaN($va) -or [double]::IsNaN($vb)) {
+        $struct.Add("VOLUME  occ=$($a.Scalars['VOLUME'])  port=$($b.Scalars['VOLUME'])")
+    }
+    elseif (($va -ne 0) -and ($vb -ne 0) -and ([Math]::Sign($va) -ne [Math]::Sign($vb))) {
         # A sign flip is an orientation defect, not a precision difference.
         $struct.Add("VOLUME.sign  occ=$($a.Scalars['VOLUME'])  port=$($b.Scalars['VOLUME'])")
     }
@@ -180,19 +195,61 @@ function Compare-Record([string] $occPath, [string] $portPath) {
     GradeList $bands 'CENTROID' $a.Scalars['CENTROID'] $b.Scalars['CENTROID']
     GradeList $bands 'BBOX' $a.Scalars['BBOX'] $b.Scalars['BBOX']
 
-    $fa = @($a.Faces | Sort-Object Key)
-    $fb = @($b.Faces | Sort-Object Key)
-    if ($fa.Count -ne $fb.Count) {
-        $struct.Add("FACE count  occ=$($fa.Count)  port=$($fb.Count)")
-    }
-    $n = [Math]::Min($fa.Count, $fb.Count)
-    for ($i = 0; $i -lt $n; $i++) {
-        $x = $fa[$i]; $y = $fb[$i]
-        if ($x.Type -ne $y.Type) { $struct.Add("FACE[$i] type  occ=$($x.Type)  port=$($y.Type)  occbbox=$($x.Key)  portbbox=$($y.Key)"); continue }
-        if ($x.Wires -ne $y.Wires) { $struct.Add("FACE[$i] wires  occ=$($x.Wires)  port=$($y.Wires)  $($x.Key)") }
-        if ($x.Edges -ne $y.Edges) { $struct.Add("FACE[$i] edges  occ=$($x.Edges)  port=$($y.Edges)  $($x.Key)") }
-        Grade $bands "FACE[$i] area" $x.Area $y.Area $x.Key
-        GradeList $bands "FACE[$i] bbox" $x.BBox $y.BBox $x.Key
+    # Faces are paired per type by nearest bounding box, not by a sorted text
+    # key. A 6-decimal key splits on values that are already inside the noise
+    # band: measured on data/occ/a3n00.stp (rt-step), the two sides agree on
+    # every face's type, wire and edge count, and on area to 4e-12 relative,
+    # but their bounding boxes differ by up to 3e-5 - enough to move a key past
+    # its neighbour and report a `type` mismatch for two faces that are both
+    # present. The pairing here only decides which occt face is graded against
+    # which port face; the bands themselves are unchanged, so a real type or
+    # count difference still lands in STRUCT.
+    $byTypeA = @{}
+    foreach ($f in $a.Faces) { $byTypeA[$f.Type] = @($byTypeA[$f.Type]) + $f }
+    $byTypeB = @{}
+    foreach ($f in $b.Faces) { $byTypeB[$f.Type] = @($byTypeB[$f.Type]) + $f }
+    $types = @($byTypeA.Keys + $byTypeB.Keys | Sort-Object -Unique)
+    $idx = 0
+    foreach ($t in $types) {
+        $ta = @($byTypeA[$t] | Where-Object { $_ })
+        $tb = @($byTypeB[$t] | Where-Object { $_ })
+        if ($ta.Count -ne $tb.Count) {
+            $struct.Add("FACE type=$t count  occ=$($ta.Count)  port=$($tb.Count)")
+        }
+        $taken = New-Object 'bool[]' ([Math]::Max($tb.Count, 1))
+        foreach ($x in $ta) {
+            $best = -1
+            $bestD = [double]::MaxValue
+            $bestArea = [double]::MaxValue
+            for ($j = 0; $j -lt $tb.Count; $j++) {
+                if ($taken[$j]) { continue }
+                $d = 0.0
+                for ($k = 0; $k -lt 6; $k++) { $d += [Math]::Abs($tb[$j].BBox[$k] - $x.BBox[$k]) }
+                $da = [Math]::Abs($tb[$j].Area - $x.Area)
+                if ($d -lt $bestD - 1e-9) {
+                    $bestD = $d; $bestArea = $da; $best = $j
+                }
+                elseif (([Math]::Abs($d - $bestD) -le 1e-9) -and ($da -lt $bestArea)) {
+                    # Identical bounding boxes leave several candidates at the
+                    # same distance (motoc FACE 179/193: two planar faces that
+                    # differ only in area). The record cannot tell them apart,
+                    # so break the tie on area; a wrong area still shows up as
+                    # a REAL delta for the pair that holds it.
+                    $bestArea = $da; $best = $j
+                }
+            }
+            if ($best -lt 0) { $struct.Add("FACE[$idx] missing  occ=$($x.Key)"); $idx++; continue }
+            $taken[$best] = $true
+            $y = $tb[$best]
+            if ($x.Wires -ne $y.Wires) { $struct.Add("FACE[$idx] wires  occ=$($x.Wires)  port=$($y.Wires)  $($x.Key)") }
+            if ($x.Edges -ne $y.Edges) { $struct.Add("FACE[$idx] edges  occ=$($x.Edges)  port=$($y.Edges)  $($x.Key)") }
+            Grade $bands "FACE[$idx] area" $x.Area $y.Area $x.Key
+            GradeList $bands "FACE[$idx] bbox" $x.BBox $y.BBox $x.Key
+            $idx++
+        }
+        for ($j = 0; $j -lt $tb.Count; $j++) {
+            if (-not $taken[$j]) { $struct.Add("FACE[$idx] extra  port=$($tb[$j].Key)"); $idx++ }
+        }
     }
 
     $ma = @{}
@@ -209,13 +266,64 @@ function Compare-Record([string] $occPath, [string] $portPath) {
         if ([int] $ma[$k] -ne [int] $mb[$k]) { $thresh.Add("MESH.$k  occ=$($ma[$k])  port=$($mb[$k])") }
     }
     foreach ($k in @('area', 'defl', 'angle')) {
+        # `MESH.area` is the sum of the triangulation's triangle areas, i.e. a
+        # property of the generated mesh and not of the surface: it moves with
+        # whatever node set the deflection split accepted. When `MESH.nv` /
+        # `MESH.nf` above are already in the threshold band the two sides hold
+        # different samplings of the same surface, and the area follows that
+        # sampling (measured on data\Shape-2.step: 8 extra nodes, dnf = 2*dnv,
+        # area -5.7e-6 relative). The surface itself is covered by the exact
+        # `AREA`, `VOLUME` and `FACE[i] area` records, which are graded strictly
+        # in both cases. So the mesh area is graded in the same band as the mesh
+        # counts it is computed from; with equal counts it stays strict.
+        if ($k -eq 'area' -and $thresh.Count -gt 0 -and (Num $ma[$k]) -ne (Num $mb[$k])) {
+            $thresh.Add("MESH.area  occ=$($ma[$k])  port=$($mb[$k])  (follows MESH.nv/nf)")
+            continue
+        }
         Grade $bands "MESH.$k" $ma[$k] $mb[$k]
     }
     return [pscustomobject]@{ Struct = $struct; Real = $real; Thresh = $thresh; Tiny = $tiny }
 }
 
-$models = Get-ChildItem -LiteralPath (Join-Path $Repo 'data') -Filter *.step | Sort-Object Name
+function Get-RoundtripModels([string] $Repo, [string] $Set) {
+    $data = Join-Path $Repo 'data'
+    $names = switch ($Set) {
+        'data' { return @(Get-ChildItem -LiteralPath $data -Filter *.step | Sort-Object Name) }
+        'l0' { @('Cube.step', 'Cylinder.step', 'Cone.step', 'Sphere.step', 'Torus.step') }
+        'l1' { @('Extrusion.step', 'rev.step', 'OffsetPlaneHoleEdge.step', 'HoledPlate.step') }
+        'l2' { @('Offset.step', 'screw.step', 'Shape.step', 'Shape-1.step', 'Shape-2.step', 'linkrods.step') }
+        'occ' {
+            return @(Get-ChildItem -LiteralPath (Join-Path $data 'occ') -File |
+                Where-Object { $_.Extension -match '^\.(step|stp)$' } |
+                Sort-Object Length)
+        }
+        'flex' { @('occ\flex\Honda GX390 horizontal shaft.stp', 'occ\flex\end4.stp') }
+        'iges' { @('iges\hammer.iges', 'iges\bearing.iges') }
+        'brep' {
+            return @(Get-ChildItem -LiteralPath (Join-Path $data 'modeling') -Filter *.brep |
+                Sort-Object Length)
+        }
+        'all' {
+            $ordered = @()
+            foreach ($part in @('l0', 'l1', 'l2', 'occ', 'iges', 'brep', 'flex')) {
+                $ordered += @(Get-RoundtripModels $Repo $part)
+            }
+            return $ordered
+        }
+        default { throw "unknown -Set $Set" }
+    }
+    $out = @()
+    foreach ($name in $names) {
+        $path = Join-Path $data $name
+        if (-not (Test-Path -LiteralPath $path)) { throw "missing seed $path" }
+        $out += Get-Item -LiteralPath $path
+    }
+    return $out
+}
+
+$models = @(Get-RoundtripModels $Repo $Set)
 $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Modes = @($Modes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($want.Count -gt 0) {
     $models = $models | Where-Object { $want -contains $_.BaseName }
 }
@@ -231,27 +339,126 @@ foreach ($m in $models) {
     foreach ($mode in $Modes) {
         $occRec = Join-Path $Work "$stem.occ.$mode.txt"
         $portRec = Join-Path $Work "$stem.port.$mode.txt"
+        # A killed or crashed run must not leave the previous run's record in
+        # place: the `Test-Path` guard below only proves that a file exists, so
+        # a stale record would be diffed against a freshly written one and read
+        # as a bogus STRUCTURAL regression (T0M occ rt-step: the port wrote its
+        # .step at 12:45, its record stayed at the previous day's, and the diff
+        # reported VALID 1/0 plus 40 face deltas that reproduce as VALID 1 and
+        # TINY-only when the record is regenerated).
+        Remove-Item -LiteralPath $occRec, $portRec -Force -ErrorAction SilentlyContinue
+        $ext = switch ($mode) {
+            'rt-iges' { 'iges' }
+            'rt-iges1' { 'iges' }
+            'rt-step' { 'step' }
+            'rt-brep' { 'brep' }
+            'x-iges' { 'iges' }
+            'x-iges1' { 'iges' }
+            'x-step' { 'step' }
+            'x-brep' { 'brep' }
+            default { $null }
+        }
+        $fmt = switch ($mode) {
+            'rt-iges' { 'iges' }
+            'rt-iges1' { 'iges1' }
+            'rt-step' { 'step' }
+            'rt-brep' { 'brep' }
+            'x-iges' { 'iges' }
+            'x-iges1' { 'iges1' }
+            'x-step' { 'step' }
+            'x-brep' { 'brep' }
+            default { $null }
+        }
+        # Every side is a native process, so `$LASTEXITCODE` is the only proof a
+        # run reached its own record write. A killed side (timeout, OOM, Ctrl-C)
+        # used to leave the previous record behind and be graded as a geometry
+        # diff against data it never produced; two STRUCTURAL alarms in this
+        # effort came from exactly that. Record the side and the code instead of
+        # comparing, and fail the record.
+        $sideErrors = New-Object System.Collections.Generic.List[string]
+        # The file each record is derived from: a record older than its own input
+        # is stale by definition, whatever its contents look like.
+        $occInput = $src
+        $portInput = $src
+        $LASTEXITCODE = 0
         if ($mode -eq 'read') {
             & cmd /c "`"$Probe`" `"$src`" --record `"$occRec`" $Deflection $Angle" | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("occ exit=$LASTEXITCODE") }
+            $LASTEXITCODE = 0
             & $Port $src $portRec --defl $Deflection --angle $Angle | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("port exit=$LASTEXITCODE") }
+        }
+        elseif ($mode -like 'rt-*') {
+            $occMid = Join-Path $Work "$stem.occ.$mode.$ext"
+            $portMid = Join-Path $Work "$stem.port.$mode.$ext"
+            & cmd /c "`"$Probe`" `"$src`" --record-rt $fmt `"$occMid`" `"$occRec`" $Deflection $Angle" | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("occ exit=$LASTEXITCODE") }
+            $LASTEXITCODE = 0
+            & $Port $src $portRec --rt $fmt --mid $portMid --defl $Deflection --angle $Angle | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("port exit=$LASTEXITCODE") }
+        }
+        elseif ($mode -like 'x-*') {
+            # Both sides read the file the port just wrote. STAGE stays `read` on
+            # each record, so a format the OCCT reader rejects shows up as a
+            # missing record or a STRUCT/REAL diff rather than a stage-name mismatch.
+            $portMid = Join-Path $Work "$stem.port.$mode.$ext"
+            $scratch = Join-Path $Work "$stem.port.$mode.scratch.txt"
+            & $Port $src $scratch --rt $fmt --mid $portMid --defl $Deflection --angle $Angle | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("port-write exit=$LASTEXITCODE") }
+            $LASTEXITCODE = 0
+            & cmd /c "`"$Probe`" `"$portMid`" --record `"$occRec`" $Deflection $Angle" | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("occ exit=$LASTEXITCODE") }
+            $LASTEXITCODE = 0
+            & $Port $portMid $portRec --defl $Deflection --angle $Angle | Out-Null
+            if ($LASTEXITCODE -ne 0) { $sideErrors.Add("port exit=$LASTEXITCODE") }
+            # Both records are derived from the file the port wrote, not from the seed.
+            $occInput = $portMid
+            $portInput = $portMid
         }
         else {
-            $occMid = Join-Path $Work "$stem.occ.$mode.iges"
-            $portMid = Join-Path $Work "$stem.port.$mode.iges"
-            & cmd /c "`"$Probe`" `"$src`" --record-rt iges `"$occMid`" `"$occRec`" $Deflection $Angle" | Out-Null
-            & $Port $src $portRec --rt iges --mid $portMid --defl $Deflection --angle $Angle | Out-Null
+            throw "unknown mode $mode"
         }
-        if (-not (Test-Path $occRec) -or -not (Test-Path $portRec)) {
-            $cmp = [pscustomobject]@{ Struct = @("record missing (occ=$(Test-Path $occRec) port=$(Test-Path $portRec))"); Real = @(); Thresh = @(); Tiny = @() }
+
+        $fail = $null
+        if ($sideErrors.Count -gt 0) {
+            $fail = "SIDE-FAILURE $stem ($mode): " + ($sideErrors -join '; ')
         }
         else {
-            $cmp = Compare-Record $occRec $portRec
+            foreach ($chk in @(@('occ', $occRec, $occInput), @('port', $portRec, $portInput))) {
+                $side = $chk[0]
+                $rec = $chk[1]
+                $inp = $chk[2]
+                if (-not (Test-Path -LiteralPath $rec)) {
+                    $fail = "SIDE-FAILURE $stem ($mode): $side produced no record"
+                    break
+                }
+                if (Test-Path -LiteralPath $inp) {
+                    $recTime = (Get-Item -LiteralPath $rec).LastWriteTimeUtc
+                    $inpTime = (Get-Item -LiteralPath $inp).LastWriteTimeUtc
+                    if ($recTime -lt $inpTime) {
+                        $fail = "STALE-RECORD $stem ($mode): $side record $([IO.Path]::GetFileName($rec)) predates its input $([IO.Path]::GetFileName($inp))"
+                        break
+                    }
+                }
+            }
         }
+
         $diffPath = Join-Path $Work "$stem.$mode.diff.txt"
         # A clean record must not leave the previous run's diff behind: the file
         # is what a reader inspects by hand, and a stale one reads as a live
         # failure for a model that now passes.
         Remove-Item -LiteralPath $diffPath -Force -ErrorAction SilentlyContinue
+        if ($fail) {
+            # Not a geometry verdict: the run did not complete, so there is
+            # nothing to grade. Fail loudly rather than diffing whatever record
+            # happens to be on disk.
+            Set-Content -LiteralPath $diffPath -Value @("RECORD parity $stem ($mode)", 'NOT COMPARED (run did not complete)', $fail)
+            $rows += [pscustomobject]@{ Model = $stem; Mode = $mode; Result = 'FAIL'; Fields = $fail }
+            $bad++
+            continue
+        }
+
+        $cmp = Compare-Record $occRec $portRec
         if ($cmp.Struct.Count -eq 0 -and $cmp.Real.Count -eq 0 -and $cmp.Thresh.Count -eq 0 -and $cmp.Tiny.Count -eq 0) {
             $rows += [pscustomobject]@{ Model = $stem; Mode = $mode; Result = 'OK'; Fields = '' }
         }
@@ -267,9 +474,15 @@ foreach ($m in $models) {
             if ($cmp.Real.Count -gt 0) { $groups += @{ Name = 'REAL'; List = $cmp.Real } }
             if ($cmp.Thresh.Count -gt 0) { $groups += @{ Name = 'THRESH'; List = $cmp.Thresh } }
             if ($cmp.Tiny.Count -gt 0) { $groups += @{ Name = 'TINY'; List = $cmp.Tiny } }
-            $fields = @($groups | ForEach-Object { @($_.List) } | ForEach-Object { ($_ -split ' {2,}')[0] })
+            # One prefixed group per band: the summary column used to concatenate
+            # REAL, THRESH and TINY, so a real geometry cell was printed as just
+            # another name in the same list as a mesh-count tie-break.
+            $fields = @($groups | ForEach-Object {
+                $names = @($_.List | ForEach-Object { ($_ -split ' {2,}')[0] })
+                $_.Name + ':' + ($names -join ',')
+            })
             $result = $groups[0].Name
-            $rows += [pscustomobject]@{ Model = $stem; Mode = $mode; Result = $result; Fields = ($fields -join ',') }
+            $rows += [pscustomobject]@{ Model = $stem; Mode = $mode; Result = $result; Fields = ($fields -join '  ') }
             switch ($result) {
                 'STRUCT' { $bad++ }
                 'REAL' { $realBad++ }
@@ -287,6 +500,7 @@ $rows | ForEach-Object {
         'THRESH' { Write-Host ("THRESH  {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor DarkGray }
         'TINY' { Write-Host ("TINY    {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Yellow }
         'REAL' { Write-Host ("REAL    {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Magenta }
+        'FAIL' { Write-Host ("FAIL    {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Red }
         default { Write-Host ("STRUCT  {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Red }
     }
 }

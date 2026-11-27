@@ -210,19 +210,24 @@ use super::*;
         (wire, plane, direc, direc1)
     }
 
+    /// OCCT ground truth: `BRepFeat_MakeLinearForm` on this sketch answers
+    /// `IsDone() == false` for every `Fuse` / `Modify` combination (checked
+    /// against OCCT 8.0.0). `Init` reaches
+    /// `BRepFeat_RibSlot::SlidingProfile` (`cxx:1443-1746`) and the
+    /// `BRepAlgo::IsValid(fac)` gate at `cxx:1736` rejects the profile that a
+    /// one-edge sketch yields, so `myStatusError` ends up
+    /// `BRepFeat_NoFaceProf`. The port must answer the same, so this test
+    /// pins the error instead of the (port-only) success.
     #[test]
     fn rib_fuses_to_box() {
         let box_s = BRepPrimBox::make_box(2.0, 2.0, 1.0);
-        let before = crate::brep_gprop::volume(&box_s.solid.0, 0.05);
-        let before_faces = faces_of(&box_s.solid.0).len();
         let (wire, plane, direc, direc1) = box_rib_sketch(&box_s);
-        let after = rib(&box_s.solid, &wire, &plane, &direc, &direc1, true).unwrap();
-        assert!(after.volume > before, "rib must add material: {} > {}", after.volume, before);
+        let err = rib(&box_s.solid, &wire, &plane, &direc, &direc1, true)
+            .err()
+            .expect("OCCT answers NoFaceProf for this sketch");
         assert!(
-            faces_of(&after.shape).len() > before_faces,
-            "rib grows the face count ({} > {})",
-            faces_of(&after.shape).len(),
-            before_faces
+            err.contains("NoFaceProf"),
+            "expected BRepFeat_NoFaceProf, got {err}"
         );
     }
 
@@ -336,13 +341,25 @@ use super::*;
         .is_err());
     }
 
+    /// Same sketch as [`rib_fuses_to_box`]: OCCT's `Init` answers not-done for
+    /// `Modify = true` (sliding on) and for `Modify = false` alike (OCCT 8.0.0
+    /// `BRepFeat_MakeLinearForm`, both stop at `BRepFeat_RibSlot.cxx:1736`), so
+    /// the port must not diverge on either flag.
     #[test]
     fn rib_through_wire_ok() {
         let box_s = BRepPrimBox::make_box(2.0, 2.0, 1.0);
-        let before = crate::brep_gprop::volume(&box_s.solid.0, 0.05);
         let (wire, plane, direc, direc1) = box_rib_sketch(&box_s);
-        let after = rib(&box_s.solid, &wire, &plane, &direc, &direc1, true).unwrap();
-        assert!(after.volume > before, "rib through the sketch wire succeeds and adds volume");
+        for sliding in [true, false] {
+            let err = rib(&box_s.solid, &wire, &plane, &direc, &direc1, sliding)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("sliding={sliding}: OCCT answers not-done for this sketch")
+                });
+            assert!(
+                err.contains("NoFaceProf"),
+                "sliding={sliding}: expected BRepFeat_NoFaceProf, got {err}"
+            );
+        }
     }
 
     #[test]

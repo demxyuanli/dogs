@@ -167,7 +167,38 @@ pub(super) fn perform_approx(c: &dyn Curve, pl: &GpAx3, d: &GpDir) -> Option<Geo
         Constraint::TangencyPoint,
     );
     fit.set_max_segments(nb_segm);
+    let dbg = std::env::var_os("PLNDBG").is_some();
+    if dbg {
+        let u0 = f.first_parameter();
+        let u1 = f.last_parameter();
+        eprintln!(
+            "PLNDBG approx f=({u0},{u1}) ctype={:?} p0={:?} pm={:?} p1={:?}",
+            curve_type(c),
+            c.d0(u0),
+            c.d0(0.5 * (u0 + u1)),
+            c.d0(u1)
+        );
+    }
     fit.perform(&f);
+    if dbg {
+        eprintln!(
+            "PLNDBG approx done={} nbcurves={}",
+            fit.is_all_approximated(),
+            fit.nb_multi_curves()
+        );
+        for i in 1..=fit.nb_multi_curves() as i32 {
+            let (k0, k1) = fit.parameters(i);
+            let (e3, _) = fit.error(i);
+            let pol = fit.value(i).curve3d(1);
+            eprintln!(
+                "PLNDBG seg{i} par=({k0},{k1}) err={e3} npoles={} first={:?} mid={:?} last={:?}",
+                pol.len(),
+                pol.first(),
+                pol.get(pol.len() / 2),
+                pol.last()
+            );
+        }
+    }
     if !fit.is_all_approximated() {
         return None;
     }

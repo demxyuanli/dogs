@@ -100,11 +100,18 @@ impl WireDataBoundary {
 
         let mut lsewd3d = edge3d.to_vec();
         let mut lsewd2d = Vec::new();
+        // `Gsewd3d` / `Gsewd2d`: the per-call accumulators
+        // (`IGESControl_IGESBoundary.cxx:160-164`). They are distinct from
+        // `mysewd3d` / `mysewd2d` (`self.wire3` / `self.wire2`), which take
+        // them once per call at `cxx:512-535`.
+        let mut gsewd3d: Vec<Edge> = Vec::new();
+        let mut gsewd2d: Vec<Edge> = Vec::new();
 
         if translate3d && !translate2d {
-            // `cxx:240-265`, `usescurve` arm: `Gsewd->Add(scurve3d->Wire())`.
+            // `cxx:201-204`, `usescurve` arm: `Gsewd->Add(scurve3d->Wire())`.
+            // `Gsewd3d` is not filled on this arm.
         } else if !translate3d && translate2d {
-            // `cxx:266-281`.
+            // `cxx:228-241`.
             for child in param_curves.iter().flatten() {
                 if let Ok(edges) = edges_from_2d(session, *child, face, trans, u_fact) {
                     lsewd2d.extend(edges);
@@ -113,19 +120,13 @@ impl WireDataBoundary {
             if toreverse2d {
                 lsewd2d = reverse_curves_2d(&lsewd2d, face);
             }
+            gsewd2d = lsewd2d.clone();
         } else {
             // `cxx:282-437`: both representations with `len3d == 1`.
             // `TC.SetBadCase(false)` / `BadCase()` (`cxx:291-311`): the 508
             // caller hands over a prebuilt edge, so nothing reports the
             // closed-arc bad case for the 3D side.
-            let mut lsewd3d_c = std::mem::take(&mut lsewd3d);
-            self.ok3 &= connect_next_wire(
-                &mut self.wire3,
-                &mut lsewd3d_c,
-                self.precision,
-                self.maxtol,
-            );
-            lsewd3d = lsewd3d_c;
+            self.ok3 &= connect_next_wire(&mut gsewd3d, &mut lsewd3d, self.precision, self.maxtol);
             let mut bad2d = false;
             let mut local2d = false;
             if let Some(&child2) = seq2d.first() {
@@ -136,12 +137,8 @@ impl WireDataBoundary {
                         if toreverse2d {
                             lsewd2d = reverse_curves_2d(&lsewd2d, face);
                         }
-                        self.ok2 &= connect_next_wire(
-                            &mut self.wire2,
-                            &mut lsewd2d,
-                            self.precision,
-                            self.maxtol,
-                        );
+                        self.ok2 &=
+                            connect_next_wire(&mut gsewd2d, &mut lsewd2d, self.precision, self.maxtol);
                         local2d = true;
                     }
                     _ => {}
@@ -168,8 +165,47 @@ impl WireDataBoundary {
                     if !transfer_pcurve(edge2, &lsewd3d[k], face) {
                         continue;
                     }
+                    if std::env::var_os("DOGS_IGES_UV_TRACE").is_some() {
+                        let reg2 = GeometryRegistry::global();
+                        let key2 = GeometryRegistry::shape_key(face);
+                        if let Some(pc2) = reg2.edge_pcurves(&lsewd3d[k].0, key2).into_iter().next() {
+                            let (ra, rb) = reg2.pcurve_range(&lsewd3d[k].0, key2).unwrap_or((0.0, 0.0));
+                            let pa = pc2.d0(ra);
+                            let pb = pc2.d0(rb);
+                            eprintln!(
+                                "XFER k={} range=[{:.9},{:.9}] vals=({:.6},{:.6})->({:.6},{:.6})",
+                                k, ra, rb, pa.x(), pa.y(), pb.x(), pb.y()
+                            );
+                        }
+                    }
                     let _ = ShapeFixEdge::new().fix_reversed_2d(&lsewd3d[k], face);
+                    if std::env::var_os("DOGS_IGES_UV_TRACE").is_some() {
+                        let reg2 = GeometryRegistry::global();
+                        let key2 = GeometryRegistry::shape_key(face);
+                        if let Some(pc2) = reg2.edge_pcurves(&lsewd3d[k].0, key2).into_iter().next() {
+                            let (ra, rb) = reg2.pcurve_range(&lsewd3d[k].0, key2).unwrap_or((0.0, 0.0));
+                            let pa = pc2.d0(ra);
+                            let pb = pc2.d0(rb);
+                            eprintln!(
+                                "FIXREV k={} range=[{:.9},{:.9}] vals=({:.6},{:.6})->({:.6},{:.6})",
+                                k, ra, rb, pa.x(), pa.y(), pb.x(), pb.y()
+                            );
+                        }
+                    }
                     fix_same_parameter(&lsewd3d[k], &face_fix);
+                    if std::env::var_os("DOGS_IGES_UV_TRACE").is_some() {
+                        let key2 = GeometryRegistry::shape_key(face);
+                        if let Some(pc2) = reg.edge_pcurves(&lsewd3d[k].0, key2).into_iter().next() {
+                            let (ra, rb) =
+                                reg.pcurve_range(&lsewd3d[k].0, key2).unwrap_or((0.0, 0.0));
+                            let pa = pc2.d0(ra);
+                            let pb = pc2.d0(rb);
+                            eprintln!(
+                                "SAMEP k={} range=[{:.9},{:.9}] vals=({:.6},{:.6})->({:.6},{:.6})",
+                                k, ra, rb, pa.x(), pa.y(), pb.x(), pb.y()
+                            );
+                        }
+                    }
                     let maxdev = reg.edge_tolerance(&lsewd3d[k].0);
                     if maxdev > self.maxtol {
                         reg.set_edge_tolerance(&lsewd3d[k].0, CONFUSION);
@@ -198,8 +234,16 @@ impl WireDataBoundary {
         }
 
         let mut lsewd = lsewd3d.clone();
-        // `cxx:437-439`.
-        if !connect_next_wire(&mut self.out, &mut lsewd, self.precision, self.maxtol) {
+        // `IGESControl_IGESBoundary.cxx:437-508` connects onto the local `Gsewd`
+        // created at `cxx:159`, not onto `mysewd`. `Connect` at `cxx:512` is
+        // what appends that local wire. The 3D-only arm (`cxx:241-264`) never
+        // enters here. A failed connect must not write the recovered wire into
+        // `mysewd` early: an empty 2D wire has tolerance 0, so `tol3 < tol2`
+        // is false and the 3D edge would be discarded.
+        let mut local_gsewd: Vec<Edge> = Vec::new();
+        if translate2d
+            && !connect_next_wire(&mut local_gsewd, &mut lsewd, self.precision, self.maxtol)
+        {
             // `cxx:446-508`: re-transfer every segment, run
             // `ShapeFix_Wire::Perform` on each wire, and keep the one whose
             // maximum tolerance is smaller. `Gsewd2d` is then filled with the
@@ -234,13 +278,25 @@ impl WireDataBoundary {
             } else {
                 rebuilt2d
             };
-            self.wire3 = rebuilt3d;
-            self.wire2 = self.wire3.clone();
-            self.out.extend(keep.clone());
+            // `cxx:493-497`: both local accumulators are reset to the rebuilt
+            // 3D wire; `mysewd3d` / `mysewd2d` are untouched here.
+            gsewd3d = rebuilt3d;
+            gsewd2d = gsewd3d.clone();
             self.ok = true;
             self.ok3 = true;
             self.ok2 = true;
             lsewd = keep;
+        }
+
+        if std::env::var_os("DOGS_IGES_LOOP_TRACE").is_some() {
+            eprintln!(
+                "CONNB item={} out={:?} w3={:?} w2={:?} l3={:?}",
+                number,
+                self.out.iter().map(|e| e.0.orientation()).collect::<Vec<_>>(),
+                self.wire3.iter().map(|e| e.0.orientation()).collect::<Vec<_>>(),
+                self.wire2.iter().map(|e| e.0.orientation()).collect::<Vec<_>>(),
+                lsewd3d.iter().map(|e| e.0.orientation()).collect::<Vec<_>>()
+            );
         }
 
         if number > 1 {
@@ -252,29 +308,26 @@ impl WireDataBoundary {
                 self.precision,
                 self.maxtol,
             );
-            let mut w3 = std::mem::take(&mut self.wire3);
             self.ok3 &= connect_wire(
-                &mut w3,
-                &mut lsewd3d,
+                &mut self.wire3,
+                &mut gsewd3d,
                 len3d > 1,
                 self.precision,
                 self.maxtol,
             );
-            self.wire3 = w3;
-            let mut w2 = std::mem::take(&mut self.wire2);
             self.ok2 &= connect_wire(
-                &mut w2,
-                &mut lsewd2d,
+                &mut self.wire2,
+                &mut gsewd2d,
                 len2d > 1,
                 self.precision,
                 self.maxtol,
             );
-            self.wire2 = w2;
         } else {
-            // `cxx:530-535`.
+            // `cxx:530-535`: `mysewd = Gsewd`, `mysewd3d = Gsewd3d`,
+            // `mysewd2d = Gsewd2d`.
             self.out = lsewd.clone();
-            self.wire3 = lsewd3d.clone();
-            self.wire2 = lsewd2d;
+            self.wire3 = gsewd3d;
+            self.wire2 = gsewd2d;
         }
         Ok(lsewd)
     }

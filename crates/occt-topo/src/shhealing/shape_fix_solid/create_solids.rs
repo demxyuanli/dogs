@@ -73,7 +73,15 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
         let st = if let Some((_, found)) = status.iter().find(|(s, _)| is_same(s, shell1)) {
             *found
         } else {
+            let t_cls = std::time::Instant::now();
             let st = status_of(classify_infinite(shell1));
+            if std::env::var_os("RECORD_PHASE").is_some() {
+                eprintln!(
+                    "PHASE cs-classify faces={} st={st} {:.3}s",
+                    faces_of(shell1).len(),
+                    t_cls.elapsed().as_secs_f64()
+                );
+            }
             status.push((shell1.clone(), st));
             st
         };
@@ -90,6 +98,7 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
         };
         let mut sc = SolidClassifier::new();
         sc.load(solid);
+        let t_loop = std::time::Instant::now();
         for (j, shell2) in shells.iter().enumerate() {
             // cxx:180 `BRep_Tool::IsClosed(aShell2)`.
             if i == j || !BRepTool::is_closed(shell2) || contains_shape(&holes, shell2) {
@@ -125,6 +134,13 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
                     holes.push(shell2.clone());
                 }
             }
+        }
+        if std::env::var_os("RECORD_PHASE").is_some() {
+            eprintln!(
+                "PHASE cs-pairs faces={} {:.3}s",
+                faces_of(shell1).len(),
+                t_loop.elapsed().as_secs_f64()
+            );
         }
     }
     let mut nested = Vec::new();
@@ -205,6 +221,9 @@ pub fn create_solids(shape: &TopoShape) -> Option<Vec<TopoShape>> {
         out
     };
     let (roots, status) = collect_solids(&shells);
+    if std::env::var_os("RECORD_PHASE").is_some() {
+        eprintln!("PHASE cs-collect roots={}", roots.len());
+    }
     let mut shell_solid: Vec<(TopoShape, TopoShape)> = Vec::new();
     let mut done = false;
     for root in &roots {
@@ -260,9 +279,11 @@ pub fn create_solids(shape: &TopoShape) -> Option<Vec<TopoShape>> {
             }
         }
     }
+    if std::env::var_os("RECORD_PHASE").is_some() {
+        eprintln!("PHASE cs-faceshells distinct={}", face_shells.len());
+    }
     for (_, owners) in &face_shells {
-        if owners.len() < 2 {
-            continue;
+        if owners.len() < 2 {            continue;
         }
         done = shape.shape_type() != ShapeType::CompSolid || done;
         let mut solids = Vec::new();

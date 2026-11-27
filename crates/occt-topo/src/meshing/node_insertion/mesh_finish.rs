@@ -100,6 +100,15 @@ impl DelaunayNodeInsertionMeshAlgo {
                 ds.nb_nodes(),
                 ds.elements_of_domain().len()
             );
+            for i in 1..=ds.nb_nodes() as i32 {
+                let v = ds.node(i);
+                eprintln!(
+                    "PREDCDUMP BASE N {} {:.17e} {:.17e}",
+                    i,
+                    v.location.x(),
+                    v.location.y()
+                );
+            }
             for &tid in ds.elements_of_domain() {
                 let e = ds.element(tid);
                 let n = ds.element_nodes(&e);
@@ -117,7 +126,30 @@ impl DelaunayNodeInsertionMeshAlgo {
                 }
                 idxs.push(idx);
             }
-            delaun.add_vertices(&mut idxs);
+            // `PREDCDUMP` face filter needs `post_face` set even without `POSTDUMP`.
+            if crate::debug_flags::pre_dc_dump() {
+                crate::debug_flags::set_post_face(_face_index);
+            }
+            // `PREDCINS=1`: replay surface inserts one id at a time after the same
+            // x+y heap sort as `AddVertices`, matching the probe's `OCCT_DCREPLAY`
+            // loop (each call still ends in `ProcessConstraints`). Default path
+            // stays the batched `AddVertices` of the real mesher.
+            if crate::debug_flags::value("PREDCINS").as_deref() == Some("1") {
+                let coords: std::collections::HashMap<i32, (f64, f64)> = idxs
+                    .iter()
+                    .map(|&i| {
+                        let p = delaun.result().node(i).location;
+                        (i, (p.x(), p.y()))
+                    })
+                    .collect();
+                crate::meshing::delaun::heap_sort_by_xy_sum(&mut idxs, |i| coords[i]);
+                for &idx in &idxs {
+                    let mut one = vec![idx];
+                    delaun.add_vertices(&mut one);
+                }
+            } else {
+                delaun.add_vertices(&mut idxs);
+            }
         }
 
         // TEMP PREDCDUMP: the state the deflection control starts from, i.e. the
@@ -218,6 +250,37 @@ impl DelaunayNodeInsertionMeshAlgo {
         };
         let mut ctrl = DelaunayDeflectionControlMeshAlgo::new(params);
         let mut view = ParametricDelaun { delaun, ru, rv, delta };
+        // TEMP POSTDUMP P0: the state the node-insertion step hands to the
+        // deflection control, i.e. the probe's `OCCTDC POST_INSERT`
+        // (`structdump_probe.cpp:344`). Lets the two structures be compared
+        // before the first control pass decides anything.
+        if crate::debug_flags::post_dump()
+            && crate::debug_flags::value("POSTFACE")
+                .and_then(|v| v.parse::<usize>().ok())
+                .map_or(true, |f| f == face_index)
+        {
+            let ds = view.delaun.result();
+            eprintln!(
+                "POSTDUMP P0 face={} nodes={} domain={}",
+                face_index,
+                ds.nb_nodes(),
+                ds.elements_of_domain().len()
+            );
+            for &tid in ds.elements_of_domain() {
+                let e = ds.element(tid);
+                let n = ds.element_nodes(&e);
+                eprintln!("POSTDUMP P0 T {} {} {} {}", tid, n[0], n[1], n[2]);
+            }
+            for id in 1..=ds.nb_nodes() as i32 {
+                let p = ds.node(id).location.coord;
+                eprintln!(
+                    "POSTDUMP P0 N {} {:.17e} {:.17e}",
+                    id,
+                    p.x(),
+                    p.y()
+                );
+            }
+        }
         let mut pass_no = 0usize;
         let max_defl = ctrl.post_process(&mut view, surface, face_deflection, &mut |mesh, nodes| {
             pass_no += 1;

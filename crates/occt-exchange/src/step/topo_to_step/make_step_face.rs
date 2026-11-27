@@ -1,11 +1,19 @@
 //! `TopoDSToStep_MakeStepFace` (`TopoDSToStep_MakeStepFace.cxx`).
 
+use std::f64::consts::PI;
 use std::sync::Arc;
 
+use occt_core::gp::{GpAx2, GpCirc, GpPnt};
+use occt_core::kernel::geomabs::Shape as GeomAbsShape;
+use occt_core::precision::{APPROXIMATION, PCONFUSION};
+use occt_geom::{
+    Curve, GeomCircle, GeomOffsetSurface, GeomSurfaceOfRevolution, Surface,
+};
 use occt_topo::abs::{Orientation, ShapeType};
 use occt_topo::boptools_2d::curve_on_surface_oriented;
 use occt_topo::brep_tool::BRepTool;
 use occt_topo::shape::{Edge, Face, TopoShape, Wire};
+use occt_topo::shhealing::ShapeAlgoAlgoContainer;
 use occt_topo::topo_tools::{explorer_shapes, wires_of_face};
 
 use crate::step::control::actor_write::helpers::StepGeomItem;
@@ -122,6 +130,10 @@ impl MakeStepFace {
             Some(b) => b,
             None => surf,
         };
+        // `MakeStepFace.cxx:194-267`: degenerate torus (major < minor) is written
+        // as a SurfaceOfRevolution so readers do not see a self-intersecting
+        // TOROIDAL_SURFACE (TestRally r1001_ec / screw.step).
+        let surf = degenerate_torus_to_revolution(&forward_face, surf);
         a_tool.set_surface_reversed(false);
 
         // GeomToStep_MakeSurface (`MakeStepFace.cxx` surface Init).
@@ -209,6 +221,87 @@ fn emit_surface(
     factors: &StepDataFactors,
 ) -> Option<Arc<StepGeomItem>> {
     MakeSurface::from_surface(surf, factors).value()
+}
+
+/// `TopoDSToStep_MakeStepFace.cxx:194-267`: when a torus (or offset-of-torus)
+/// has `MajorRadius < MinorRadius`, replace it with a SurfaceOfRevolution of
+/// the tube circle (trimmed to the face V-bounds when not a full turn).
+pub(crate) fn degenerate_torus_to_revolution(
+    face: &Face,
+    surf: Arc<dyn Surface>,
+) -> Arc<dyn Surface> {
+    let (is_offset, basis, offset_dist) =
+        if let (Some(b), Some(d)) = (surf.offset_basis_surface(), surf.offset_distance()) {
+            (true, b, d)
+        } else {
+            (false, surf.clone(), 0.0)
+        };
+    let Some(tor) = basis.gp_torus() else {
+        return surf;
+    };
+    let r_maj = tor.major_radius();
+    let r_min = tor.minor_radius();
+    if !(r_maj < r_min) {
+        return surf;
+    }
+
+    let ax3 = *tor.position();
+    let pos = ax3.location();
+    let dir = ax3.direction();
+    let x = *ax3.x_direction();
+    let loc = GpPnt::from_xyz(&pos.xyz().added(&x.xyz().multiplied(r_maj)));
+    let Ok(z_dir) = x.crossed(&dir) else {
+        return surf;
+    };
+    let Ok(ax2) = GpAx2::new(loc, z_dir, x) else {
+        return surf;
+    };
+    let circ = GpCirc::new(ax2, r_min);
+    let mut basis_curve: Arc<dyn Curve> = Arc::new(GeomCircle::new(circ));
+
+    let algo = ShapeAlgoAlgoContainer::new();
+    let (_uf, _ul, vf, vl) = algo.get_face_uv_bounds(face);
+    // Incomplete V span: convert the circle to a BSpline over [VF, VL]
+    // (`cxx:230-242`) to avoid a self-intersecting revolution.
+    if vl - vf - 2.0 * PI < -PCONFUSION {
+        if let Some(mut bs) = algo.convert_curve_to_bspline(
+            basis_curve.as_ref(),
+            vf,
+            vl,
+            APPROXIMATION,
+            GeomAbsShape::C1,
+            100,
+            9,
+        ) {
+            // `GeomConvert_ApproxCurve` on a trimmed circle keeps the trim
+            // parameter domain in OCCT; the port approx may remap to [0,1].
+            // Pcurves still live in torus V, so restore [VF, VL].
+            let (a0, a1) = (bs.first_parameter(), bs.last_parameter());
+            if (a0 - vf).abs() > PCONFUSION || (a1 - vl).abs() > PCONFUSION {
+                let span = a1 - a0;
+                if span.abs() > PCONFUSION {
+                    let (old, _) = bs.distinct_knots_and_mults();
+                    let mapped: Vec<f64> = old
+                        .iter()
+                        .map(|&k| vf + (k - a0) / span * (vl - vf))
+                        .collect();
+                    let _ = bs.set_knots(&mapped);
+                }
+            }
+            basis_curve = Arc::new(bs);
+        }
+    }
+
+    let mut axis = ax3.axis().clone();
+    if !ax3.is_direct() {
+        axis.reverse();
+    }
+    let rev: Arc<dyn Surface> = Arc::new(GeomSurfaceOfRevolution::new(basis_curve, axis));
+    if is_offset {
+        Arc::new(GeomOffsetSurface::new(rev, offset_dist))
+    } else {
+        rev
+    }
 }
 
 /// `MakeStepFace.cxx:329-460` — fill `associated_geometry` on surface/seam curves.

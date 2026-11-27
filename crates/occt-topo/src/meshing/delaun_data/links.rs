@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::super::delaun_types::{DelaunLink, DelaunPairOfIndex, VertexState};
+use super::packed_map::PackedMapOfInteger;
 use super::structure::DelaunDataStructure;
 
 impl DelaunDataStructure {
@@ -48,7 +49,7 @@ impl DelaunDataStructure {
         }
         self.links_connected_to_mut(first).push(id);
         self.links_connected_to_mut(last).push(id);
-        self.links_of_domain.insert(id);
+        self.links_of_domain.add(id);
         id
     }
 
@@ -136,7 +137,7 @@ impl DelaunDataStructure {
         let link = self.links[idx];
         self.clean_link(index, &link);
         self.link_states[idx] = VertexState::Deleted;
-        self.links_of_domain.remove(&index);
+        self.links_of_domain.remove(index);
         self.del_links.push_back(index);
     }
 
@@ -157,7 +158,8 @@ impl DelaunDataStructure {
     }
 
     /// Live link ids registered in the mesh. Source: `LinksOfDomain`.
-    pub fn links_of_domain(&self) -> &BTreeSet<i32> {
+    /// Iterates in the OCCT packed-map order (`PackedMapOfInteger`).
+    pub fn links_of_domain(&self) -> &PackedMapOfInteger {
         &self.links_of_domain
     }
 }

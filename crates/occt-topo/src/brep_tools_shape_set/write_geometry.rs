@@ -1,13 +1,23 @@
 //! WriteGeometry for BRepTools_ShapeSet (OCCT 8.0.1).
 
 use occt_core::toploc::LocationSet;
-use occt_geom::geom_tools::{write_real, Curve2dSet, CurveSet, SurfaceSet};
+use occt_geom::geom_tools::{write_real_at, Curve2dSet, CurveSet, SurfaceSet};
 use occt_topology::abs::ShapeType;
 use occt_topology::brep_tool::BRepTool;
 use occt_topology::shape::{Edge, Face, TopoShape, Vertex};
 use occt_topology::tgeometry::GeometryRegistry;
 
 use super::mesh_tables::{AsciiPolygon3DSet, AsciiPotSet, AsciiTriangulationSet};
+
+/// `TopTools_ShapeSet::Write` sets `precision(15)` (`TopTools_ShapeSet.cxx:513`)
+/// before writing the geometry tables and the TShapes section, so every real of
+/// a per-shape geometry record carries 15 significant digits (`WriteGeometry(S,
+/// OS)`, `BRepTools_ShapeSet.cxx:580-790`). The geometry tables raise the
+/// precision again on their own inside `GeomTools_*Set::Write` (17), which is
+/// why [`write_real`] stays in use for those.
+fn write_real(v: f64, out: &mut String) {
+    write_real_at(v, 15, out);
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_geometry_tables(

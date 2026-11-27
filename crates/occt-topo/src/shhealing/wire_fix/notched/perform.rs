@@ -67,6 +67,9 @@ pub fn perform_wire_first_round(
     modes: &WireFixModes,
 ) -> WireFirstRoundStatus {
     let mut status = WireFirstRoundStatus::default();
+    if crate::debug_flags::iges_trace_wire() {
+        trace_wire("enter", wire);
+    }
     // `ShapeFix_Wire::Perform` (`cxx:316-328`): CheckOrder first; FixReorder
     // only under `NeedFix(myFixReorderMode, !ReorderOK)`.
     let mut reorder_ok = check_order_3d_closed(wire, modes.closed_mode);
@@ -76,6 +79,9 @@ pub fn perform_wire_first_round(
         if reorder_st != crate::meshing::wire_order::WireOrderStatus::Same {
             status.reorder_done = true;
         }
+    }
+    if crate::debug_flags::iges_trace_wire() {
+        trace_wire("after-reorder", wire);
     }
     let reorder_before_small = reorder_ok;
     if need_fix(modes.fix_small_mode, modes.topo_mode)
@@ -96,6 +102,9 @@ pub fn perform_wire_first_round(
                 status.reorder_done = true;
             }
         }
+    }
+    if crate::debug_flags::iges_trace_wire() {
+        trace_wire("after-small-reorder", wire);
     }
     if need_fix(modes.fix_connected_mode, reorder_ok) {
         if crate::debug_flags::iges_trace_wire() {
@@ -176,7 +185,7 @@ pub fn perform_wire_first_round(
     if need_fix(modes.fix_edge_curves_mode, true)
         && need_fix(modes.fix_add_curve3d_mode, true)
     {
-        edge_curves_changed |= fix_add_curve3d_or_drop(wire, face, preci);
+        edge_curves_changed |= fix_add_curve3d_or_drop(wire, face, preci, modes.topo_mode);
     }
     // `cxx:920-936`: `NeedFix(myFixSeamMode, false)` — off at `-1` unless the
     // mode is explicitly positive; algorithm body is `FixSeam` (`cxx:1615-1637`).
@@ -358,7 +367,13 @@ pub fn perform_wire_second_round(
         } else {
             modes.fix_intersecting_edges_mode
         };
-        inter = fix_self_intersection(wire, face, preci, need_fix(intersecting_edges, true));
+        inter = fix_self_intersection(
+            wire,
+            face,
+            preci,
+            need_fix(intersecting_edges, true),
+            modes.topo_mode,
+        );
         // `cxx:440`: unconditional `FixReorder()`; does **not** rewrite
         // `ReorderOK` (`cxx:449` still uses the pre-self-intersection value).
         let _ = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
@@ -366,7 +381,21 @@ pub fn perform_wire_second_round(
     status.fixed |= inter.done;
     status.removed_segment = inter.removed_segment;
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
-        status.fixed |= fix_lacking_all(wire, face, false, preci, SHAPE_FIX_MAX_TOLERANCE);
+        status.fixed |= fix_lacking_all(
+            wire,
+            face,
+            false,
+            preci,
+            SHAPE_FIX_MAX_TOLERANCE,
+            modes.topo_mode,
+        );
+    } else if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+        eprintln!(
+            "LACKING skip nb={} reorder_ok={} mode={}",
+            stored_manifold_edges(wire).len(),
+            reorder_ok,
+            modes.fix_lacking_mode
+        );
     }
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
         for edge in stored_manifold_edges(wire) {
@@ -503,12 +532,18 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         } else {
             modes.fix_intersecting_edges_mode
         };
-        let _ = fix_self_intersection(wire, face, precision, need_fix(intersecting_edges, true));
+        let _ = fix_self_intersection(
+            wire,
+            face,
+            precision,
+            need_fix(intersecting_edges, true),
+            modes.topo_mode,
+        );
         // `cxx:440`: unconditional; `ReorderOK` for FixLacking stays pre-value.
         let _ = fix_reorder_wire(wire, face);
     }
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
-        let _ = fix_lacking_all(wire, face, false, precision, precision);
+        let _ = fix_lacking_all(wire, face, false, precision, precision, modes.topo_mode);
     }
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
         for edge in stored_manifold_edges(wire) {
@@ -519,3 +554,4 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         trace_wire("end-ctor", wire);
     }
 }
+

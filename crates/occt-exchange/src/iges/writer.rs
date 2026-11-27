@@ -15,6 +15,11 @@ pub(super) struct IgesWriter {
     /// `MaxMaxCoords` of the shape box). `0` leaves global field 20 empty,
     /// which is `hasMaxCoord == false` (`IGESData_GlobalSection.cxx:519-527`).
     pub(super) max_coord: f64,
+    /// Global section Resolution (`IGESControl_Writer.cxx:148-177`): updated
+    /// from `ShapeAnalysis_ShapeTolerance` under `write.precision.mode`
+    /// (default Average = 0). Written as field 19; the IGES reader feeds it
+    /// back as `FixShape.Tolerance3d` (`IGESToBRep_Actor.cxx:209-210`).
+    pub(super) resolution: f64,
     /// `IGESControl_Writer::myWriteMode` (`IGESControl_Writer.cxx:119-123`):
     /// `0` = Faces (`BRepToIGES_BREntity`), non-zero = BRep
     /// (`BRepToIGESBRep_Entity`). Default matches `write.iges.brep.mode = 0`
@@ -29,6 +34,9 @@ impl IgesWriter {
             roots: Vec::new(),
             point_entities: HashMap::new(),
             max_coord: 0.0,
+            // Seed matches a fresh `IGESData_GlobalSection` before the first
+            // `AddShape` overwrites it; only used when no shape is emitted.
+            resolution: occt_core::CONFUSION,
             write_mode: 0,
         }
     }
@@ -245,12 +253,59 @@ impl IgesWriter {
         }
     }
 
+    /// `IGESControl_Writer::AddShape` resolution update (`cxx:148-177`).
+    /// `write.precision.mode` default is Average (`0`); UnitValue is 1 for the
+    /// MM cascade unit this writer emits.
+    pub(super) fn note_resolution(&mut self, shape: &TopoShape, old_nb: usize) {
+        const WRITE_PRECISION_MODE: i32 = 0; // Average
+        const UNIT_VALUE: f64 = 1.0;
+        let new_nb = self.entities.len();
+        if new_nb <= old_nb {
+            return;
+        }
+        let mut stu = occt_topo::shhealing::ShapeAnalysisShapeTolerance::new();
+        let newtol = if WRITE_PRECISION_MODE == 2 {
+            // `write.precision.val` default (`Interface_StaticStandards`).
+            1.0e-3
+        } else {
+            let tolv = stu.tolerance(shape, WRITE_PRECISION_MODE, ShapeType::Vertex);
+            let tole = stu.tolerance(shape, WRITE_PRECISION_MODE, ShapeType::Edge);
+            let tol1 = if WRITE_PRECISION_MODE == 0 {
+                (tolv + tole) / 2.0
+            } else if WRITE_PRECISION_MODE < 0 {
+                tolv.min(tole)
+            } else {
+                tolv.max(tole)
+            };
+            if old_nb == 0 {
+                tol1
+            } else if WRITE_PRECISION_MODE == 0 {
+                (self.resolution * UNIT_VALUE * old_nb as f64
+                    + tol1 * (new_nb - old_nb) as f64)
+                    / new_nb as f64
+            } else if WRITE_PRECISION_MODE < 0 {
+                (self.resolution * UNIT_VALUE).min(tol1)
+            } else {
+                (self.resolution * UNIT_VALUE).max(tol1)
+            }
+        };
+        self.resolution = newtol / UNIT_VALUE;
+    }
+
     pub(super) fn emit_shape(&mut self, shape: &TopoShape) {
+        self.emit_shape_with_resolution(shape, true);
+    }
+
+    fn emit_shape_with_resolution(&mut self, shape: &TopoShape, update_res: bool) {
         self.note_max_coord(shape);
+        let old_nb = self.entities.len();
         // `IGESControl_Writer.cxx:122-123`: `myWriteMode ? B1 : B0`.
         if self.write_mode != 0 {
             if let Some(r) = self.emit_shape_brep(shape) {
                 self.roots.push(r);
+            }
+            if update_res {
+                self.note_resolution(shape, old_nb);
             }
             return;
         }
@@ -263,7 +318,9 @@ impl IgesWriter {
                     .children
                     .clone();
                 for k in kids {
-                    self.emit_shape(&k);
+                    // Children contribute entities; Resolution is computed once
+                    // on the compound (`AddShape` sees the whole shape).
+                    self.emit_shape_with_resolution(&k, false);
                 }
             }
             ShapeType::Solid => {
@@ -285,13 +342,16 @@ impl IgesWriter {
             }
             _ => {}
         }
+        if update_res {
+            self.note_resolution(shape, old_nb);
+        }
     }
 
     // ---- file assembly ----
 
     pub(super) fn global_lines(&self) -> Vec<String> {
         // `IGESData::Init` (`IGESData.cxx:249-279`) plus the per-shape update
-        // in `IGESControl_Writer::AddShape` (`IGESControl_Writer.cxx:177-189`).
+        // in `IGESControl_Writer::AddShape` (`IGESControl_Writer.cxx:148-189`).
         // Default comma and semicolon are written as two empty fields
         // (`IGESData_GlobalSection::Params`, `cxx:445-462`), not as `1H,`.
         // Single and double precision are both `RealLast10Exp()` / `RealDigits()`
@@ -316,7 +376,7 @@ impl IgesWriter {
             unit = hollerith("MM"),
             weight = num(0.01),
             date_h = hollerith(&date),
-            resolution = num(occt_core::CONFUSION),
+            resolution = num(self.resolution),
         );
         let mut out = Vec::new();
         let mut s = data.as_str();

@@ -385,11 +385,32 @@ pub fn point_surface_extrema_box(
     if !ok(u0, u1) || !ok(v0, v1) {
         return point_surface_extrema(s, p).unwrap_or_else(|| no_solution_pair(p));
     }
-    let ex = ExtPs::with_window(p, s, u0, u1, v0, v1, PCONFUSION, PCONFUSION);
+    let mut ex = ExtPs::new();
+    // `myExtPS.SetFlag(Extrema_ExtFlag_MIN)` before `Initialize`
+    // (`ShapeAnalysis_Surface.cxx:1350`). Without it the engine keeps both the
+    // minimum and the maximum arm, and on a degenerate boundary the maximum
+    // arm's Newton lands on extra, equally-near solutions along the collapsed
+    // iso line (acs10 FACE[26] pinch vertex), which changes which UV the caller
+    // picks.
+    ex.set_flag(ExtremaExtFlag::Min);
+    ex.initialize(s, u0, u1, v0, v1, PCONFUSION, PCONFUSION);
+    ex.perform(p);
+    // `ShapeAnalysis_Surface.cxx:1359-1371`: the winner is the first entry of
+    // `myExtPS` whose **squared** distance is strictly smaller than the running
+    // minimum (`dist2Min = SquareDistance(1)` then `if (dist2Min > dist2)`), so
+    // a tie keeps the earlier solution in engine order. Comparing the square
+    // root instead (the `ExtremaPair::distance` the callers use) would merge
+    // two distinct squared distances that round to the same root and silently
+    // change the tie-break, so the comparison stays on `SquareDistance`.
+    let nb = ex.nb_ext();
     let mut best: Option<ExtremaPair> = None;
-    for e in ext_ps_solutions(&ex, p) {
-        if best.as_ref().is_none_or(|b| e.distance < b.distance) {
-            best = Some(e);
+    let mut best_d2 = f64::INFINITY;
+    for n in 1..=nb {
+        let d2 = ex.square_distance(n);
+        if best.is_none() || best_d2 > d2 {
+            best_d2 = d2;
+            let (u, v, q) = ex.point(n);
+            best = Some(ps_pair(p, u, v, q));
         }
     }
     if let Some(e) = best {

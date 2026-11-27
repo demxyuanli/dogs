@@ -1,6 +1,5 @@
-use std::collections::BTreeSet;
-
 use super::super::delaun_types::{DelaunPairOfIndex, DelaunTriangle, VertexState};
+use super::packed_map::PackedMapOfInteger;
 use super::structure::DelaunDataStructure;
 
 impl DelaunDataStructure {
@@ -20,7 +19,7 @@ impl DelaunDataStructure {
         }
         self.elements.push(element);
         self.element_states.push(VertexState::Free);
-        self.elements_of_domain.insert(idx);
+        self.elements_of_domain.add(idx);
         for e in element.link_indices {
             self.link_elements[(e.abs() - 1) as usize].append(idx);
         }
@@ -68,7 +67,7 @@ impl DelaunDataStructure {
         let element = self.elements[idx];
         self.clean_element(index, &element);
         self.element_states[idx] = VertexState::Deleted;
-        self.elements_of_domain.remove(&index);
+        self.elements_of_domain.remove(index);
     }
 
     pub(super) fn clean_element(&mut self, index: i32, element: &DelaunTriangle) {
@@ -82,9 +81,8 @@ impl DelaunDataStructure {
     }
 
     /// Live element ids registered in the mesh. Source: `ElementsOfDomain`.
-    /// Ascending order, matching the OCCT packed-map traversal (see the field
-    /// comment on `elements_of_domain`).
-    pub fn elements_of_domain(&self) -> &BTreeSet<i32> {
+    /// Iterates in the OCCT packed-map order (`PackedMapOfInteger`).
+    pub fn elements_of_domain(&self) -> &PackedMapOfInteger {
         &self.elements_of_domain
     }
 

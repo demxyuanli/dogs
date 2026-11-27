@@ -175,6 +175,14 @@ pub fn replace_pcurve(edge: &Edge, face: &Face, pcurve: Arc<dyn Curve2d>) {
         }
     }
     if let Some((f, l)) = saved {
+        if std::env::var_os("OCC_PCRANGE_TAG").is_some() {
+            eprintln!(
+                "REPLACE-PC edge={:p} saved=({f:.9},{l:.9}) 3d=({:.9},{:.9})",
+                std::sync::Arc::as_ptr(&edge.0.tshape),
+                reg.edge_parameters(&edge.0).0,
+                reg.edge_parameters(&edge.0).1
+            );
+        }
         reg.set_pcurve_range(&edge.0, face_key, f, l);
     }
 }

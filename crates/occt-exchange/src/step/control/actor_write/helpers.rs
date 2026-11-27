@@ -187,18 +187,63 @@ pub fn is_manifold_shape(shape: &TopoShape) -> bool {
 }
 
 /// `UsedTolerance` (`ActorWrite.cxx:664-691`).
-pub fn used_tolerance(params: &StepWriteParams, mytoler: f64, _shape: &TopoShape) -> f64 {
+pub fn used_tolerance(params: &StepWriteParams, mytoler: f64, shape: &TopoShape) -> f64 {
     let mut tol = mytoler;
     let tolmod = params.write_precision_mode;
     if tol <= 0.0 && tolmod == 2 {
         tol = params.write_precision_val;
     }
     if tol <= 0.0 {
-        // ShapeAnalysis_ShapeTolerance residual: use write_precision_val / default.
-        tol = params.write_precision_val;
-        if tol <= 0.0 {
-            tol = 1.0e-7;
+        let mut stu = occt_topo::shhealing::ShapeAnalysisShapeTolerance::new();
+        tol = stu.tolerance(shape, tolmod, ShapeType::Shape);
+        if std::env::var_os("ZZ_TOL_TRACE").is_some() {
+            let mut lo = occt_topo::shhealing::ShapeAnalysisShapeTolerance::new();
+            let mut hi = occt_topo::shhealing::ShapeAnalysisShapeTolerance::new();
+            eprintln!(
+                "ZZTOL mode={tolmod} avg={:.17e} min={:.17e} max={:.17e}",
+                tol,
+                lo.tolerance(shape, -1, ShapeType::Shape),
+                hi.tolerance(shape, 1, ShapeType::Shape)
+            );
+            use occt_topo::abs::ShapeType as ST;
+            use occt_topo::brep_tool::BRepTool as BT;
+            for (name, ty) in [
+                ("face", ST::Face),
+                ("edge", ST::Edge),
+                ("vertex", ST::Vertex),
+            ] {
+                let mut hist: std::collections::BTreeMap<u64, (usize, f64)> =
+                    std::collections::BTreeMap::new();
+                let mut n = 0usize;
+                let mut push = |t: f64| {
+                    let e = hist.entry(t.to_bits()).or_insert((0, t));
+                    e.0 += 1;
+                    n += 1;
+                };
+                match ty {
+                    ST::Face => {
+                        for f in occt_topo::topo_tools::faces_of(shape) {
+                            push(BT::face_tolerance(&f));
+                        }
+                    }
+                    ST::Edge => {
+                        for e in occt_topo::topo_tools::edges_of(shape) {
+                            push(BT::edge_tolerance(&e));
+                        }
+                    }
+                    _ => {
+                        for v in occt_topo::topo_tools::vertices_of(shape) {
+                            push(BT::vertex_tolerance(&v));
+                        }
+                    }
+                }
+                eprintln!("ZZTOL {name} n={n}");
+                for (_, (cnt, t)) in hist {
+                    eprintln!("ZZTOL   {name} tol={t:.17e} x{cnt}");
+                }
+            }
         }
+        // `ActorWrite.cxx:683`: round to 1-2-5 (`Interface_MSG::Intervalled`).
         tol = Msg::intervalled(tol * 1.5, 3, false);
     }
     if tol == 0.0 {
@@ -407,6 +452,15 @@ pub fn add_geom_item_with_refs(
     if let Some(&n) = seen.get(&key) {
         return n;
     }
+    // `Interface_InterfaceModel::AddWithRefs` adds an object only when it has no
+    // model number yet; an item that already carries one (`entity_id`, e.g. the
+    // SDR passed down to `TransferSubShape`) is a reference to that entity, not
+    // a new record. Emitting it anew would duplicate the entity as a placeholder
+    // with empty arguments.
+    if let Some(id) = item.entity_id {
+        seen.insert(key, id);
+        return id;
+    }
     let mut shared: Vec<i32> = item
         .refs
         .iter()
@@ -496,7 +550,6 @@ fn trailing_logical_type(ty: &str) -> bool {
             | "FACE_BOUND"
             | "FACE_OUTER_BOUND"
             | "EDGE_LOOP"
-            | "VERTEX_LOOP"
             | "POLY_LOOP"
             | "OFFSET_SURFACE"
             | "ORIENTED_CLOSED_SHELL"
@@ -649,7 +702,6 @@ pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> 
         }
         // name + SET/LIST of entities
         "EDGE_LOOP"
-        | "VERTEX_LOOP"
         | "POLY_LOOP"
         | "CLOSED_SHELL"
         | "OPEN_SHELL"
@@ -731,7 +783,7 @@ pub fn format_step_geom_entity(id: i32, item: &StepGeomItem, shared: &[i32]) -> 
 /// (`STEPConstruct_UnitContext.cxx:61-191`; `data/Cylinder.step:135-143`):
 /// length + plane-angle + solid-angle units, `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT`,
 /// and `WriteUnit`-selected length unit.
-pub fn make_geom_rep_context_with_units(params: &StepWriteParams) -> Arc<StepGeomItem> {
+pub fn make_geom_rep_context_with_units(params: &StepWriteParams, tol: f64) -> Arc<StepGeomItem> {
     let len_unit = make_length_unit_item(params.write_unit);
     let ang_dim = Arc::new(
         StepGeomItem::new("DIMENSIONAL_EXPONENTS")
@@ -759,7 +811,7 @@ pub fn make_geom_rep_context_with_units(params: &StepWriteParams) -> Arc<StepGeo
     } else {
         1.0
     };
-    let unc_val = params.write_precision_val / lf;
+    let unc_val = tol / lf;
     let mut unc = StepGeomItem::new("UNCERTAINTY_MEASURE_WITH_UNIT");
     unc.refs = vec![len_unit.clone()];
     unc.args = vec![
@@ -770,13 +822,20 @@ pub fn make_geom_rep_context_with_units(params: &StepWriteParams) -> Arc<StepGeo
     ];
     let unc = Arc::new(unc);
 
+    // `#N` placeholders are substituted *sequentially* from `refs` by
+    // `remap_draft_args`, not by number: the token order here must equal
+    // `ctx.refs`. The uncertainty token comes first in the body
+    // (`STEPConstruct_UnitContext.cxx:170-188`), so it is also first in refs;
+    // otherwise `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` ends up pointing at the
+    // length unit and the units list swallows the uncertainty, which makes the
+    // reader fall back to `read.precision.val` (1e-3) for `preci`.
     let body = "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
-                GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4)) \
-                GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) \
+                GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#1)) \
+                GLOBAL_UNIT_ASSIGNED_CONTEXT((#2,#3,#4)) \
                 REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
         .to_string();
     let mut ctx = StepGeomItem::new("COMPLEX_INSTANCE");
-    ctx.refs = vec![len_unit, ang_unit, sol_unit, unc];
+    ctx.refs = vec![unc, len_unit, ang_unit, sol_unit];
     ctx.args = vec![body];
     Arc::new(ctx)
 }
@@ -912,6 +971,22 @@ pub fn make_assembly_cdsr_ownparams(
 
 /// First ShapeRepresentation-like item on a binder next-chain.
 pub fn shape_representation_from_binder(binder: &BinderHandle) -> Option<Arc<StepGeomItem>> {
+    // `IsKind(STANDARD_TYPE(StepShape_ShapeRepresentation))`: the exact
+    // representation types only. `contains` would also match
+    // `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` / `SHAPE_REPRESENTATION_RELATIONSHIP`,
+    // which sit earlier in the binder chain of an assembly and are not the
+    // representation an SDR points at.
+    let is_shape_rep = |ty: &str| {
+        matches!(
+            ty,
+            "SHAPE_REPRESENTATION"
+                | "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                | "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"
+                | "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION"
+                | "FACETED_BREP_SHAPE_REPRESENTATION"
+        )
+    };
     let mut cur = Some(binder.clone());
     let mut first = None;
     while let Some(b) = cur {
@@ -919,13 +994,7 @@ pub fn shape_representation_from_binder(binder: &BinderHandle) -> Option<Arc<Ste
             if first.is_none() {
                 first = Some(item.clone());
             }
-            let u = item.type_name.to_ascii_uppercase();
-            if u.contains("SHAPE_REPRESENTATION")
-                || u.contains("BREP")
-                || u.contains("SURFACE_MODEL")
-                || u.contains("WIREFRAME")
-                || u.contains("GEOMETRICALLY_BOUNDED")
-            {
+            if is_shape_rep(item.type_name.as_str()) {
                 return Some(item);
             }
         }

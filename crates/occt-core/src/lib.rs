@@ -23,6 +23,6 @@ pub use gp::*;
 pub use kernel::*;
 pub use bnd::*;
 pub use precision::{
-    format_ostream_real, Precision, ANGULAR, APPROXIMATION, CONFUSION, INFINITE, INTERSECTION,
-    RESOLUTION,
+    format_ostream_real, format_ostream_real_precision, Precision, ANGULAR, APPROXIMATION,
+    CONFUSION, INFINITE, INTERSECTION, RESOLUTION,
 };

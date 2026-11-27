@@ -19,10 +19,12 @@ mod auxiliary;
 mod elements;
 mod links;
 mod nodes;
+mod packed_map;
 mod selector;
 mod structure;
 mod vertex_cells;
 
+pub use packed_map::PackedMapOfInteger;
 pub use selector::DelaunSelector;
 pub use structure::DelaunDataStructure;
 

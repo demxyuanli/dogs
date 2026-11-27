@@ -34,6 +34,7 @@ pub use make_manifold_solid_brep::MakeManifoldSolidBrep;
 pub use make_shell_based_surface_model::MakeShellBasedSurfaceModel;
 pub use make_step_edge::MakeStepEdge;
 pub use make_step_face::MakeStepFace;
+pub(crate) use make_step_face::degenerate_torus_to_revolution;
 pub use make_step_vertex::MakeStepVertex;
 pub use make_step_wire::MakeStepWire;
 pub use make_tessellated_item::MakeTessellatedItem;

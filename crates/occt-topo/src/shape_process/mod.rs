@@ -67,6 +67,11 @@ impl ShapeProcessMap {
         self.map.is_empty()
     }
 
+    /// `ShapeProcess_ShapeContext::Map().Extent()`.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
     /// `NCollection_DataMap::Bind` (`ShapeProcess_ShapeContext.cxx:292`,
     /// `:301`).
     pub fn bind(&mut self, old: &TopoShape, new: &TopoShape) {

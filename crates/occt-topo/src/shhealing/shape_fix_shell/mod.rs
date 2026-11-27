@@ -111,10 +111,27 @@ impl ShapeFixShell {
             // `TopoDS_Shape S = Context()->Apply(myShell);` then
             // `TopoDS_Iterator` over direct children (`cxx:112-129`).
             let applied = self.context.apply(&shell);
+            let phase = std::env::var_os("RECORD_PHASE").is_some();
+            let t_loop = std::time::Instant::now();
+            let mut nb_face = 0usize;
             for child in shell_direct_faces(&applied) {
+                let t0 = std::time::Instant::now();
                 self.fix_face.init(&child);
                 if self.fix_face.perform() {
                     status = true;
+                }
+                nb_face += 1;
+                if phase {
+                    let el = t0.elapsed().as_secs_f64();
+                    if el > 0.05 {
+                        eprintln!("PHASE fixface#{nb_face} {el:.3}s");
+                    }
+                    if nb_face % 200 == 0 {
+                        eprintln!(
+                            "PHASE fixface-progress n={nb_face} tot={:.1}s",
+                            t_loop.elapsed().as_secs_f64()
+                        );
+                    }
                 }
             }
         }

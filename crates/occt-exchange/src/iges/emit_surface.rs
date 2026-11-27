@@ -15,18 +15,37 @@ impl IgesWriter {
         )
     }
 
+    /// Entity 190 (`GeomToIGES_GeomSurface::TransferPlaneSurface`,
+    /// `GeomToIGES_GeomSurface.cxx:1241-1276`, written by
+    /// `IGESSolid_ToolPlaneSurface::WriteOwnParams`).
+    ///
+    /// `IGESSolid_PlaneSurface::Init` sets form 1 when the reference direction
+    /// is present (`IGESSolid_PlaneSurface.cxx:35`). BRep mode calls this
+    /// instead of entity 108 (`cxx:543-545`).
+    pub(super) fn emit_plane_surface(&mut self, pln: &GpPln) -> usize {
+        let location = self.emit_point(&pln.location());
+        let normal = self.emit_direction(pln.axis().direction());
+        let reference = self.emit_direction(pln.x_axis().direction());
+        self.emit_refs(
+            190,
+            1,
+            "190,#0,#1,#2;".to_string(),
+            &[location, normal, reference],
+        )
+    }
+
     /// Entity 196 (`GeomToIGES_GeomSurface::TransferSphericalSurface`,
     /// `GeomToIGES_GeomSurface.cxx:1366-1400`, written by
     /// `IGESSolid_ToolSphericalSurface::WriteOwnParams`,
     /// `IGESSolid_ToolSphericalSurface.cxx:70-80`):
     /// `196, center_point, radius, axis_direction, reference_direction;` — the
-    /// parametrised form, which is the one OCCT's transfer produces.
+    /// parametrised form, which is the one OCCT's transfer produces. Form is 1
+    /// because `Init` stores a reference direction (`IGESSolid_SphericalSurface.cxx:39`).
     ///
-    /// **Not wired**: this is the BRep-mode arm (`myBRepMode && myAnalytic`,
-    /// `cxx:579-586`). OCCT's default `write.iges.brep.mode = 0`
-    /// (`IGESData.cxx:90-94`) keeps the writer in Faces mode, where a sphere
-    /// becomes a 120 revolution surface instead (see
-    /// [`IgesWriter::emit_local_revolution_surface`]).
+    /// Wired from `emit_surface_entity` when `write_mode != 0`
+    /// (`myBRepMode && myAnalytic`, `cxx:579-586`). `write.convertsurface.mode`
+    /// defaults to 0, so analytic mode is on (`IGESData.cxx:101`,
+    /// `BRepToIGESBRep_Entity.cxx:555`).
     pub(super) fn emit_spherical_surface(
         &mut self,
         center: &GpPnt,
@@ -39,7 +58,7 @@ impl IgesWriter {
         let r = self.emit_direction(x_dir);
         self.emit_refs(
             196,
-            0,
+            1,
             format!("196,#0,{},#1,#2;", num(radius)),
             &[c, a, r],
         )
@@ -49,9 +68,9 @@ impl IgesWriter {
     /// `GeomToIGES_GeomSurface.cxx:1280-1314`, written by
     /// `IGESSolid_ToolCylindricalSurface::WriteOwnParams`):
     /// `192, location_point, axis_direction, radius, reference_direction;`.
+    /// Form 1: the reference direction is present (`IGESSolid_CylindricalSurface.cxx:37`).
     ///
-    /// **Not wired**: BRep-mode only (`myBRepMode && myAnalytic`, `cxx:555-562`);
-    /// in Faces mode a cylinder is a 120.
+    /// Wired when `write_mode != 0` (`myBRepMode && myAnalytic`, `cxx:555-562`).
     pub(super) fn emit_cylindrical_surface(
         &mut self,
         location: &GpPnt,
@@ -64,7 +83,7 @@ impl IgesWriter {
         let r = self.emit_direction(x_dir);
         self.emit_refs(
             192,
-            0,
+            1,
             format!("192,#0,#1,{},#2;", num(radius)),
             &[l, a, r],
         )
@@ -75,10 +94,10 @@ impl IgesWriter {
     /// `194, location_point, axis_direction, ref_radius, semi_angle_deg,
     /// reference_direction;`. A negative semi-angle is written by mirroring the
     /// reference point through the apex, negating the angle and reversing the
-    /// reference direction (`cxx:1344-1350`).
+    /// reference direction (`cxx:1344-1350`). Form 1 matches
+    /// `IGESSolid_ConicalSurface.cxx:39`.
     ///
-    /// **Not wired**: BRep-mode only (`myBRepMode && myAnalytic`, `cxx:567-574`);
-    /// in Faces mode a cone is a 120.
+    /// Wired when `write_mode != 0` (`myBRepMode && myAnalytic`, `cxx:567-574`).
     pub(super) fn emit_conical_surface(
         &mut self,
         location: &GpPnt,
@@ -107,7 +126,7 @@ impl IgesWriter {
         let r = self.emit_direction(&xd);
         self.emit_refs(
             194,
-            0,
+            1,
             format!(
                 "194,#0,#1,{},{},#2;",
                 num(ref_radius),
@@ -120,10 +139,9 @@ impl IgesWriter {
     /// Entity 198 (`TransferToroidalSurface`, `cxx:1402-1435`, written by
     /// `IGESSolid_ToolToroidalSurface::WriteOwnParams`):
     /// `198, center_point, axis_direction, major_radius, minor_radius,
-    /// reference_direction;`.
+    /// reference_direction;`. Form 1 matches `IGESSolid_ToroidalSurface.cxx:41`.
     ///
-    /// **Not wired**: BRep-mode only (`myBRepMode && myAnalytic`, `cxx:591-598`);
-    /// in Faces mode a torus is a 120.
+    /// Wired when `write_mode != 0` (`myBRepMode && myAnalytic`, `cxx:591-598`).
     pub(super) fn emit_toroidal_surface(
         &mut self,
         center: &GpPnt,
@@ -137,7 +155,7 @@ impl IgesWriter {
         let r = self.emit_direction(x_dir);
         self.emit_refs(
             198,
-            0,
+            1,
             format!("198,#0,#1,{},{},#2;", num(major), num(minor)),
             &[c, a, r],
         )

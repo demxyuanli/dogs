@@ -162,6 +162,32 @@ fn check_same_parameter_opt(edge: &Edge, face: Option<&Face>) -> f64 {
             max_sq = max_sq.max(sq);
         }
     }
+    if std::env::var_os("DOGS_CHECKSP_TRACE").is_some() {
+        let pv1 = first_vertex(edge);
+        let pv2 = last_vertex(edge);
+        let pt1 = pv1.as_ref().map(BRepTool::vertex_point);
+        let pt2 = pv2.as_ref().map(BRepTool::vertex_point);
+        eprintln!(
+            "CHECKSP edge={:p} face={} reps={} proj={} same_p={} first={first:.9e} last={last:.9e} maxdev={:.6e} tol={:.6e} pv1={:p} pv2={:p} v1={} v2={}",
+            Arc::as_ptr(&edge.0.tshape) as *const (),
+            face.map(|f| format!("{:p}", Arc::as_ptr(&f.0.tshape) as *const ())).unwrap_or_else(|| "-".into()),
+            reps.len(),
+            reps.iter()
+                .map(|(_, _, cf, cl)| ((*cf - first).abs() > PCONFUSION
+                    || (*cl - last).abs() > PCONFUSION) as u8)
+                .collect::<Vec<_>>()
+                .iter()
+                .map(|x| x.to_string())
+                .collect::<String>(),
+            same_p as u8,
+            max_sq.sqrt() * 1.00001,
+            BRepTool::edge_tolerance(edge),
+            pv1.as_ref().map(|v| Arc::as_ptr(&v.0.tshape) as *const ()).unwrap_or(std::ptr::null()),
+            pv2.as_ref().map(|v| Arc::as_ptr(&v.0.tshape) as *const ()).unwrap_or(std::ptr::null()),
+            pt1.map(|p| format!("({:.6},{:.6},{:.6})", p.x(), p.y(), p.z())).unwrap_or_default(),
+            pt2.map(|p| format!("({:.6},{:.6},{:.6})", p.x(), p.y(), p.z())).unwrap_or_default(),
+        );
+    }
     max_sq.sqrt() * 1.00001
 }
 

@@ -104,8 +104,8 @@ impl Default for StepWriteParams {
             write_assembly: 2, // Auto
             write_vertex_mode: 0,
             write_nonmanifold: 0,
-            write_precision_mode: 2,
-            write_precision_val: 1.0e-7,
+            write_precision_mode: 0,
+            write_precision_val: 1.0e-4,
             write_surface_curve_mode: 1,
             read_surface_curve_mode: 0,
             write_scaling_trsf: false,
@@ -187,10 +187,9 @@ impl StepWriteParams {
         };
         p.write_vertex_mode = Static::ival("write.step.vertex.mode");
         p.write_nonmanifold = Static::ival("write.step.nonmanifold");
+        // `write.precision.mode` keeps `DESTEP_Parameters::WriteMode_PrecisionMode`
+        // verbatim: 0 = Average is the OCCT default, 2 = Session.
         p.write_precision_mode = Static::ival("write.precision.mode");
-        if p.write_precision_mode == 0 {
-            p.write_precision_mode = 2;
-        }
         let pv = Static::rval("write.precision.val");
         if pv > 0.0 {
             p.write_precision_val = pv;

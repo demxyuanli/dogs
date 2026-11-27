@@ -1,10 +1,31 @@
 use super::prelude::*;
 use super::*;
 
+/// Debug probe: flag a COS range write whose first parameter is `pi/6` plus a
+/// whole number of periods (a3n00 Edge 3 on the 169.646 cylinder face). Gated
+/// by `OCC_PCRANGE_TAG`.
+pub(crate) fn tag_rep_range_shift(who: &str, s: &TopoShape, first: f64, last: f64) {
+    if std::env::var_os("OCC_PCRANGE_TAG").is_none() {
+        return;
+    }
+    const TWO_PI: f64 = std::f64::consts::TAU;
+    let off = (first - std::f64::consts::FRAC_PI_6).rem_euclid(TWO_PI);
+    let shifted = off < 1e-9 || (TWO_PI - off) < 1e-9;
+    if !shifted || (first - std::f64::consts::FRAC_PI_6).abs() < 1e-9 {
+        return;
+    }
+    eprintln!(
+        "PCRANGE-REP {who} edge={:p} first={first:.17e} last={last:.17e}\n{}",
+        std::sync::Arc::as_ptr(&s.tshape),
+        std::backtrace::Backtrace::force_capture()
+    );
+}
+
 use occt_core::elib::{clib, slib};
 use occt_core::gp::{GpCirc, GpPnt, GpVec};
 use occt_core::precision::{ANGULAR, CONFUSION, PCONFUSION, Precision};
 use occt_geom::Surface;
+use occt_geom::curve::Curve;
 use occt_geom2d::curve::Curve2d;
 
 
@@ -82,7 +103,7 @@ pub fn project_wire_pcurve_ranges(wire: &Wire, face: &Face, preci: f64) {
     let reg = GeometryRegistry::global();
     for e in edges_of_wire(wire) {
         match edge_proj_aux_compute(&e, face, preci) {
-            Some((first, last, _need_rev)) if (first - last).abs() >= PCONFUSION => {
+            Some((first, last, need_rev)) if (first - last).abs() >= PCONFUSION => {
                 // `TranslateEdgeLoop.cxx:853-859`: whenever `IsFirstDone` and
                 // `IsLastDone` and the window is non-degenerate, the loop
                 // writes `B.Range(edge, Face, FirstParam, LastParam)` — the
@@ -95,17 +116,41 @@ pub fn project_wire_pcurve_ranges(wire: &Wire, face: &Face, preci: f64) {
                 // (was 4313/6386 before this write) and Shape-2 3091/4764 vs occ
                 // 3098/4778 (was 2815/4034).
                 //
-                // Reverse of the pcurve (`ShapeFix_EdgeProjAux.cxx:455-457` and
-                // the `ReversedParameter` arm `cxx:679-683`) stays deferred:
-                // applying it collapses the Torus face to a single parallel
-                // (74 v / 72 f, all vertices on r=8, z=0) because our mesher
-                // mis-handles a reversed pcurve whose stored window is
-                // period-shifted from the 3d range. The Init2d control flow
-                // above is arm-for-arm identical to cxx (verified against the
-                // `cxx:275-400` Line-cut, `cxx:449-471` end tests, `cxx:486-533`
-                // period arm and `cxx:619-683` UpdateParam2d), so the missing
-                // piece is downstream (pcurve-range consumers / mesh side), not
-                // an Init2d branch. No invented predicate is added here.
+                // `ShapeFix_EdgeProjAux.cxx:455-457` and `UpdateParam2d`'s
+                // `ReversedParameter` arm (`cxx:679-683`) reverse the shared
+                // pcurve handle in place (`theCurve2d->Reverse()`), so every
+                // later consumer sees the reversed curve: `CheckPCurve`'s
+                // `TempSameRange` then shifts it by a whole period against the
+                // 3d range and reports the deviation that triggers
+                // `FixAddPCurve` (`XSAlgo_ShapeProcessor.cxx:449`). Without the
+                // reverse the same chain sees a same-sense line, the deviation
+                // stays at 1e-7 and the reproject arm never fires (top.step
+                // Face 321: OCCT ends with V = 1.5707963267948823 from
+                // `FixAddPCurve`, the unreversed line keeps V = pi/2 and moves
+                // the face V-min across the pi/2 octant).
+                if need_rev && crate::debug_flags::value("PCREV_SKIP").is_none() {
+                    if crate::debug_flags::value("PCREV").is_some() {
+                        if let Some((pc, _, _)) = curve_on_surface_oriented(&e, face, false) {
+                            eprintln!(
+                                "PCREV edge={:p} id={} lin={} circ={} bsp={} cf={cf:.9} cl={cl:.9} -> ({first:.9},{last:.9})",
+                                std::sync::Arc::as_ptr(&e.0.tshape),
+                                e.0.tshape.read().unwrap().id,
+                                pc.is_geom2d_line(),
+                                pc.is_geom2d_circle(),
+                                pc.is_bspline2d(),
+                                cf = pc.first_parameter(),
+                                cl = pc.last_parameter(),
+                            );
+                        }
+                    }
+                    if let Some((pc, _, _)) = curve_on_surface_oriented(&e, face, false) {
+                        crate::boptools_2d::replace_pcurve(
+                            &e,
+                            face,
+                            std::sync::Arc::from(pc.reversed()),
+                        );
+                    }
+                }
                 reg.set_pcurve_range(&e.0, face_key, first, last);
             }
             Some(_) => {}
@@ -346,29 +391,21 @@ fn cons_d0(pc: &dyn Curve2d, surf: &dyn Surface, t: f64) -> GpPnt {
     surf.d0(uv.x(), uv.y())
 }
 
-fn cons_d1(pc: &dyn Curve2d, surf: &dyn Surface, t: f64) -> (GpPnt, GpVec) {
-    let (uv, duv) = pc.d1(t);
-    let (p, su, sv) = surf.d1(uv.x(), uv.y());
-    let tan = su
-        .multiplied_scalar(duv.x())
-        .added(&sv.multiplied_scalar(duv.y()));
-    (p, tan)
-}
-
 /// `ShapeAnalysis_Curve::Project` on `Adaptor3d_CurveOnSurface` with
 /// `AdjustToEnds=false` (`ShapeAnalysis_Curve.cxx:205-261`).
 fn project_cons(
-    pc: &dyn Curve2d,
-    surf: &dyn Surface,
+    pc: &Arc<dyn Curve2d>,
+    surf: &Arc<dyn Surface>,
     pt: &GpPnt,
     cf: f64,
     cl: f64,
+    preci: f64,
 ) -> Option<(f64, f64)> {
     if !cf.is_finite() || !cl.is_finite() {
-        return project_act(pc, surf, pt, cf, cl);
+        return project_act(pc, surf, pt, cf, cl, preci);
     }
-    let low = cons_d0(pc, surf, cf);
-    let high = cons_d0(pc, surf, cl);
+    let low = cons_d0(pc.as_ref(), surf.as_ref(), cf);
+    let high = cons_d0(pc.as_ref(), surf.as_ref(), cl);
     let dl = low.distance(pt);
     let dh = high.distance(pt);
     if dl <= CONFUSION {
@@ -377,7 +414,7 @@ fn project_cons(
     if dh <= CONFUSION {
         return Some((cl, dh));
     }
-    let (param, dist) = project_act(pc, surf, pt, cf, cl)?;
+    let (param, dist) = project_act(pc, surf, pt, cf, cl, preci)?;
     if dist < dl + CONFUSION && dist < dh + CONFUSION {
         return Some((param, dist));
     }
@@ -388,68 +425,241 @@ fn project_cons(
     }
 }
 
-/// `ShapeAnalysis_Curve::ProjectAct` extrema scan on CurveOnSurface.
+/// `ShapeAnalysis_Curve::ProjectOnSegments` (`ShapeAnalysis_Curve.cxx:81-122`):
+/// scan `theSegmentCount + 1` samples of `[start, end]`, keep the closest, and
+/// narrow the window to the segment around it.
+fn project_on_segments(
+    cons: &dyn Curve,
+    pt: &GpPnt,
+    segment_count: usize,
+    start: &mut f64,
+    end: &mut f64,
+    proj_dist: &mut f64,
+    proj_point: &mut GpPnt,
+    proj_param: &mut f64,
+) {
+    if segment_count == 0 {
+        return;
+    }
+    let step = (*end - *start) / segment_count as f64;
+    let mut min_sq = *proj_dist * *proj_dist;
+    let mut changed = false;
+    for i in 0..=segment_count {
+        let t = *start + step * i as f64;
+        let q = cons.d0(t);
+        let sq = q.square_distance(pt);
+        if sq < min_sq {
+            min_sq = sq;
+            *proj_point = q;
+            *proj_param = t;
+            changed = true;
+        }
+    }
+    if changed {
+        *proj_dist = min_sq.sqrt();
+    }
+    *end = end.min(*proj_param + step);
+    *start = start.max(*proj_param - step);
+}
+
+/// `ShapeAnalysis_Curve::ProjectAct` (`ShapeAnalysis_Curve.cxx:265-497`): the
+/// `Extrema_ExtPC` minimum on the curve-on-surface, then the analytic arms and
+/// the `ProjectOnSegments` / `Extrema_LocateExtPC` ladder of the generic arm.
 fn project_act(
-    pc: &dyn Curve2d,
-    surf: &dyn Surface,
+    pc: &Arc<dyn Curve2d>,
+    surf: &Arc<dyn Surface>,
     pt: &GpPnt,
     cf: f64,
     cl: f64,
+    preci: f64,
 ) -> Option<(f64, f64)> {
-    let (lo, hi) = if cf.is_finite() && cl.is_finite() && cl > cf {
-        (cf, cl)
-    } else {
-        (-10000.0, 10000.0)
-    };
-    if let Some(circ) = cons_circle(pc, surf) {
-        let pos = circ.position();
-        let mut w = clib::circle_parameter(&pos, pt);
-        if lo.is_finite() && hi.is_finite() && hi > lo && (w < lo || w > hi) {
-            w += crate::shhealing::adjust_by_period(w, 0.5 * (lo + hi), hi - lo);
+    let cons = occt_geom::curve_on_surface::CurveOnSurface::new(pc.clone(), surf.clone());
+    let (u_min, u_max) = (cf, cl);
+    // `cxx:280-303`: keep the smallest `IsMin` solution of `Extrema_ExtPC`.
+    let mut param = 0.0;
+    let mut proj = GpPnt::zero();
+    let mut ok = false;
+    let mut best_sq = f64::INFINITY;
+    for s in occt_geom::extrema_pc::extrema_ext_pc_range(&cons, pt, u_min, u_max) {
+        if !s.is_min {
+            continue;
         }
-        let q = clib::circle_value(&circ, w);
-        return Some((w, pt.distance(&q)));
-    }
-    let mut best_t = lo;
-    let mut best_d = cons_d0(pc, surf, lo).distance(pt);
-    const N: i32 = 64;
-    for i in 1..=N {
-        let t = lo + (hi - lo) * i as f64 / N as f64;
-        let d = cons_d0(pc, surf, t).distance(pt);
-        if d < best_d {
-            best_d = d;
-            best_t = t;
+        if s.sq_dist < best_sq {
+            best_sq = s.sq_dist;
+            param = s.u;
+            proj = s.point;
+            ok = true;
         }
     }
-    let mut t = best_t;
-    for _ in 0..16 {
-        let (q, der) = cons_d1(pc, surf, t);
-        let speed2 = der.square_magnitude();
-        if speed2 <= 1e-20 {
-            break;
+    // `cxx:315-325`: the values kept when the projection is not successful.
+    let computed_param = param;
+    let computed_proj = proj;
+    let mut is_closed_curve = false;
+    let mut period = 0.0;
+    let mut proj_dist = f64::INFINITY;
+    let mut mod_min = f64::INFINITY;
+    let mut have_old = false;
+    let mut old_param = 0.0;
+    let mut old_proj = GpPnt::zero();
+    // `cxx:327-345`.
+    if ok {
+        have_old = true;
+        old_proj = proj;
+        old_param = param;
+        proj_dist = proj.distance(pt);
+        mod_min = proj_dist;
+        if proj_dist > preci {
+            ok = false;
         }
-        let num = (q.x() - pt.x()) * der.x() + (q.y() - pt.y()) * der.y() + (q.z() - pt.z()) * der.z();
-        let next = (t - num / speed2).clamp(lo, hi);
-        if !next.is_finite() || (next - t).abs() < 1e-12 {
-            t = next;
-            break;
+        if cons.is_closed() {
+            is_closed_curve = true;
+            period = u_max - u_min;
         }
-        let d_next = cons_d0(pc, surf, next).distance(pt);
-        if d_next > best_d {
-            t = best_t;
-            break;
-        }
-        t = next;
-        best_d = d_next;
-        best_t = next;
     }
-    let dist = cons_d0(pc, surf, t).distance(pt);
+    if !ok {
+        // `cxx:351`: "Generally speaking, we try to ALWAYS return a result
+        // that's NOT EVEN GOOD."
+        param = 0.0;
+        if let Some(circ) = cons.gp_circ() {
+            // `cxx:357-374`.
+            proj = circ.position().location();
+            if circ.radius() <= occt_core::precision::REAL_SMALL
+                || pt.square_distance(&proj) <= occt_core::precision::REAL_SMALL
+            {
+                param = u_min;
+                let x_axis = circ.x_axis();
+                let d = x_axis.direction();
+                proj = GpPnt::new(
+                    proj.x() + d.x() * circ.radius(),
+                    proj.y() + d.y() * circ.radius(),
+                    proj.z() + d.z() * circ.radius(),
+                );
+            } else {
+                param = clib::circle_parameter(&circ.position(), pt);
+                proj = clib::circle_value(&circ, param);
+            }
+            is_closed_curve = true;
+            period = std::f64::consts::TAU;
+        } else if let Some(hypr) = cons.gp_hyperbola() {
+            // `cxx:376-381`.
+            param = clib::parameter_hypr(&hypr, pt);
+            proj = clib::hyperbola_value(&hypr, param);
+        } else if let Some(parab) = cons.gp_parabola() {
+            // `cxx:383-388`.
+            param = clib::parameter_parab(&parab, pt);
+            proj = clib::parabola_value(&parab, param);
+        } else if let Some(lin) = cons.gp_line() {
+            // `cxx:390-394`.
+            param = clib::line_parameter(&lin, pt);
+            proj = clib::line_value(&lin, param);
+        } else if let Some(elips) = cons.gp_ellipse() {
+            // `cxx:396-401`.
+            param = clib::parameter_elips(&elips, pt);
+            proj = clib::ellipse_value(&elips, param);
+            is_closed_curve = true;
+            period = std::f64::consts::TAU;
+        } else {
+            // `cxx:404-477`: BSpline or other, no easy solution.
+            let (mut a, mut b) = (u_min, u_max);
+            proj_dist = f64::INFINITY;
+            project_on_segments(
+                &cons,
+                pt,
+                25,
+                &mut a,
+                &mut b,
+                &mut proj_dist,
+                &mut proj,
+                &mut param,
+            );
+            if proj_dist <= preci {
+                return Some((param, proj_dist));
+            }
+            // `Extrema_LocateExtPC(thePoint, theCurve, theProjParam, uMin, uMax, theTolerance)`.
+            if let Some((t, q)) =
+                crate::int_tools_vertex_line::extrema_locate_ext_pc(&cons, pt, param, a, b)
+            {
+                param = t;
+                proj = q;
+                let dist_newton = pt.distance(&proj);
+                if dist_newton < mod_min {
+                    return Some((param, dist_newton));
+                }
+            }
+            for segment_count in [40usize, 20, 25, 40] {
+                project_on_segments(
+                    &cons,
+                    pt,
+                    segment_count,
+                    &mut a,
+                    &mut b,
+                    &mut proj_dist,
+                    &mut proj,
+                    &mut param,
+                );
+                if proj_dist <= preci {
+                    return Some((param, proj_dist));
+                }
+            }
+            if proj_dist > mod_min {
+                proj_dist = mod_min;
+                param = computed_param;
+                proj = computed_proj;
+            }
+            let _ = proj;
+            return Some((param, proj_dist));
+        }
+    }
+    // `cxx:480-483`: closed curve, parameter outside the range.
+    if is_closed_curve && (param < u_min || param > u_max) {
+        param += adjust_by_period(param, 0.5 * (u_min + u_max), period);
+    }
+    // `cxx:485-494`: keep the better of the old and the new solution.
+    if have_old && old_proj.square_distance(pt) < proj.square_distance(pt) {
+        proj = old_proj;
+        param = old_param;
+    }
+    let dist = proj.distance(pt);
     if Precision::is_infinite(dist) {
         return None;
     }
-    Some((t, dist))
+    Some((param, dist))
 }
 
+/// `ShapeAnalysis_Curve::IsPeriodic(const Handle(Geom2d_Curve)&)`
+/// (`ShapeAnalysis_Curve.cxx:1471-1489`): a trimmed or offset curve answers for
+/// its basis; every other type keeps its own `IsPeriodic()`.
+fn shape_analysis_is_periodic(c: &dyn Curve2d) -> bool {
+    if let Some(b) = c.trimmed_basis() {
+        return shape_analysis_is_periodic(b);
+    }
+    if let Some(b) = c.offset_basis() {
+        return shape_analysis_is_periodic(b);
+    }
+    c.is_periodic()
+}
+
+/// `Geom2d_Curve::IsClosed` per concrete type: `Geom2d_Circle` and
+/// `Geom2d_Ellipse` return true unconditionally (`Geom2d_Circle.hxx`,
+/// `Geom2d_Ellipse.hxx`); `Geom2d_TrimmedCurve` / `Geom2d_OffsetCurve` forward
+/// to the basis (`Geom2d_TrimmedCurve.cxx`, `Geom2d_OffsetCurve.cxx`); every
+/// other type keeps the base `Standard_False`. This is the attribute the
+/// `cxx:636` arm tests - deliberately not an endpoint-distance test, which on a
+/// `Geom2d_Circle` with its natural `(0, 2*pi)` range would answer the same but
+/// on the infinite-range circles and lines of a STEP p-curve would not.
+fn curve2d_is_closed(c: &dyn Curve2d) -> bool {
+    if let Some(b) = c.trimmed_basis() {
+        return curve2d_is_closed(b);
+    }
+    if let Some(b) = c.offset_basis() {
+        return curve2d_is_closed(b);
+    }
+    c.is_geom2d_circle() || c.is_geom2d_ellipse()
+}
+
+/// `ShapeFix_EdgeProjAux::UpdateParam2d` (`cxx:619-685`). Returns `true` for
+/// the final arm, which reverses the shared pcurve in place (`cxx:679-682`);
+/// the caller applies the reverse.
 fn update_param2d(c: &dyn Curve2d, first: &mut f64, last: &mut f64) -> bool {
     if *first < *last {
         return false;
@@ -457,24 +667,38 @@ fn update_param2d(c: &dyn Curve2d, first: &mut f64, last: &mut f64) -> bool {
     let cf = c.first_parameter();
     let cl = c.last_parameter();
     let preci2d = PCONFUSION;
-    if c.is_periodic() && cf.is_finite() && cl.is_finite() {
+    // `cxx:632-635`.
+    if shape_analysis_is_periodic(c) {
         crate::geom_bnd_lib_elclib2d::adjust_periodic(cf, cl, preci2d, first, last);
         return false;
     }
-    let closed = cf.is_finite()
-        && cl.is_finite()
-        && c.d0(cf).distance(&c.d0(cl)) <= preci2d;
-    if closed {
+    // `cxx:636-656`: the two adjustments sit on one `else if` chain; a window
+    // that touches neither end returns without a reverse.
+    if curve2d_is_closed(c) {
         if (*first - cl).abs() <= preci2d {
             *first = cf;
-            return false;
-        }
-        if (*last - cf).abs() <= preci2d {
+        } else if (*last - cf).abs() <= preci2d {
             *last = cl;
-            return false;
         }
         return false;
     }
+    // `cxx:658-671`: a `Geom2d_BSplineCurve` whose own start/end points
+    // coincide within `PConfusion` gets the same adjustments, never a reverse.
+    if c.is_bspline2d() {
+        if c.d0(cf).distance(&c.d0(cl)) <= preci2d {
+            if (*first - cl).abs() <= preci2d {
+                *first = cf;
+            } else if (*last - cf).abs() <= preci2d {
+                *last = cl;
+            }
+        }
+        return false;
+    }
+    // `cxx:672-684`: every other type is reversed in place.
+    let tmp1 = *first;
+    let tmp2 = *last;
+    *first = c.reversed_parameter(tmp1);
+    *last = c.reversed_parameter(tmp2);
     true
 }
 
@@ -528,10 +752,27 @@ fn init2d(edge: &Edge, face: &Face, preci: f64) -> Option<(f64, f64, bool)> {
     // `cxx:421-439`: `Project` returns the distance only to guard
     // `Precision::IsInfinite(dist)`; `project_cons` already maps that case to
     // `None`, so the value itself has no further use.
-    let (w1, _d1) = project_cons(pc.as_ref(), surf.as_ref(), &pt1, cf, cl)?;
-    let (w2, _d2) = project_cons(pc.as_ref(), surf.as_ref(), &pt2, cf, cl)?;
+    let (w1, d1) = project_cons(&pc, &surf, &pt1, cf, cl, preci)?;
+    let (w2, d2) = project_cons(&pc, &surf, &pt2, cf, cl, preci)?;
+    if crate::debug_flags::value("PCINIT").is_some() {
+        let (a, b) = BRepTool::edge_parameters(edge);
+        let e0 = cons_d0(pc.as_ref(), surf.as_ref(), cf);
+        let e1 = cons_d0(pc.as_ref(), surf.as_ref(), cl);
+        eprintln!(
+            "PCINIT edge={:p} id={} 3d=({a:.9},{b:.9}) nat=({cf:.9},{cl:.9}) p0=({:.9},{:.9}) pcl=({:.9},{:.9}) dl={:.6e} dh={:.6e} w1=({w1:.9},{d1:.6e}) w2=({w2:.9},{d2:.6e})",
+            std::sync::Arc::as_ptr(&edge.0.tshape),
+            edge.0.tshape.read().unwrap().id,
+            pc.d0(cf).x(),
+            pc.d0(cf).y(),
+            pc.d0(cl).x(),
+            pc.d0(cl).y(),
+            e0.distance(&pt2),
+            e1.distance(&pt2),
+        );
+    }
     let mut first = w1;
     let mut last = w2;
+    let mut rev = false;
     if (w1 - w2).abs() < PCONFUSION && !surf.is_u_periodic() && !surf.is_v_periodic() {
         return Some((first, last, false));
     }
@@ -564,7 +805,7 @@ fn init2d(edge: &Edge, face: &Face, preci: f64) -> Option<(f64, f64, bool)> {
         if let Some(c3d) = BRepTool::edge_curve(edge) {
             let (a, b) = BRepTool::edge_parameters(edge);
             let mid = c3d.d0((a + b) / 2.0);
-            if let Some((mut wmid, _)) = project_cons(pc.as_ref(), surf.as_ref(), &mid, cf, cl) {
+            if let Some((mut wmid, _)) = project_cons(&pc, &surf, &mid, cf, cl, preci) {
                 wmid += adjust_by_period(wmid, 0.5 * period, period);
                 // `ShapeFix_EdgeProjAux.cxx:500-533` (equal ends use `w1 >= w2`).
                 // Torus V-seam LINE Point(t)=(0,t): the cut window is the surface
@@ -580,34 +821,38 @@ fn init2d(edge: &Edge, face: &Face, preci: f64) -> Option<(f64, f64, bool)> {
                     if last > wmid {
                         first -= period;
                     } else if first > wmid {
-                        let _ = update_param2d(pc.as_ref(), &mut first, &mut last);
+                        rev |= update_param2d(pc.as_ref(), &mut first, &mut last);
                     } else {
                         last += period;
                     }
                 } else if first > wmid {
                     last -= period;
-                    let _ = update_param2d(pc.as_ref(), &mut first, &mut last);
+                    rev |= update_param2d(pc.as_ref(), &mut first, &mut last);
                 } else if last < wmid {
                     first += period;
-                    let _ = update_param2d(pc.as_ref(), &mut first, &mut last);
+                    rev |= update_param2d(pc.as_ref(), &mut first, &mut last);
                 }
             }
         } else {
-            let _ = update_param2d(pc.as_ref(), &mut first, &mut last);
-            return Some((first, last, false));
+            rev |= update_param2d(pc.as_ref(), &mut first, &mut last);
+            return Some((first, last, rev));
         }
     }
-    // `cxx:535` UpdateParam2d — Reverse deferred to caller (`cxx:673-682`).
-    let do_reverse = update_param2d(pc.as_ref(), &mut first, &mut last);
-    if do_reverse {
-        let tmp1 = first;
-        let tmp2 = last;
-        first = reversed_parameter(pc.as_ref(), tmp1);
-        last = reversed_parameter(pc.as_ref(), tmp2);
-        // Reverse deferred — caller applies only when accepting this window.
-        return Some((first, last, true));
+    // `cxx:535` UpdateParam2d. Its final arm (`cxx:679-682`) reverses the shared
+    // pcurve in place; the caller applies that reverse, so `first`/`last` here
+    // are already the reversed parameters (`ReversedParameter`, set by
+    // `update_param2d`).
+    let before = (first, last);
+    rev |= update_param2d(pc.as_ref(), &mut first, &mut last);
+    if crate::debug_flags::value("PCINIT").is_some() {
+        eprintln!(
+            "PCINIT2 id={} rev={rev} pre=({:.9},{:.9}) post=({first:.9},{last:.9})",
+            edge.0.tshape.read().unwrap().id,
+            before.0,
+            before.1
+        );
     }
-    Some((first, last, false))
+    Some((first, last, rev))
 }
 
 fn make_edge_on_curve(edge: &Edge) -> Option<Edge> {
@@ -664,6 +909,16 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     let span_x = (uv1.x() - uv2.x()).abs();
     let span_y = (uv1.y() - uv2.y()).abs();
     if span_x / 8.0 > (u2 / 6.0 - u1 / 6.0) || span_y / 8.0 > (v2 / 6.0 - v1 / 6.0) {
+        if crate::debug_flags::pc_set() {
+            eprintln!(
+                "PCSPAN edge={:p} uv1=({:.6},{:.6}) uv2=({:.6},{:.6}) u=[{u1:.6},{u2:.6}] v=[{v1:.6},{v2:.6}] span=({span_x:.6},{span_y:.6})",
+                std::sync::Arc::as_ptr(&edge.0.tshape),
+                uv1.x(),
+                uv1.y(),
+                uv2.x(),
+                uv2.y()
+            );
+        }
         GeometryRegistry::global().remove_pcurves_on_surface(&edge.0, &face.0);
         return false;
     }
@@ -686,6 +941,22 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     let d1 = c3d_pt1.distance(&s1);
     let d2 = c3d_pt2.distance(&s2);
     if d1 > preci || d2 > preci {
+        if crate::debug_flags::pc_set() {
+            let reg = GeometryRegistry::global();
+            let fk = GeometryRegistry::shape_key(&face.0);
+            eprintln!(
+                "PCDIST edge={:p} preci={preci:.6e} d1={d1:.6e} d2={d2:.6e} uv1=({:.9},{:.9}) uv2=({:.9},{:.9}) p=({p1:.9},{p2:.9}) nat=({:.9},{:.9}) rr={:?} rr2={:?} 3d=({a:.9},{b:.9})",
+                std::sync::Arc::as_ptr(&edge.0.tshape),
+                uv1.x(),
+                uv1.y(),
+                uv2.x(),
+                uv2.y(),
+                c2d.first_parameter(),
+                c2d.last_parameter(),
+                reg.pcurve_range_on_face(&edge.0, &face.0),
+                reg.pcurve_range(&edge.0, fk)
+            );
+        }
         GeometryRegistry::global().remove_pcurves_on_surface(&edge.0, &face.0);
         return false;
     }
@@ -715,10 +986,45 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     }
     reg.set_pcurve_range(&tmp.0, face_key, p1, p2);
     reg.set_same_range(&tmp.0, false);
+    if crate::debug_flags::value("PCSET_BT").is_some() {
+        eprintln!(
+            "PCCHK-PRE edge={:p} tmp_range={:?} 3d=({:.17e},{:.17e})",
+            std::sync::Arc::as_ptr(&edge.0.tshape),
+            reg.pcurve_range(&tmp.0, face_key),
+            a,
+            b
+        );
+    }
     fix_same_parameter(&tmp, face);
+    if std::env::var_os("DOGS_PCCHK_TRACE").is_some() {
+        eprintln!(
+            "PCCHK-TMP edge={:p} face={:p} tol={:.9e} same_range={} same_p={}",
+            std::sync::Arc::as_ptr(&edge.0.tshape),
+            std::sync::Arc::as_ptr(&face.0.tshape),
+            BRepTool::edge_tolerance(&tmp),
+            reg.edge_geom(&tmp.0).map(|g| g.same_range).unwrap_or(true),
+            reg.same_parameter(&tmp)
+        );
+    }
+    if crate::debug_flags::value("PCSET_BT").is_some() {
+        eprintln!(
+            "PCCHK-POST edge={:p} tmp_range={:?} same_range={} same_param={} tol={:.9e}",
+            std::sync::Arc::as_ptr(&edge.0.tshape),
+            reg.pcurve_range(&tmp.0, face_key),
+            reg.same_range(&tmp.0),
+            reg.same_parameter(&tmp.0),
+            BRepTool::edge_tolerance(&tmp)
+        );
+    }
     let mut tol = BRepTool::edge_tolerance(&tmp);
     let mut same_range = reg.edge_geom(&tmp.0).map(|g| g.same_range).unwrap_or(true);
     let mut same_param = BRepTool::same_parameter(&tmp);
+    // True when `tmp` was replaced by a fresh `FixAddPCurve` edge. That temp
+    // edge is always FORWARD-built with slots `(primary, translated)`, so the
+    // REVERSED write-back swap below (`cxx:479-486`) would invert them. The
+    // swap is only correct when `aCurve2D` was read from `theEdge.Reversed()`
+    // (no reproject): then `(aSeam, aCurve2D)` restores `(slot1, slot2)`.
+    let mut used_reproject = false;
     if tol > 1.0_f64.min(2.0 * preci) || !same_range {
         if let Some(pr) = make_edge_on_curve(edge) {
             // `XSAlgo` drives its own `ShapeFix_Edge`, so this cache is fresh.
@@ -731,6 +1037,7 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
                 same_param = BRepTool::same_parameter(&pr);
                 tol = tol_pr;
                 tmp = pr;
+                used_reproject = true;
             }
         }
     }
@@ -742,12 +1049,16 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     if is_seam {
         // `aSeamPCurve` is `PCurve(aTmpEdge.Reversed(), theFace, ..., false)`
         // (`cxx:471-477`); a null handle or a handle equal to `aCurve2D` makes
-        // it a copy of `aCurve2D`. It is written before `aCurve2D` when the
-        // original edge is REVERSED (`cxx:479-486`).
+        // it a copy of `aCurve2D`. Written before `aCurve2D` when the original
+        // edge is REVERSED (`cxx:479-486`) — but only when those curves were
+        // oriented-read from `theEdge`. After `FixAddPCurve` the temp edge is
+        // FORWARD-built as `(primary, translated)` and must stay that way
+        // (Torus.step: REVERSED-first reproject + swap left slot1 at -pi and
+        // the later FORWARD call then skipped reproject with tol already good).
         let seam = pcurve_on_reversed(&tmp, face)
             .filter(|pc| !Arc::ptr_eq(pc, &out_pc))
             .unwrap_or_else(|| Arc::from(out_pc.clone_dyn()));
-        if edge.0.orientation().is_reversed() {
+        if edge.0.orientation().is_reversed() && !used_reproject {
             reg.set_edge_pcurves(&edge.0, face_key, vec![seam, out_pc]);
         } else {
             reg.set_edge_pcurves(&edge.0, face_key, vec![out_pc, seam]);
@@ -765,11 +1076,35 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     // `cxx:492-493` `aBuilder.UpdateVertex(aVertex1/aVertex2, aTolerance)`; the
     // vertex write is `ShapeFix_ShapeTolerance`-free raise-only in practice
     // because `UpdateVertex` also routes through `BRep_TVertex::UpdateTolerance`.
+    let v1_before = first_vertex(edge).map(|v| BRepTool::vertex_tolerance(&v));
+    let v2_before = last_vertex(edge).map(|v| BRepTool::vertex_tolerance(&v));
     if let Some(v) = first_vertex(edge) {
         v.set_tolerance(BRepTool::vertex_tolerance(&v).max(tol));
     }
     if let Some(v) = last_vertex(edge) {
         v.set_tolerance(BRepTool::vertex_tolerance(&v).max(tol));
+    }
+    if std::env::var_os("DOGS_PCCHK_TRACE").is_some() {
+        let pt = |v: Option<Vertex>| match v {
+            Some(v) => {
+                let p = BRepTool::vertex_point(&v);
+                format!("({:.6},{:.6},{:.6})", p.x(), p.y(), p.z())
+            }
+            None => "None".to_string(),
+        };
+        eprintln!(
+            "PCCHK-WB edge={:p} face={:p} tol={:.9e} reproj={} v1={:?}->{:?} v2={:?}->{:?} p1={} p2={}",
+            std::sync::Arc::as_ptr(&edge.0.tshape),
+            std::sync::Arc::as_ptr(&face.0.tshape),
+            tol,
+            used_reproject as u8,
+            v1_before,
+            first_vertex(edge).map(|v| BRepTool::vertex_tolerance(&v)),
+            v2_before,
+            last_vertex(edge).map(|v| BRepTool::vertex_tolerance(&v)),
+            pt(first_vertex(edge)),
+            pt(last_vertex(edge)),
+        );
     }
     // `cxx:494-503`.
     reg.set_pcurve_range(&edge.0, face_key, out_f, out_l);

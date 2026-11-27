@@ -113,6 +113,25 @@ pub(in crate::iges_read) fn connect_next_wire(
         return true;
     }
     let check = check_shape_connect(sewd, next, precision, maxtol);
+    if std::env::var_os("DOGS_IGES_LOOP_TRACE").is_some() {
+        let ends = |v: &[Edge]| {
+            format!(
+                "n={} ori={:?} pf={:.6?} pl={:.6?}",
+                v.len(),
+                v.iter().map(|e| e.0.orientation()).collect::<Vec<_>>(),
+                boundary_ends(v).map(|(a, _)| (a.x(), a.y(), a.z())),
+                boundary_ends(v).map(|(_, b)| (b.x(), b.y(), b.z()))
+            )
+        };
+        eprintln!(
+            "CONNECT prev[{}] next[{}] th={:.9} tt={:.9} st={:#x}",
+            ends(sewd),
+            ends(next),
+            check.tailhead,
+            check.tailtail,
+            check.status
+        );
+    }
     if check.tailhead > precision
         && check.tailtail > precision
         && (has(check.status, DONE4) || has(check.status, DONE3))

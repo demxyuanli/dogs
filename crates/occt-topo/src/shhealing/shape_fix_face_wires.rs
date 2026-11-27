@@ -71,6 +71,33 @@ impl ShapeFixFace {
                 nb_wires += 1;
             }
         }
+        if crate::debug_flags::iges_trace_wire() {
+            eprintln!(
+                "DBGCOINC-IN face={:#x} children={} nb_wires={nb_wires}",
+                Arc::as_ptr(&face.0.tshape) as usize,
+                children.len()
+            );
+            for child in &children {
+                if child.shape_type() != ShapeType::Wire {
+                    continue;
+                }
+                let wire = Wire(child.clone());
+                let ents = edges_of_wire(&wire);
+                eprintln!(
+                    "DBGCOINC-IN   wire={:#x} type={:?} edges={}",
+                    Arc::as_ptr(&child.tshape) as usize,
+                    child.shape_type(),
+                    ents.len()
+                );
+                for e in &ents {
+                    eprintln!(
+                        "DBGCOINC-IN     edge={:#x} orientation={:?}",
+                        Arc::as_ptr(&e.0.tshape) as usize,
+                        e.0.orientation()
+                    );
+                }
+            }
+        }
         // `cxx:2857-2860`.
         if nb_wires < 2 {
             return false;
@@ -134,6 +161,26 @@ impl ShapeFixFace {
             new_face.0.set_orientation(ori);
             self.context.replace(&face.0, &new_face.0);
             self.face = Some(new_face);
+        }
+        if crate::debug_flags::iges_trace_wire() {
+            let n_old = children
+                .iter()
+                .filter(|c| c.shape_type() == ShapeType::Wire)
+                .count();
+            let n_new = self
+                .face
+                .as_ref()
+                .map(|f| {
+                    f.0.tshape
+                        .read()
+                        .expect("lock")
+                        .children
+                        .iter()
+                        .filter(|c| c.shape_type() == ShapeType::Wire)
+                        .count()
+                })
+                .unwrap_or(0);
+            eprintln!("DBGCOINC nb_wires={nb_wires} old_wires={n_old} new_wires={n_new} fixed={is_fixed}");
         }
         is_fixed
     }

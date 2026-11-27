@@ -116,16 +116,23 @@ pub(crate) fn transfer_compound(
         ctx.prev_level();
     }
 
-    let _tol = used_tolerance(&params, actor.tolerance(), &the_shape);
+    let tol = used_tolerance(&params, actor.tolerance(), &the_shape);
     let _ = factors;
     // `ShapeRepresentation::SetItems` + ContextOfItems (`ActorWrite.cxx:1729-1890`).
     let shape_rep = shape_rep_with_context(
         StepGeomItem::new("SHAPE_REPRESENTATION"),
         item_seq,
-        actor.geom_rep_context(),
+        actor.geom_rep_context(tol),
     );
-    binder.add_next_result(transient_result(shape_rep));
-    Some(binder)
+    // The compound's own `ShapeRepresentation` heads the result chain, so the
+    // `SHAPE_DEFINITION_REPRESENTATION` of the root product points at it
+    // (`ActorWrite.cxx:1860-1889`: `SDR->SetUsedRepresentation(SR)` with the SR
+    // this transfer built). The child binders copied above carry their own
+    // `ShapeRepresentation`s and `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION`s, and
+    // those are what the assembly's components hang off.
+    let mut chain = transient_result(shape_rep);
+    chain.add_next_result(binder);
+    Some(chain)
 }
 
 /// `TransferSubShape` (`cxx:1894-2071`).
@@ -253,6 +260,7 @@ pub(crate) fn transfer_sub_shape(
     mkitem.make_relationship();
 
     // OwnParams CDSR/IDT|CTO/SRRWT/NAUO/PDS (`MakeRelationship` cxx:85-143).
+    let tol = used_tolerance(&params, actor.tolerance(), &sh0);
     let child_sr = resbind
         .as_ref()
         .and_then(|b| shape_representation_from_binder(b))
@@ -260,13 +268,13 @@ pub(crate) fn transfer_sub_shape(
             shape_rep_with_context(
                 StepGeomItem::new("SHAPE_REPRESENTATION"),
                 vec![ax0.clone()],
-                actor.geom_rep_context(),
+                actor.geom_rep_context(tol),
             )
         });
     let parent_sr = shape_rep_with_context(
         StepGeomItem::new("SHAPE_REPRESENTATION"),
         vec![ax0.clone()],
-        actor.geom_rep_context(),
+        actor.geom_rep_context(tol),
     );
     let mut external = std::collections::HashMap::new();
     external.insert(0usize, child_sr.clone());

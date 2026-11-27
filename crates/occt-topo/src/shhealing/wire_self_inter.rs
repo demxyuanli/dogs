@@ -114,6 +114,24 @@ pub fn check_self_intersecting_edge(
     let domain = IntRes2dDomain::bounded(&crv.d0(a), a, TOLINT, &crv.d0(b), b, TOLINT);
     let mut inter = Geom2dIntGInter::new();
     inter.perform_curve(crv.as_ref(), &domain, TOLINT, TOLINT);
+    if std::env::var_os("ZZ_SI").is_some() {
+        eprintln!(
+            "ZZ_SI num={num} range=({a:.9},{b:.9}) done={} nbp={} nbs={}",
+            inter.is_done() as i32,
+            inter.nb_points(),
+            inter.nb_segments()
+        );
+        for i in 1..=inter.nb_points() {
+            let ip = inter.point(i);
+            eprintln!(
+                "ZZ_SI   p{i} t1={:.9} t2={:.9} tr1={:?} tr2={:?}",
+                ip.param_on_first(),
+                ip.param_on_second(),
+                ip.transition_of_first().position_on_curve(),
+                ip.transition_of_second().position_on_curve()
+            );
+        }
+    }
     if !inter.is_done() {
         return out;
     }
@@ -483,6 +501,13 @@ impl FixIntersectingEdgesStatus {
     }
 }
 
+/// `ZZ_IE` traces the per-candidate action numbers (the port's `ZZIE`), cached
+/// once like the reference's `static const bool zzIE`.
+fn zz_ie() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("ZZ_IE").is_some())
+}
+
 /// `ShapeFix_Wire::FixIntersectingEdges(const int num)`
 /// (`ShapeFix_Wire.cxx:2966-3269`).
 ///
@@ -492,11 +517,23 @@ impl FixIntersectingEdgesStatus {
 /// are not modelled - the port always runs with a null context - so the edge
 /// copies they make are absent and `myFixEdge->FixSameParameter` runs on the
 /// call-site face only (see `fix_same_parameter`).
+///
+/// `topo_mode` is `ShapeFix_Wire::myTopoMode`. It gates the edge cutting
+/// (`cxx:3085` `locMayEdit = myTopoMode`) and therefore whether `pnt` becomes
+/// the intersection point at `cxx:3224` / `:3234`: with `myTopoMode == false`
+/// the vertices are only re-pointed at their existing `pnt`, so an untouched
+/// corner vertex stays where the reader put it. OCCT keeps the flag false for
+/// faces fixed inside a shell or solid (`ShapeFix_Solid::Perform` /
+/// `ShapeFix_Shell::Perform` never set it; only `ShapeFix_Shape::PerformOn`'s
+/// FACE arm does, `ShapeFix_Shape.cxx:204-213`). See also
+/// `ShapeFix_Wire.hxx:174`: "This flag can be set when fixing a wire on the
+/// separate (free) face, and should not be set otherwise."
 pub fn fix_intersecting_edges(
     wire: &Wire,
     face: &Face,
     num: usize,
     preci: f64,
+    topo_mode: bool,
 ) -> FixIntersectingEdgesStatus {
     let mut st = FixIntersectingEdgesStatus::default();
     let edges = edges_of_wire(wire);
@@ -572,9 +609,10 @@ pub fn fix_intersecting_edges(
         let rad = check.errors[i];
         let mut newtol = 1.0001 * (pnt.distance(&pint) + rad);
 
-        // `cxx:3052-3055`: `myTopoMode` is forced true by `ShapeFix_Shape`
-        // (`ShapeFix_Shape.cxx:200`) for the face path.
-        let mut loc_may_edit = true;
+        // `cxx:3085`: `locMayEdit = myTopoMode`. The flag is false for every
+        // face of a shell or solid, which is why OCCT leaves the corner vertex
+        // in place here instead of cutting the two edges back to `pint`.
+        let mut loc_may_edit = topo_mode;
         if newtol > tol {
             // `cxx:3056-3060`.
             let te1 = rad
@@ -596,6 +634,16 @@ pub fn fix_intersecting_edges(
                     face,
                 );
             let maxte = te1.max(te2);
+            if zz_ie() {
+                eprintln!(
+                    "ZZ_IE num={num} i={} nb={nb} v1tol={tol:.9} dist={:.9} rad={:.9} newtol={newtol:.9} e1tol={:.9} e2tol={:.9}",
+                    i + 1,
+                    pnt.distance(&pint),
+                    rad,
+                    BRepTool::edge_tolerance(&e1),
+                    BRepTool::edge_tolerance(&e2)
+                );
+            }
             // `cxx:3062-3121`.
             if maxte < SHAPE_FIX_MAX_TOLERANCE && maxte < newtol {
                 if BRepTool::edge_tolerance(&e1) < te1 || BRepTool::edge_tolerance(&e2) < te2 {
@@ -615,6 +663,12 @@ pub fn fix_intersecting_edges(
                     loc_may_edit = false;
                 }
                 newtol = 1.000001 * maxte;
+            }
+            if zz_ie() {
+                eprintln!(
+                    "ZZ_IE   te1={te1:.9} te2={te2:.9} maxte={maxte:.9} maxtol={SHAPE_FIX_MAX_TOLERANCE} locMayEdit={}",
+                    if loc_may_edit { 1 } else { 0 }
+                );
             }
         }
 
@@ -687,6 +741,21 @@ pub fn fix_intersecting_edges(
 
     // `cxx:3211-3228`: the `isChangedEdge` arm only triggers through a
     // non-null context, so both arms reduce to the same two updates here.
+    if zz_ie() {
+        eprintln!(
+            "ZZ_IE final pnt=({:.9},{:.9},{:.9}) tol={tol:.9} done1={} done2={} done6={} v1=({:.9},{:.9},{:.9}) is_same_v1v2={}",
+            pnt.x(),
+            pnt.y(),
+            pnt.z(),
+            st.done1 as i32,
+            st.done2 as i32,
+            st.done6 as i32,
+            BRepTool::vertex_point(&v1).x(),
+            BRepTool::vertex_point(&v1).y(),
+            BRepTool::vertex_point(&v1).z(),
+            is_same(&v1.0, &v2.0) as i32
+        );
+    }
     update_vertex(&v1, pnt, tol);
     update_vertex(&v2, pnt, tol);
 
@@ -703,3 +772,5 @@ pub fn fix_intersecting_edges(
 
     st
 }
+
+

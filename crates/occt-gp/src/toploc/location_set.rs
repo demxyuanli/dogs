@@ -187,7 +187,11 @@ fn read_trsf(tokens: &mut dyn Iterator<Item = String>) -> GpTrsf {
 }
 
 fn write_real(v: f64, out: &mut String) {
-    out.push_str(&format!("{:.15}", v));
+    // `TopTools_LocationSet::Write` sets `OS.precision(15)`
+    // (`TopTools_LocationSet.cxx:187`), i.e. `%g` with 15 significant digits.
+    out.push_str(&occt_foundation::precision::format_ostream_real_precision(
+        v, 15,
+    ));
 }
 
 fn parse_real(s: &str) -> f64 {

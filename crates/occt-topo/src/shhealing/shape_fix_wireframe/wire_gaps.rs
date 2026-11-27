@@ -112,6 +112,7 @@ impl ShapeFixWireframe {
                     &face,
                     prec,
                     need_fix(modes.fix_intersecting_edges_mode, true),
+                    modes.topo_mode,
                 );
                 for e in edges_of(&wire.0) {
                     fix_vertex_tolerance_edge(&e);

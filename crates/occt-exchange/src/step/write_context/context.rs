@@ -60,7 +60,17 @@ pub(crate) struct WriteCtx {
     pub(crate) surf_curve_state: HashMap<usize, SurfCurveState>,
     /// `APPLICATION_CONTEXT` id (`STEPConstruct_ContextTool::AddAPD`).
     pub(crate) app_ctx: usize,
-    pub(crate) geom_ctx: usize,
+    /// 3D `GEOMETRIC_REPRESENTATION_CONTEXT` id, emitted lazily once the
+    /// written shape's tolerance is known (`ActorWrite.cxx:1110` / `:1882`).
+    pub(crate) geom_ctx: Option<usize>,
+    /// Length / angle / solid-angle unit entity ids for the 3D context.
+    pub(crate) len_unit: usize,
+    pub(crate) ang_unit: usize,
+    pub(crate) sol_unit: usize,
+    /// `UsedTolerance(aStepModel, mytoler, theShape)` (`ActorWrite.cxx:664-691`).
+    pub(crate) write_tol: Option<f64>,
+    /// Internal write parameters (unit + precision mode for `UsedTolerance`).
+    pub(crate) params: StepWriteParams,
     pub(crate) prod_ctx: usize,
     pub(crate) def_ctx: usize,
     /// `AddAPD` is once per model (`ContextTool.cxx`); gate duplicate emits.
@@ -112,19 +122,6 @@ impl WriteCtx {
         let sol_unit = w.emit(
             "(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())".into(),
         );
-        let lf = write_unit_length_mm(params.write_unit);
-        let unc_val = params.write_precision_val / if lf > 0.0 { lf } else { 1.0 };
-        let unc = w.emit(format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({unc_val}),#{len_unit},\
-             'distance_accuracy_value','confusion accuracy')"
-        ));
-        // `data/Cylinder.step:135-143`.
-        let geom_ctx = w.emit(format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
-             GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc})) \
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len_unit},#{ang_unit},#{sol_unit})) \
-             REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
-        ));
         Self {
             w,
             vertex_ids: HashMap::new(),
@@ -133,7 +130,12 @@ impl WriteCtx {
             surf_curve_ids: HashMap::new(),
             surf_curve_state: HashMap::new(),
             app_ctx,
-            geom_ctx,
+            geom_ctx: None,
+            len_unit,
+            ang_unit,
+            sol_unit,
+            write_tol: None,
+            params: params.clone(),
             prod_ctx,
             def_ctx,
             apd_emitted: false,
@@ -142,6 +144,48 @@ impl WriteCtx {
             pcurve_mode: 1,
             current_face: None,
         }
+    }
+
+    /// `UsedTolerance(aStepModel, mytoler, theShape)` (`ActorWrite.cxx:664-691`)
+    /// for the shape about to be written. The first call latches the value that
+    /// the single shared 3D context carries.
+    pub(crate) fn set_write_tolerance_from(&mut self, shape: &TopoShape) {
+        if self.write_tol.is_none() {
+            self.write_tol = Some(crate::step::control::actor_write::helpers::used_tolerance(
+                &self.params,
+                0.0,
+                shape,
+            ));
+        }
+    }
+
+    /// `STEPConstruct_UnitContext::Init(Tol, aStepModel, theLocalFactors)`
+    /// (`cxx:61-191`): the 3D context complex with its
+    /// `UNCERTAINTY_MEASURE_WITH_UNIT` (`cxx:170-188`). Emitted on first use so
+    /// the uncertainty carries the written shape's tolerance instead of a
+    /// fixed default.
+    pub(crate) fn ensure_geom_ctx(&mut self) -> usize {
+        if let Some(id) = self.geom_ctx {
+            return id;
+        }
+        let tol = self.write_tol.unwrap_or(1.0e-7);
+        let lf = write_unit_length_mm(self.params.write_unit);
+        let unc_val = tol / if lf > 0.0 { lf } else { 1.0 };
+        let unc = self.w.emit(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({unc_val}),#{},\
+             'distance_accuracy_value','confusion accuracy')",
+            self.len_unit
+        ));
+        // `data/Cylinder.step:135-143`.
+        let id = self.w.emit(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
+             GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc})) \
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{},#{},#{})) \
+             REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))",
+            self.len_unit, self.ang_unit, self.sol_unit
+        ));
+        self.geom_ctx = Some(id);
+        id
     }
 
     pub(crate) fn finish(self) -> String {
@@ -491,8 +535,8 @@ impl WriteCtx {
         af
     }
 
-    /// `MakeStepFace.cxx:329-460` — emit PCURVE and rewrite SURFACE_CURVE slots.
-    fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
+/// `MakeStepFace.cxx:329-460` — emit PCURVE and rewrite SURFACE_CURVE slots.
+fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
         for sh in explorer_shapes(&forward_face.0, ShapeType::Edge) {
             let Some(edge) = Edge::wrap(sh) else {
                 continue;
@@ -640,6 +684,9 @@ impl WriteCtx {
             Some(b) => b,
             None => surf,
         };
+        // `MakeStepFace.cxx:194-267`: degenerate torus (major < minor) ->
+        // SurfaceOfRevolution (shared with TopoDSToStep_MakeStepFace).
+        let surf = crate::step::topo_to_step::degenerate_torus_to_revolution(f, surf);
         // `GeomToStep_MakeSurface.cxx:44-48` transfers a `Geom_BoundedSurface`
         // (`Geom_BSplineSurface` / `Geom_BezierSurface`) by dynamic type
         // **before** the elementary, swept and offset arms, and
@@ -922,10 +969,11 @@ impl WriteCtx {
         let mut rep_items = Vec::with_capacity(geom_items.len() + 1);
         rep_items.push(axis);
         rep_items.extend_from_slice(geom_items);
+        let ctx = self.ensure_geom_ctx();
         self.w.emit(format!(
             "ADVANCED_BREP_SHAPE_REPRESENTATION('{n}',({}),#{})",
             join_refs(&rep_items),
-            self.geom_ctx
+            ctx
         ))
     }
 
@@ -941,10 +989,11 @@ impl WriteCtx {
         let mut rep_items = Vec::with_capacity(geom_items.len() + 1);
         rep_items.push(axis);
         rep_items.extend_from_slice(geom_items);
+        let ctx = self.ensure_geom_ctx();
         self.w.emit(format!(
             "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('{n}',({}),#{})",
             join_refs(&rep_items),
-            self.geom_ctx
+            ctx
         ))
     }
 
@@ -953,9 +1002,10 @@ impl WriteCtx {
     pub(crate) fn emit_assembly_shape_rep(&mut self, name: &str) -> usize {
         let n = esc_str(name);
         let axis = self.emit_default_axis();
+        let ctx = self.ensure_geom_ctx();
         self.w.emit(format!(
             "SHAPE_REPRESENTATION('{n}',(#{axis}),#{})",
-            self.geom_ctx
+            ctx
         ))
     }
 
@@ -1112,6 +1162,7 @@ impl WriteCtx {
     /// Putting a bare `ADVANCED_FACE` into `ADVANCED_BREP_SHAPE_REPRESENTATION`
     /// is rejected by viewers that expect a solid B-rep item there.
     pub(crate) fn write_shape_named(&mut self, name: &str, shape: &TopoShape) -> Option<usize> {
+        self.set_write_tolerance_from(shape);
         let items = self.emit_top(shape);
         if items.is_empty() {
             return None;

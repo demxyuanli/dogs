@@ -159,18 +159,22 @@ fn rediscretize_wire(
     let mut fleche_v = 0.0;
     let mut firstpoint = 1;
 
-    let walk: Vec<(Edge, Option<Orientation>)> = {
+    let walk: Vec<Edge> = {
         let mut we = WireExplorer::of_wire_on_face(wire, face);
         let mut out = Vec::new();
         while we.more() {
-            out.push((we.current_edge().unwrap_or_else(Edge::new), we.orientation().ok()));
+            if let Some(e) = we.current_edge() {
+                out.push(e);
+            }
             we.next();
         }
         out
     };
 
-    for (edge, or) in walk {
-        let Some(or) = or else { continue };
+    for edge in walk {
+        // `cxx:359-360`: like the constructor, the re-discretization reads the
+        // edge's own orientation (`edge.Orientation()`), not the explorer's.
+        let or = edge.0.orientation();
         if or == Orientation::Internal || or == Orientation::External {
             continue;
         }
@@ -278,7 +282,7 @@ impl BrepTopAdaptorFClass2d {
         let mut a_nb_e;
         let mut is_bad_wire = false;
 
-        for wire in wires {
+        for (wire_index_dbg, wire) in wires.iter().enumerate() {
             if is_bad_wire {
                 break;
             }
@@ -296,20 +300,29 @@ impl BrepTopAdaptorFClass2d {
             let mut ancien_pnt3d = GpPnt::new(0.0, 0.0, 0.0);
             let mut ancien_pnt3d_initialised = false;
 
-            let walk: Vec<(Edge, Option<Orientation>)> = {
+            let walk: Vec<Edge> = {
                 let mut we = WireExplorer::of_wire_on_face(wire, &this.face);
                 let mut out = Vec::new();
                 while we.more() {
-                    out.push((we.current_edge().unwrap_or_else(Edge::new), we.orientation().ok()));
+                    if let Some(e) = we.current_edge() {
+                        out.push(e);
+                    }
                     we.next();
                 }
                 out
             };
 
             let mut abort = false;
-            for (edge, or) in walk {
+            for edge in walk {
                 nb_edges -= 1;
-                let Some(or) = or else { continue };
+                // `cxx:134-136`: the constructor reads the edge's own orientation
+                // (`edge.Orientation()`), not `BRepTools_WireExplorer::Orientation()`.
+                // The two differ for a closed edge whose walk enters at its
+                // second vertex (a full circle on a seam vertex): the explorer
+                // answers the arriving vertex' orientation, which would sample
+                // the polygon from the far end and leave a spurious chord
+                // across the domain.
+                let or = edge.0.orientation();
                 if or == Orientation::Internal || or == Orientation::External {
                     continue;
                 }
@@ -355,6 +368,8 @@ impl BrepTopAdaptorFClass2d {
                     u += du;
                 }
                 let avant = nbpnts;
+                let dbg_poly = crate::debug_flags::value("CHKDBG").is_some() && wire_index_dbg == 0;
+                let dbg_first = if dbg_poly { seq.last().copied() } else { None };
                 for _e in firstpoint..=nbs {
                     let p2d = pc.d0(u);
                     if p2d.x() < this.umin {
@@ -415,6 +430,34 @@ impl BrepTopAdaptorFClass2d {
                     firstpoint = 2;
                 }
                 wire_is_not_empty = true;
+                if dbg_poly {
+                    let last = seq.last().copied();
+                    let kids: Vec<Orientation> = edge
+                        .0
+                        .tshape
+                        .read()
+                        .expect("poisoned TShape lock")
+                        .children
+                        .iter()
+                        .map(|c| c.orientation())
+                        .collect();
+                    let (dbg_v1, dbg_v2) = crate::topo_tools::edge_vertices(&edge);
+                    eprintln!(
+                        "CHKDBGPLY edge={:#x} raw={:?} ori={:?} nbs={nbs} range=[{pfbid:.6},{plbid:.6}] kids={:?} v1v2same={} appended={} first={:?} last={:?}",
+                        std::sync::Arc::as_ptr(&edge.0.tshape) as usize,
+                        edge.0.orientation(),
+                        or,
+                        kids,
+                        dbg_v1
+                            .as_ref()
+                            .zip(dbg_v2.as_ref())
+                            .map(|(a, b)| crate::topo_tools::is_same(&a.0, &b.0))
+                            .unwrap_or(false),
+                        nbpnts - avant,
+                        seq.get(avant as usize).map(|p| (p.x(), p.y())),
+                        last.map(|p| (p.x(), p.y()))
+                    );
+                }
             }
 
             if abort {
@@ -653,6 +696,22 @@ impl BrepTopAdaptorFClass2d {
             let mut dedans = 1;
             let p = GpPnt2d::new(u, v);
 
+            if crate::debug_flags::value("CHKDBG_FACE").is_some() {
+                let want = crate::debug_flags::value("CHKDBG_FACE").unwrap();
+                let want = want.trim_start_matches("0x");
+                let want = usize::from_str_radix(want, 16).unwrap_or(0);
+                if want == std::sync::Arc::as_ptr(&self.face.0.tshape) as usize {
+                    eprintln!(
+                        "CHKDBGFC face={want:#x} p=({u:.6},{v:.6}) nbtab={nbtabclass} orien0={} toluv={} ubox=[{:.6},{:.6}] vbox=[{:.6},{:.6}]",
+                        self.tab_orien[0],
+                        self.toluv,
+                        self.umin,
+                        self.umax,
+                        self.vmin,
+                        self.vmax
+                    );
+                }
+            }
             if self.tab_orien[0] != -1 {
                 for n in 0..nbtabclass {
                     let cur = self.tab_class[n].si_dans(&p);
@@ -725,6 +784,12 @@ impl BrepTopAdaptorFClass2d {
     /// `Toluv()`.
     pub fn toluv(&self) -> f64 {
         self.toluv
+    }
+
+    /// `TabOrien.Length()` / `TabOrien(1)` / `TabClass.Length()` — the wire
+    /// table the classifier consults, for diagnostics only.
+    pub fn table_summary(&self) -> (usize, i32) {
+        (self.tab_class.len(), self.tab_orien.first().copied().unwrap_or(-2))
     }
 
     /// `U1()` / `U2()` / `V1()` / `V2()` — the periodic window (`cxx:490-511`).

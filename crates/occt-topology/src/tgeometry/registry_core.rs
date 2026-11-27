@@ -62,7 +62,40 @@ impl GeometryRegistry {
         //
         // One guard covers both slots: they belong to the same `BRep_TEdge`.
         let mut ts = s.tshape.write().unwrap();
+        if crate::debug_flags::value("PCSET_BT").is_some() {
+            if let Some(p) = ts.edge_pcurves() {
+                let old: Vec<usize> = p.curves.keys().copied().collect();
+                if !old.is_empty() {
+                    let new: Vec<usize> = geom.pcurves.keys().copied().collect();
+                    if new.is_empty() || new.len() < old.len() {
+                        let text = format!("{}", std::backtrace::Backtrace::force_capture());
+                        let mut names: Vec<String> = Vec::new();
+                        for line in text.lines() {
+                            let line = line.trim();
+                            if let Some(pos) = line.find("occt_topo") {
+                                let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                                if names.last().map(|l| l != name).unwrap_or(true) {
+                                    names.push(name.to_string());
+                                }
+                                if names.len() >= 8 {
+                                    break;
+                                }
+                            }
+                        }
+                        eprintln!(
+                            "PCEDGE edge={:p} id={} old={old:?} new={new:?} {}",
+                            Arc::as_ptr(&s.tshape),
+                            ts.id,
+                            names.join(" <- ")
+                        );
+                    }
+                }
+            }
+        }
         if !(geom.pcurves.is_empty() && geom.pcurve_ranges.is_empty()) {
+            for (_, &(f, l)) in geom.pcurve_ranges.iter() {
+                tag_edge_pcurve_range_shift("set_edge", s, f, l);
+            }
             let mut locations = OrderedSlots::default();
             let mut continuities = OrderedSlots::default();
             let mut surfaces = OrderedSlots::default();
@@ -104,6 +137,33 @@ impl GeometryRegistry {
     /// `BRepPrim_OneAxis.cxx:407`, `:418`): the 3D curve is absent but the range
     /// still spans the full period so the edge's pcurve is a full u-isoline.
     pub fn set_edge_range(&self, s: &TopoShape, first: f64, last: f64) {
+        if crate::debug_flags::value("PCSET_BT").is_some()
+            && first > 0.0
+            && first < 1.0e-9
+            && last > 0.5
+            && last < 1.0
+        {
+            let text = format!("{}", std::backtrace::Backtrace::force_capture());
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(pos) = line.find("occt_topo") {
+                    let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                    if names.last().map(|l| l != name).unwrap_or(true) {
+                        names.push(name.to_string());
+                    }
+                    if names.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            eprintln!(
+                "EDGERANGE3D edge={:p} id={} [{first:.17e},{last:.17e}] {}",
+                Arc::as_ptr(&s.tshape),
+                s.tshape.read().unwrap().id,
+                names.join(" <- ")
+            );
+        }
         let mut ts = s.tshape.write().unwrap();
         let c = ts.edge_core_mut();
         c.first = first;
@@ -114,6 +174,34 @@ impl GeometryRegistry {
     /// `BRep_GCurve` representation, i.e. the 3D curve and all pcurves. The
     /// `Only3d = true` variant is [`GeometryRegistry::set_edge_range`].
     pub fn set_ranges_all(&self, s: &TopoShape, first: f64, last: f64) {
+        if crate::debug_flags::value("PCSET_BT").is_some()
+            && first > 0.0
+            && first < 1.0e-9
+            && last > 0.5
+            && last < 1.0
+        {
+            let text = format!("{}", std::backtrace::Backtrace::force_capture());
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(pos) = line.find("occt_topo") {
+                    let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                    if names.last().map(|l| l != name).unwrap_or(true) {
+                        names.push(name.to_string());
+                    }
+                    if names.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            eprintln!(
+                "EDGERANGEALL edge={:p} id={} [{first:.17e},{last:.17e}] {}",
+                Arc::as_ptr(&s.tshape),
+                s.tshape.read().unwrap().id,
+                names.join(" <- ")
+            );
+        }
+        crate::tgeometry::tag_edge_pcurve_range_shift("set_ranges_all", s, first, last);
         {
             let mut ts = s.tshape.write().unwrap();
             let c = ts.edge_core_mut();
@@ -262,19 +350,35 @@ impl GeometryRegistry {
     }
 
     pub fn edge_parameters(&self, s: &TopoShape) -> (f64, f64) {
-        // `BRep_TEdge` always carries `myRange`; the 3D curve is a *separate*
-        // CurveRepresentation (`BRep_Curve3D`) and may be absent.
-        // `ShapeFix_ComposeShell::SplitByLine` builds exactly such an edge
-        // (`cxx:2061-2070`: `MakeEdge` + two pcurves + `Range`), so the range
-        // must be read from the edge core even when `edge_geom` reports no
-        // curve. Returning `(-inf, inf)` here made `set_pcurves` /
-        // `set_pcurve_range` consumers store an infinite COS window and the
-        // seam edge never meshed.
+        // `BRep_Tool::Range` (`BRep_Tool.cxx:969-997`) walks representations:
+        // a non-null `Curve3D` wins, otherwise the first `CurveOnSurface`.
+        // The port keeps an explicit `Range` on the edge core for edges that
+        // have no 3D curve yet (`BRepPrim_OneAxis` poles,
+        // `ShapeFix_ComposeShell::SplitByLine`). That core range stays in
+        // force while it is finite. A pcurve-only edge read from
+        // `BRepTools_ShapeSet` never receives it (the file stores the range
+        // on the curve-on-surface, `BRepTools_ShapeSet.cxx:1068`); the core
+        // stays `(-inf, inf)` and the COS range is the one `Range` returns.
         let ts = s.tshape.read().expect("poisoned TShape lock");
-        match ts.edge_core() {
-            Some(c) => (c.first, c.last),
-            None => (f64::NEG_INFINITY, f64::INFINITY),
+        let (has_curve3d, first, last) = match ts.edge_core() {
+            Some(c) => (
+                c.curve.is_some() && !c.curve3d_null,
+                c.first,
+                c.last,
+            ),
+            None => return (f64::NEG_INFINITY, f64::INFINITY),
+        };
+        if has_curve3d || (first.is_finite() && last.is_finite()) {
+            return (first, last);
         }
+        if let Some(pc) = ts.edge_pcurves() {
+            if let Some((_, &(pf, pl))) = pc.ranges.iter().next() {
+                if pf.is_finite() && pl.is_finite() {
+                    return (pf, pl);
+                }
+            }
+        }
+        (first, last)
     }
 
     pub fn edge_tolerance(&self, s: &TopoShape) -> f64 {

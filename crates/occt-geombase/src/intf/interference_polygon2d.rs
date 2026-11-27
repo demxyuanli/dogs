@@ -287,7 +287,12 @@ impl IntfInterferencePolygon2d {
 
         let sig_ps = if seg_o.dot(&seg_t) > 0.0 { 1.0 } else { -1.0 };
         let floatgap = epsilon(lg_o + lg_t);
-        let sin_teta = (seg_o.crossed(&seg_t) / lg_o) / lg_t;
+        // `cxx:350`: `segO.CrossMagnitude(segT)` is the **absolute** cross
+        // product (`gp_XY.hxx:173-176`), so `sinTeta` is never negative and
+        // `rayIntf` is always computed. A signed cross product here flips the
+        // stored incidence, which makes `Clean()` drop every tangency zone
+        // instead of turning it into a section point.
+        let sin_teta = (seg_o.crossed(&seg_t).abs() / lg_o) / lg_t;
         let ray_intf = if sin_teta > 0.0 {
             self.base.tolerance / sin_teta
         } else {

@@ -299,6 +299,11 @@ pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b_par: &mut BndBox2d) {
 
     let mut box_s = BndBox2d::new();
     box_s.update(xmin, ymin, xmax, ymax);
+    if crate::debug_flags::value("UVEDGE").is_some() {
+        eprintln!(
+            "UVEDGE t=({t1:.17},{t2:.17}) box=({xmin:.17},{ymin:.17},{xmax:.17},{ymax:.17})"
+        );
+    }
     b_par.add_box(&box_s);
     let _ = CONFUSION;
 }

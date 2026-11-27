@@ -16,7 +16,8 @@ pub(crate) fn reset_units(actor: &ActorRead, factors: &mut StepDataFactors) {
     // InitializeFactors(1,1,1) — CascadeUnit preserved (`StepData_Factors.cxx:30-39`).
     factors.initialize_factors(1.0, 1.0, 1.0);
     let params = actor.read_params();
-    let prec = Static::rval("read.precision.val").max(params.write_precision_val);
+    // `ResetUnits` (`cxx:2397-2403`): `myPrecision = ReadPrecisionVal`.
+    let prec = Static::rval("read.precision.val");
     actor.set_precision(if prec > 0.0 { prec } else { 1.0e-7 });
     let maxp = Static::rval("read.maxprecision.val").max(params.read_max_precision_val);
     actor.set_max_tol(actor.precision().max(maxp));
@@ -123,7 +124,9 @@ pub(crate) fn prepare_units(
             ctx_slot,
             "No Length Uncertainty, value of read.precision.val is taken",
         );
-        let prec = Static::rval("read.precision.val").max(params.write_precision_val);
+        // `cxx:2378-2382`: `myPrecision = ReadPrecisionVal` when the file carries
+        // no length uncertainty.
+        let prec = Static::rval("read.precision.val");
         actor.set_precision(if prec > 0.0 { prec } else { 1.0e-7 });
     }
     let maxp = Static::rval("read.maxprecision.val").max(params.read_max_precision_val);

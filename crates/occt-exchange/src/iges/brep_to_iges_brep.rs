@@ -231,7 +231,12 @@ impl IgesWriter {
                 we.next();
                 continue;
             };
-            let ent2d = self.transfer_edge_uv(&e, face, uv, None);
+            // `BRepToIGESBRep_Entity::TransferWire` (`cxx:427`) ->
+            // `TransferEdge(edge, face, length)` (`cxx:358-389`) ->
+            // `BR.TransferEdge(edge, face, anEmptyMap, length, true)`
+            // (`cxx:374`): the BRep-mode caller passes `theIsBRepMode = true`, so
+            // a degenerated edge still gets its p-curve.
+            let ent2d = self.transfer_edge_uv(&e, face, uv, None, true);
             curves2d.push(ent2d);
             if BRepTool::is_degenerated(&e) {
                 let (v1, _) = edge_vertices(&e);

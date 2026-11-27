@@ -107,6 +107,7 @@ impl<'a> Resolver<'a> {
     /// `FixShape` reshape (`ShapeFix_Shape.cxx:165-168`,
     /// `ShapeFix_Solid.cxx:460-643`).
     fn perform_step_solid_fix(&self, solid: TopoShape) -> TopoShape {
+        let t_init = std::time::Instant::now();
         let in_pass = self.current_heal_context().is_some();
         let ctx = self
             .current_heal_context()
@@ -115,13 +116,30 @@ impl<'a> Resolver<'a> {
             occt_topo::shhealing::ShapeFixSolid::with_parameters(&self.shape_fix_parameters);
         fixer.init(&solid);
         fixer.set_context(ctx.clone());
+        if std::env::var_os("RECORD_PHASE").is_some() {
+            eprintln!(
+                "PHASE solidfix-init shells={} {:.3}s",
+                occt_topo::topo_tools::explorer_shapes(&solid, occt_topo::abs::ShapeType::Shell)
+                    .len(),
+                t_init.elapsed().as_secs_f64()
+            );
+        }
+        let t_perf = std::time::Instant::now();
         let _ = fixer.perform();
+        if std::env::var_os("RECORD_PHASE").is_some() {
+            eprintln!("PHASE solidfix-perform {:.3}s", t_perf.elapsed().as_secs_f64());
+        }
         if in_pass {
             return solid;
         }
+        let t_val = std::time::Instant::now();
         // Outside a `FixShape` pass there is no shared context; materialise the
         // throwaway reshape the same way `BRepTools_ReShape::Value` would.
-        occt_topo::shape_fix_compose_shell::ReShape::value(&ctx, &solid).unwrap_or(solid)
+        let out = occt_topo::shape_fix_compose_shell::ReShape::value(&ctx, &solid).unwrap_or(solid);
+        if std::env::var_os("RECORD_PHASE").is_some() {
+            eprintln!("PHASE solidfix-value {:.3}s", t_val.elapsed().as_secs_f64());
+        }
+        out
     }
 
     /// `StepToTopoDS_Builder::Init(BrepWithVoids)` (`StepToTopoDS_Builder.cxx:
@@ -153,7 +171,15 @@ impl<'a> Resolver<'a> {
         rec: &'a Record,
     ) -> Result<TopoShape, String> {
         let outer_ref = parse_ref(&rec.args[1]).ok_or("BREP_WITH_VOIDS: bad outer ref")?;
+        let t_outer = std::time::Instant::now();
         let outer = self.resolve_shape(outer_ref)?;
+        if std::env::var_os("RECORD_PHASE").is_some() {
+            eprintln!(
+                "PHASE bwv-outer faces={} {:.3}s",
+                occt_topo::topo_tools::faces_of(&outer).len(),
+                t_outer.elapsed().as_secs_f64()
+            );
+        }
         if !outer.is_shell() {
             // `cxx:210-214`: "OuterShell from BrepWithVoids not mapped to TopoDS".
             return Err("BREP_WITH_VOIDS: outer is not a shell".into());
@@ -170,8 +196,17 @@ impl<'a> Resolver<'a> {
         // Same `ShapeFix_Solid::Perform` as `MANIFOLD_SOLID_BREP`: multi-shell
         // solids take the `CreateSolids` arm (`cxx:577-640`) with STEP's
         // `CreateOpenSolidMode = 0`, not the IGES open-solid wrapper.
+        let t_fix = std::time::Instant::now();
         let solid = self.b.make_solid(&shells).0;
-        Ok(self.perform_step_solid_fix(solid))
+        let fixed = self.perform_step_solid_fix(solid);
+        if std::env::var_os("RECORD_PHASE").is_some() {
+            eprintln!(
+                "PHASE bwv-solid shells={} fix={:.3}s",
+                shells.len(),
+                t_fix.elapsed().as_secs_f64()
+            );
+        }
+        Ok(fixed)
     }
 
     /// `StepToTopoDS_Builder::Init(ShellBasedSurfaceModel)`

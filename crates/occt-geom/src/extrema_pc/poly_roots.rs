@@ -71,16 +71,6 @@ pub(super) fn trig_roots_sincos(d: f64, e: f64, f: f64, uinf: f64, usup: f64) ->
     roots
 }
 
-/// Map `u` into [uinf, uinf+period) (OCCT `ElCLib::AdjustPeriodic`); a value
-/// landing exactly at the upper bound is wrapped back to the lower bound.
-pub(super) fn adjust_periodic(uinf: f64, period: f64, tol: f64, u: f64) -> f64 {
-    let mut r = uinf + (u - uinf).rem_euclid(period);
-    if (uinf + period - r) < tol {
-        r = uinf;
-    }
-    r
-}
-
 // ---------------------------------------------------------------------------
 // Analytic solvers (port of `Extrema_ExtPElC`).
 // ---------------------------------------------------------------------------
@@ -128,10 +118,20 @@ pub(super) fn circle_all(c: &GpCirc, p: &GpPnt, uinf: f64, usup: f64) -> Vec<Ext
     let r = c.radius();
     let tolu = if r > RESOLUTION { CONFUSION / r } else { f64::INFINITY };
     let period = 2.0 * std::f64::consts::PI;
+    // `cxx:155-171`: `ElCLib::AdjustPeriodic(Uinf, Uinf + 2*pi, TolU, myuinf,
+    // Usol)` on both solutions, then a solution that the fold pushed just
+    // past `Uinf + 2*pi` snaps back to `Uinf`. `myuinf` is shared by both
+    // calls, as in the original.
+    let mut myuinf = uinf;
     let mut out = Vec::new();
     for us in [u0, u1] {
-        let u = adjust_periodic(uinf, period, tolu, us);
-        if u >= uinf - tolu && u <= usup + tolu {
+        let mut u = us;
+        clib::adjust_periodic(uinf, uinf + period, tolu, &mut myuinf, &mut u);
+        if (u - period - uinf) < tolu && (u - period - uinf) > -tolu {
+            u = uinf;
+        }
+        // `cxx:180`.
+        if (uinf - u) < tolu && (u - usup) < tolu {
             out.push(pair_from(p, u, clib::circle_value(c, u)));
         }
     }

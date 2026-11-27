@@ -8,7 +8,7 @@ use crate::topo_tools::{is_same, shape_map_key, ShapeMapKey};
 
 use super::helpers::{
     add_face_to_shell, connected_face_groups, edge_face_index, empty_shell, face_rec,
-    shell_face_count, FaceRec,
+    shell_face_count, shell_first_face, FaceRec,
 };
 
 /// Result of one `GetShells` pass.
@@ -54,7 +54,18 @@ pub(super) fn get_shells(lfaces: &[TopoShape], multi_edges: &HashSet<ShapeMapKey
     let mut faces_in_shell = 1usize;
     let mut seq_unconnect: Vec<TopoShape> = Vec::new();
 
+    let phase = std::env::var_os("RECORD_PHASE").is_some();
+    let t_pass = std::time::Instant::now();
+    let mut iters = 0usize;
     while face_idx < processing.len() {
+        iters += 1;
+        if phase && iters % 2000 == 0 {
+            eprintln!(
+                "PHASE getshells iters={iters} idx={face_idx} len={} in_shell={faces_in_shell} tot={:.1}s",
+                processing.len(),
+                t_pass.elapsed().as_secs_f64()
+            );
+        }
         let fi = processing[face_idx];
         let mut bad = 0i32;
         let mut good = 0i32;
@@ -90,42 +101,22 @@ pub(super) fn get_shells(lfaces: &[TopoShape], multi_edges: &HashSet<ShapeMapKey
             }
         }
 
-        // `cxx:485-488`.
+        // `cxx:485-488`: no edge of this face has been processed yet and the
+        // face shares no edge with the shell — the iteration ends with the
+        // `for` increment and no state change.
         if bad == 0 && good == 0 && temp.is_empty() {
-            // Fall through to single-face rollback check with current index,
-            // then advance (`for` increment).
-            let at_last = face_idx + 1 == processing.len();
-            if at_last && !processing.is_empty() && faces_in_shell <= 2 {
-                rollback_singleton(
-                    &mut nshell,
-                    &mut out.face_shells,
-                    &mut seq_unconnect,
-                    &mut faces_in_shell,
-                );
-                face_idx = 0;
-                continue;
-            }
             face_idx += 1;
             continue;
         }
 
-        // Mobius: both orientations already accepted (`cxx:492-497`).
+        // Mobius: both orientations already accepted (`cxx:492-497`). The face
+        // becomes an error face and leaves the sequence; the `for` increment
+        // then moves past the face that shifted into its place.
         if good != 0 && bad != 0 {
             out.err_faces.push(faces[fi].shape.clone());
             processing.remove(face_idx);
             faces_in_shell += 1;
-            // No aFaceIdx reset; `for` increments. After Remove, same index
-            // is the next face — do not increment.
-            let at_last = face_idx == processing.len() && !processing.is_empty();
-            if at_last && faces_in_shell <= 2 {
-                rollback_singleton(
-                    &mut nshell,
-                    &mut out.face_shells,
-                    &mut seq_unconnect,
-                    &mut faces_in_shell,
-                );
-                face_idx = 0;
-            }
+            face_idx += 1;
             continue;
         }
 
@@ -228,19 +219,18 @@ pub(super) fn get_shells(lfaces: &[TopoShape], multi_edges: &HashSet<ShapeMapKey
     out
 }
 
-/// Single-face shell rollback (`cxx:570-586`).
+/// Single-face shell rollback (`cxx:570-586`): the shell's first child face
+/// goes back to the unconnected sequence, `nshell` is re-made and the count
+/// resets to one.
 fn rollback_singleton(
     nshell: &mut TopoShape,
     face_shells: &mut HashMap<ShapeMapKey, TopoShape>,
     seq_unconnect: &mut Vec<TopoShape>,
     faces_in_shell: &mut usize,
 ) {
-    let (num, face_opt) = shell_face_count(nshell);
-    if num >= 1 {
-        if let Some(af) = face_opt {
-            seq_unconnect.push(af.clone());
-            face_shells.remove(&shape_map_key(&af));
-        }
+    if let Some(af) = shell_first_face(nshell) {
+        seq_unconnect.push(af.clone());
+        face_shells.remove(&shape_map_key(&af));
     }
     *nshell = empty_shell();
     *faces_in_shell = 1;

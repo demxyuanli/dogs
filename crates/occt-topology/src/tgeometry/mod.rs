@@ -237,6 +237,12 @@ mod registry_faces;
 mod registry_lifecycle;
 mod registry_pcurves;
 
+/// Debug probe for a COS range write whose first parameter sits a whole number
+/// of periods away from `pi/6` (a3n00 Edge 3). Gated by `OCC_PCRANGE_TAG`.
+pub(crate) fn tag_edge_pcurve_range_shift(who: &str, s: &TopoShape, first: f64, last: f64) {
+    registry_pcurves::tag_period_shift(who, std::sync::Arc::as_ptr(&s.tshape), first, last);
+}
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

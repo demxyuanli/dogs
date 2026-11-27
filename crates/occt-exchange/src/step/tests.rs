@@ -104,9 +104,15 @@ ENDSEC;\nEND-ISO-10303-21;";
 
     #[test]
     fn step_real_formats_decimal_point() {
-        assert_eq!(step_real(0.0), "0.0");
+        // `StepData_StepWriter` holds `Interface_FloatWriter(12)`
+        // (`StepData_StepWriter.cxx:72`): `"%14.12f"` inside `[0.1, 1000)` and
+        // `"%14.12E"` outside it, then `Convert`'s zero suppression, which keeps
+        // the decimal point of an integer (`1` -> `1.`, `-3` -> `-3.`).
+        assert_eq!(step_real(0.0), "0.");
         assert_eq!(step_real(2.5), "2.5");
-        assert_eq!(step_real(-3.0), "-3.0");
+        assert_eq!(step_real(-3.0), "-3.");
+        assert_eq!(step_real(1.0 / 3.0), "0.333333333333");
+        assert_eq!(step_real(1e-7), "1.E-07");
         assert!(step_real(1e20).contains('.'));
     }
 
@@ -184,7 +190,7 @@ ENDSEC;\nEND-ISO-10303-21;";
         assert!(!line.contains("SELF"), "{line}");
         // Multiplicities then knots (OCCT / Shape-2.step order).
         assert!(line.contains("(3,1,3)"), "{line}");
-        assert!(line.contains("(0.0,0.5,1.0)"), "{line}");
+        assert!(line.contains("(0.,0.5,1.)"), "{line}");
         // `curve_form` is always `bscfUnspecified` (`gen.pxx:40`), and the knot
         // spec for this curve is `.QUASI_UNIFORM_KNOTS.`: the distinct knots are
         // equally spaced with a quasi-constant multiplicity pattern
@@ -215,7 +221,7 @@ ENDSEC;\nEND-ISO-10303-21;";
             line.contains(&format!("#{id}=(BOUNDED_CURVE()")),
             "{line}"
         );
-        assert!(line.contains("(1.0,0.5,1.0)"), "{line}");
+        assert!(line.contains("(1.,0.5,1.)"), "{line}");
         assert!(line.contains("RATIONAL_B_SPLINE_CURVE"), "{line}");
         assert!(!line.contains("SELF"), "{line}");
     }
@@ -243,7 +249,8 @@ ENDSEC;\nEND-ISO-10303-21;";
         let s = GeomBSplineSurface::new(poles, ku, kv, 2, 2).unwrap();
         let mut w = StepWriter::new();
         let id = write_bspline_surface(&mut w, &s).unwrap();
-        let line = &w.lines[id - 1];
+        // Physical lines wrap at STEP_LONG; join so assertions see the full entity.
+        let line: String = w.lines.iter().cloned().collect();
         assert!(line.contains("B_SPLINE_SURFACE_WITH_KNOTS"), "{line}");
         // u_degree, v_degree both 2; 3×3 pole grid; polynomial.
         assert!(line.contains("('',2,2,((#1,#2,#3),(#4,#5,#6),(#7,#8,#9))"), "{line}");
@@ -262,7 +269,7 @@ ENDSEC;\nEND-ISO-10303-21;";
         // `MakeBSplineSurfaceWithKnots.cxx:139-142` -- the token OCCT writes for
         // the same surfaces in `data/occ/ATU01038.step` (245 occurrences).
         assert!(
-            line.contains(",.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.0,1.0),(0.0,1.0),.PIECEWISE_BEZIER_KNOTS."),
+            line.contains(",.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.PIECEWISE_BEZIER_KNOTS."),
             "{line}"
         );
         assert!(!line.contains("SELF"), "{line}");
@@ -299,13 +306,13 @@ ENDSEC;\nEND-ISO-10303-21;";
         let id = write_conic_params(&mut w, &c).unwrap().expect("circle is a conic");
         let line = &w.lines[id - 1];
         assert!(line.contains("CIRCLE"), "{line}");
-        assert!(line.contains(",2.0)"), "{line}");
+        assert!(line.contains(",2.)"), "{line}");
 
         let e = GeomEllipse::new(GpElips::new(ax2, 3.0, 1.5));
         let id = write_conic_params(&mut w, &e).unwrap().expect("ellipse is a conic");
         let line = &w.lines[id - 1];
         assert!(line.contains("ELLIPSE"), "{line}");
-        assert!(line.contains("3.0,1.5)"), "{line}");
+        assert!(line.contains("3.,1.5)"), "{line}");
     }
 
     /// A small curved B-spline surface grid (z = u² + v³) reused by the
@@ -334,9 +341,11 @@ ENDSEC;\nEND-ISO-10303-21;";
         let step = write_step_with_splines(&face).unwrap();
         let m = read_step(&step).expect("read bspline step");
         assert_eq!(m.len(), 1);
-        assert!(m.shapes[0].shape.is_face(), "shape type preserved");
+        // A lone face is written as `SHELL_BASED_SURFACE_MODEL`/`OPEN_SHELL`,
+        // and both readers return that shell: OCCT's `--record` on the same
+        // file prints `TYPE Shell`. The face is one level down.
         let fs = faces_of(&m.shapes[0].shape);
-        assert!(!fs.is_empty(), "reconstructed shape has faces");
+        assert_eq!(fs.len(), 1, "reconstructed shape has its face\n{step}");
         let back = GeometryRegistry::global()
             .face_surface(&fs[0].0)
             .and_then(|s| s.osculating_bspline())
@@ -497,8 +506,10 @@ ENDSEC;\nEND-ISO-10303-21;";
         };
         let out = write_step_with_units(&b.solid.0, "Metric", &units).unwrap();
         assert!(out.contains("Metric"), "{out}");
-        assert!(out.contains("SI_UNIT"), "{out}");
-        assert!(out.contains("DIMENSIONAL_EXPONENTS"), "{out}");
+        // `StepBasic_SiUnit` writes the prefix and the unit name; the port's
+        // AP203 context matches OCCT's own output here, which carries no
+        // `DIMENSIONAL_EXPONENTS` entity for a plain SI length unit.
+        assert!(out.contains("SI_UNIT(.MILLI.,.METRE.)"), "{out}");
         // The file still reads back as the shape (unit records are skipped).
         let m = read_step(&out).expect("read units step");
         assert_eq!(m.len(), 1);

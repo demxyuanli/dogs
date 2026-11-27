@@ -5,30 +5,25 @@ use super::*;
 // Formatting helpers
 // ---------------------------------------------------------------------------
 
-/// Render an f64 in STEP real syntax (always carries a decimal point in the
-/// mantissa; the shortest round-tripping form).
-
+/// Render an f64 the way `StepData_StepWriter` does.
+///
+/// The writer constructs `Interface_FloatWriter(12)`
+/// (`StepData_StepWriter.cxx:72`) and every real parameter goes through
+/// `Send(const double)` -> `thefloatw.Write` (`cxx:919-926`): `"%14.12E"`
+/// outside `[0.1, 1000)`, `"%14.12f"` inside it, then the zero suppression of
+/// `Interface_FloatWriter::Convert`.
 pub(crate) fn step_real(x: f64) -> String {
+    static WRITER: std::sync::OnceLock<crate::if_select::FloatWriter> =
+        std::sync::OnceLock::new();
+    // `Sprintf` of a non-finite value yields `inf`/`nan`, which is not a STEP
+    // real; no OCCT transfer produces one, and the port keeps the file
+    // well-formed by writing the zero both formats zero-suppress to.
     if !x.is_finite() {
-        return "0.0".into();
+        return "0.".into();
     }
-    // Collapse +0/-0 so CTO/IDT origins match ActorWrite OwnParams.
-    if x == 0.0 {
-        return "0.0".into();
-    }
-    let s = format!("{:?}", x);
-    // Rust's `{:?}` gives e.g. "0.0", "2.5", "1e-9", "1e20", "inf".
-    if let Some(pos) = s.find(['e', 'E']) {
-        let mant = &s[..pos];
-        if !mant.contains('.') {
-            return format!("{mant}.{}", &s[pos..]);
-        }
-        s
-    } else if s.contains('.') {
-        s
-    } else {
-        format!("{s}.")
-    }
+    WRITER
+        .get_or_init(|| crate::if_select::FloatWriter::with_chars(12))
+        .write(x)
 }
 
 /// Escape a label for a STEP string literal (single quotes doubled).

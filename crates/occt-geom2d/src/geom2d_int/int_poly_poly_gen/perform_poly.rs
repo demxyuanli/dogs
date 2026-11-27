@@ -159,6 +159,43 @@ impl Geom2dIntIntPolyPolyGen {
         }
 
         let inter_pp = IntfInterferencePolygon2d::self_intersection(&poly1);
+    if std::env::var_os("ZZ_POLY").is_some() {
+        eprintln!(
+            "ZZ_POLY nbsamples={nbsamples} segs={} defl={:.17e} sec={} tz={} tol={:.17e} tol_conf={:.17e}",
+            poly1.nb_segments(),
+            poly1.deflection_over_estimation(),
+            inter_pp.base.nb_section_points(),
+            inter_pp.base.nb_tangent_zones(),
+            tol,
+            tol_conf
+        );
+        if std::env::var_os("ZZ_POLY_SEG").is_some() {
+            for tz in 1..=inter_pp.base.nb_tangent_zones() {
+                let zone = inter_pp.base.zone_value(tz - 1);
+                for q in 1..=zone.number_of_points() {
+                    let p = *zone.point(q);
+                    let (t1, s1, p1) = p.info_first();
+                    let (t2, s2, p2) = p.info_second();
+                    eprintln!(
+                        "ZZ_TZ z={tz} q={q} ty=({t1:?},{t2:?}) seg=({s1},{s2}) par=({p1:.9},{p2:.9}) inc={:.9}",
+                        p.incidence()
+                    );
+                }
+            }
+            for i in 1..=poly1.nb_segments() {
+                let mut b = GpPnt2d::zero();
+                let mut e = GpPnt2d::zero();
+                poly1.segment(i, &mut b, &mut e);
+                eprintln!(
+                    "ZZ_SEG {i} ({:.17e},{:.17e}) ({:.17e},{:.17e})",
+                    b.x(),
+                    b.y(),
+                    e.x(),
+                    e.y()
+                );
+            }
+        }
+    }
         let mut eip = Geom2dIntExactIntersectionPoint::new(c1, c1, tol_conf);
 
         //----------------------------------------------------------------------

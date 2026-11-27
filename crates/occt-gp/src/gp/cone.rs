@@ -111,8 +111,13 @@ impl GpCone {
         ]
     }
 
+    /// `gp_Cone::Apex()` (`gp_Cone.hxx:105-111`) / `Geom_ConicalSurface::Apex()`
+    /// (`Geom_ConicalSurface.cxx:196-203`): the apex is on the NEGATIVE side of
+    /// the symmetry axis, at `Location - (Radius / Tan(SemiAngle)) * Axis`. That
+    /// is the point where `ElSLib::ConeValue`'s `Radius + V * sin(SemiAngle)`
+    /// vanishes.
     pub fn apex(&self) -> GpPnt {
-        let d = self.radius / self.semi_angle.tan();
+        let d = -(self.radius / self.semi_angle.tan());
         let direction = self.pos.direction();
         let dir = direction.xyz();
         let offset = dir.multiply(d);

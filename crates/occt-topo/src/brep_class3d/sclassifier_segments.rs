@@ -4,9 +4,11 @@
 //! `GetAddToParam` (`cxx:569-602`) and the line selector
 //! `BRepClass3d_BndBoxTreeSelectorLine::Accept` (`BRepClass3d_BndBoxTree.cxx:75-156`).
 //!
-//! The `BRepClass3d_BndBoxTree` is replaced by a linear scan over `myMapEV` that
-//! applies the same `Accept` predicate. `RejectShell` and `RejectFace` always
-//! return false in OCCT (`BRepClass3d_SolidExplorer.cxx:1037-1040`,
+//! The `BRepClass3d_BndBoxTree` (`myTree`, `BRepClass3d_SolidExplorer.cxx:970-982`)
+//! answers the line interference: `Select` (`BRepClass3d_SClassifier.cxx:306`)
+//! prunes the `myMapEV` leaves whose box is out of the query line before
+//! `Accept` runs the edge / vertex interference. `RejectShell` and `RejectFace`
+//! always return false in OCCT (`BRepClass3d_SolidExplorer.cxx:1037-1040`,
 //! `:1084-1087`), so every face of every shell is visited.
 
 use std::collections::HashMap;
@@ -28,6 +30,7 @@ use crate::int_curves_face::Transition;
 use crate::shape::{Edge, Face, TopoShape, Vertex};
 use crate::tgeometry::GeometryRegistry;
 use crate::topo_tools::{edge_vertices, edges_of_wire, wires_of_face};
+use crate::ub_tree::UbSelector;
 
 use super::{apply_trans, Segment, SClassifier, SolidExplorer};
 
@@ -165,41 +168,80 @@ struct LineHits {
     vertices: Vec<(Vertex, f64)>,
 }
 
-/// `BRepClass3d_BndBoxTreeSelectorLine::Accept` applied to every `myMapEV`
-/// object. The line is `Geom_Line(L)` loaded on `[-PConfusion, Par]`
-/// (`BndBoxTree.hxx:93`).
-fn select_line(map_ev: &[TopoShape], lin: &GpLin, par: f64) -> LineHits {
-    let line = GeomLine::new(*lin);
-    let mut hits = LineHits {
-        edges: Vec::new(),
-        vertices: Vec::new(),
-    };
-    for s in map_ev {
+/// `BRepClass3d_BndBoxTreeSelectorLine` (`BRepClass3d_BndBoxTree.cxx:75-156`):
+/// `myTree.Select` visits the leaves whose box is not out of the query line
+/// (`Reject` = `Bnd_Box::IsOut(gp_Lin)`, `hxx:86`) and `Accept` is the edge /
+/// vertex interference. The line is `Geom_Line(L)` loaded on
+/// `[-PConfusion, Par]` (`hxx:93`).
+struct LineSelector<'a> {
+    map_ev: &'a [TopoShape],
+    lin: &'a GpLin,
+    line: GeomLine,
+    par: f64,
+    hits: LineHits,
+}
+
+impl UbSelector<()> for LineSelector<'_> {
+    fn reject(&self, bnd: &BndBox) -> bool {
+        bnd.is_out_line(self.lin)
+    }
+
+    fn accept(&mut self, obj: usize, _: &()) -> bool {
+        let Some(s) = self.map_ev.get(obj) else {
+            return false;
+        };
         if s.is_edge() {
             let e = Edge(s.clone());
             let Some(curve) = BRepTool::edge_curve(&e) else {
-                continue;
+                return false;
             };
             let t = BRepTool::edge_tolerance(&e);
             let (f, l) = BRepTool::edge_parameters(&e);
-            for pair in curve_curve_extrema_all_range(&*curve, &line, f, l, -PCONFUSION, par) {
+            let mut inside = false;
+            for pair in curve_curve_extrema_all_range(&*curve, &self.line, f, l, -PCONFUSION, self.par)
+            {
                 if pair.p1.square_distance(&pair.p2) < t * t {
-                    hits.edges.push((e.clone(), pair.u1, pair.u2));
+                    self.hits.edges.push((e.clone(), pair.u1, pair.u2));
+                    inside = true;
                 }
             }
+            inside
         } else if s.is_vertex() {
             let v = Vertex(s.clone());
             let t = BRepTool::vertex_tolerance(&v);
             let pv = BRepTool::vertex_point(&v);
-            let sols = extrema_ext_pc_range(&line, &pv, -INFINITE, INFINITE);
+            let sols = extrema_ext_pc_range(&self.line, &pv, -INFINITE, INFINITE);
             if let Some(first) = sols.first() {
                 if first.sq_dist < t * t {
-                    hits.vertices.push((v, first.u));
+                    self.hits.vertices.push((v, first.u));
+                    return true;
                 }
             }
+            false
+        } else {
+            false
         }
     }
-    hits
+
+    fn stop(&self) -> bool {
+        false
+    }
+}
+
+/// `aTree.Select(aSelectorLine)` (`BRepClass3d_SClassifier.cxx:306`).
+fn select_line(expl: &SolidExplorer, lin: &GpLin, par: f64) -> LineHits {
+    let mut selector = LineSelector {
+        map_ev: expl.map_ev(),
+        lin,
+        line: GeomLine::new(*lin),
+        par,
+        hits: LineHits {
+            edges: Vec::new(),
+            vertices: Vec::new(),
+        },
+    };
+    expl.tree().select(&mut selector, &());
+    selector.hits
 }
 
 impl SClassifier {
@@ -262,7 +304,7 @@ impl SClassifier {
         parmin: &mut f64,
         near_fault_par: &mut f64,
     ) {
-        let hits = select_line(expl.map_ev(), &seg.lin, seg.par);
+        let hits = select_line(expl, &seg.lin, seg.par);
         if hits.edges.is_empty() && hits.vertices.is_empty() {
             return;
         }

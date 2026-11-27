@@ -181,6 +181,7 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
             .collect();
         rel_ids.sort_unstable_by_key(|(id, _)| *id);
 
+
         let mut last: Option<TopoShape> = None;
         if occt_topo::debug_flags::zzstep_dbg() {
             eprintln!(

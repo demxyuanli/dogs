@@ -122,6 +122,7 @@ impl<'a> Resolver<'a> {
     /// [`Resolver::vertex_bind`], consulted by `resolve_shape` for `VERTEX_POINT`.
     pub(super) fn bind_edge_loop_vertices(&self, oriented: &[usize]) {
         let point_of = |v: &TopoShape| BRepTool::vertex_point(&Vertex(v.clone()));
+        let trace = std::env::var_os("ZZ_VBIND").is_some();
         // Pass 1.
         for &oe in oriented {
             let Some((ec_id, _)) = self.oriented_edge_parts(oe) else {
@@ -148,6 +149,12 @@ impl<'a> Resolver<'a> {
                 } else {
                     (vend, v1)
                 };
+                if trace {
+                    eprintln!(
+                        "VBIND1 oe={oe} ec={ec_id} vstart={vstart} vend={vend} ist={ist_v} ise={ise_v} bind {from} -> {:?}",
+                        to.tshape
+                    );
+                }
                 self.vertex_bind.borrow_mut().insert(from, to);
             }
         }
@@ -190,8 +197,14 @@ impl<'a> Resolver<'a> {
             if point_of(&v1).distance(&point_of(&v2)) <= self.precision {
                 // `cxx:466-477`.
                 if !self.shape_cache.borrow().contains_key(&ec1_id) {
+                    if trace {
+                        eprintln!("VBIND2 vs1={vs1} -> vs2={vs2}");
+                    }
                     self.vertex_bind.borrow_mut().insert(vs1, v2);
                 } else if !self.shape_cache.borrow().contains_key(&ec2_id) {
+                    if trace {
+                        eprintln!("VBIND2 vs2={vs2} -> vs1={vs1}");
+                    }
                     self.vertex_bind.borrow_mut().insert(vs2, v1);
                 }
             }

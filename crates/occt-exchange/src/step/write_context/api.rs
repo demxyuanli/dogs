@@ -47,6 +47,9 @@ pub fn write_step(model: &BRepModel) -> String {
     let mut ctx = WriteCtx::new();
     // `STEPControl_Writer::Transfer` calls `InitializeMissingParameters` first.
     for ms in &model.shapes {
+        // `ActorWrite::TransferShape` (`cxx:1110`) derives `Tol` from the shape
+        // as transferred, i.e. before the per-item `ShapeProcessor` pass.
+        ctx.set_write_tolerance_from(&ms.shape);
         let healed = write_preheal(&ms.shape);
         ctx.write_shape_named(&ms.name, &healed);
     }

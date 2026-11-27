@@ -113,8 +113,7 @@ pub fn cone_value(co: &GpCone, u: f64, v: f64) -> GpPnt {
     let z0 = v * a.cos();
     // STEP/OCCT convention (ElSLib::ConeValue): v=0 is the placement plane
     // (radius = RefRadius), the apex is RefRadius/tan(semi_angle) below it
-    // along the axis. Base on the placement, not `apex()` (which in this port
-    // returns the placement + (r/tan α)·axis, a non-OCCT convention).
+    // along the axis (`gp_Cone::Apex()`, `gp_Cone.hxx:105-111`).
     pt_add3(
         &co.location().coord,
         co.pos.x_direction().xyz(),

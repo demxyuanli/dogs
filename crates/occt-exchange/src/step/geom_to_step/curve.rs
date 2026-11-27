@@ -6,6 +6,7 @@ use occt_core::gp::{GpCirc, GpElips, GpHypr, GpLin, GpParab};
 use occt_geom::{Curve, GeomBSplineCurve, GeomBezierCurve};
 
 use super::super::control::actor_write::helpers::StepGeomItem;
+use super::super::step_real;
 use super::super::control::write_params::StepDataFactors;
 use super::axis2_placement3d::MakeAxis2Placement3d;
 use super::cartesian_point::MakeCartesianPoint;
@@ -201,7 +202,7 @@ impl MakeCurve {
             "({})",
             knots
                 .iter()
-                .map(|k| format_real(*k))
+                .map(|k| step_real(*k))
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -230,7 +231,7 @@ impl MakeCurve {
                 let weights = format!(
                     "({})",
                     w.iter()
-                        .map(|wi| format_real(*wi))
+                        .map(|wi| step_real(*wi))
                         .collect::<Vec<_>>()
                         .join(",")
                 );
@@ -329,15 +330,4 @@ fn knot_spec_token(d: occt_core::kernel::geomabs::BSplKnotDistribution) -> &'sta
         D::QuasiUniform => ".QUASI_UNIFORM_KNOTS.",
         D::PiecewiseBezier => ".PIECEWISE_BEZIER_KNOTS.",
     }
-}
-
-fn format_real(v: f64) -> String {
-    if v == 0.0 {
-        return "0.".into();
-    }
-    let mut s = format!("{v}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        s.push('.');
-    }
-    s
 }

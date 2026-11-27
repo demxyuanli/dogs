@@ -159,6 +159,10 @@ fn init_step_statics() {
     );
     let _ = Static::init("write.step.assembly", StaticKind::Enum, "Auto");
     let _ = Static::init("write.step.schema", StaticKind::Enum, "AP214IS");
+    // `write.precision.mode` / `write.precision.val` come from
+    // `Interface_Static::Standards()` (`Interface_StaticStandards.cxx:68-76`):
+    // Average (0) and 1.e-03. The written uncertainty is `UsedTolerance` of the
+    // shape, not this value (`ActorWrite.cxx:664-691`).
     let _ = Static::init("step.angleunit.mode", StaticKind::Enum, "File");
     let _ = Static::init("read.step.shape.repr", StaticKind::Enum, "All");
     let _ = Static::init("read.step.shape.relationship", StaticKind::Enum, "ON");
@@ -166,8 +170,6 @@ fn init_step_statics() {
     let _ = Static::init("read.step.product.mode", StaticKind::Enum, "ON");
     let _ = Static::init("read.step.product.context", StaticKind::Enum, "all");
     let _ = Static::init("read.step.assembly.level", StaticKind::Enum, "all");
-    let _ = Static::init("write.precision.mode", StaticKind::Integer, "2");
-    let _ = Static::init("write.precision.val", StaticKind::Real, "0.0001");
     let _ = Static::init("write.step.nonmanifold", StaticKind::Integer, "0");
     let _ = Static::init("read.step.nonmanifold", StaticKind::Integer, "0");
     let _ = Static::init("write.step.vertex.mode", StaticKind::Integer, "0");

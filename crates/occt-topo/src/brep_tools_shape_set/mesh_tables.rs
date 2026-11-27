@@ -10,7 +10,15 @@ use std::sync::Arc;
 use occt_core::gp::GpPnt;
 use occt_core::poly::triangulation::Triangle;
 use occt_core::poly::{Polygon2D, Polygon3D, PolyPolygonOnTriangulation, Triangulation};
-use occt_geom::geom_tools::{get_real, write_real};
+use occt_geom::geom_tools::{get_real, write_real_at};
+
+/// `WritePolygon3D` / `WritePolygonOnTriangulation` / `WriteTriangulation`
+/// (`BRepTools_ShapeSet.cxx:1264-1780`) inherit the `precision(15)` that
+/// `TopTools_ShapeSet::Write` sets (`TopTools_ShapeSet.cxx:513`); only the
+/// `GeomTools_*Set` tables raise it to 17 for their own bodies.
+fn write_real(v: f64, out: &mut String) {
+    write_real_at(v, 15, out);
+}
 
 /// `myPolygons2D` — AddGeometry only; no stream Write/Read in OCCT 8.0.1.
 #[derive(Default, Clone)]

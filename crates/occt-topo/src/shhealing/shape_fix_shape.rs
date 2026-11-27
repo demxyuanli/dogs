@@ -407,7 +407,7 @@ pub fn perform_free_wire(
         // `isReady`-gated. An edge that ends up with neither a 3D curve nor a
         // pcurve is dropped, and the neighbours are reconnected there.
         if need_fix(modes.fix_add_curve3d_mode, true) {
-            fixed |= fix_add_curve3d_or_drop(&mut wire, &bare, precision);
+            fixed |= fix_add_curve3d_or_drop(&mut wire, &bare, precision, modes.topo_mode);
         }
         let _ = shifted_mode;
         // `cxx:1009-1026`: `NeedFix(myFixVertexToleranceMode)`, then

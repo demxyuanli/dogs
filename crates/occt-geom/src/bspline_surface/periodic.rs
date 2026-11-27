@@ -113,6 +113,14 @@ impl GeomBSplineSurface {
         mults[0] = m;
         mults[last_idx] = m;
         let nbp = occt_core::bspl::knots::nb_poles(degree as i32, true, &mults).max(0) as usize;
+        if std::env::var_os("OCC_STEP_DBG").is_some() {
+            let flat = occt_core::bspl::knots::knot_sequence_periodic(&knots, &mults, degree as i32);
+            eprintln!(
+                "  SPC is_u={is_u} first={first} last={last} nk_in={} knots={knots:?} mults={mults:?} nbp={nbp} flat_len={} flat={flat:?}",
+                knots_in.len(),
+                flat.len()
+            );
+        }
         if nbp == 0 {
             return;
         }

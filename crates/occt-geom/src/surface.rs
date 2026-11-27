@@ -170,11 +170,26 @@ pub trait Surface: Send + Sync {
     /// (`GeomToIGES_GeomSurface::TransferBSplineSurface`).
     fn bspline_surface_poles(&self) -> Option<&[Vec<GpPnt>]> { None }
 
-    /// `Geom_BSplineSurface::UKnots()` (the flattened U knot vector).
+    /// The **flat** U knot sequence, `Geom_BSplineSurface::Knots()` /
+    /// `myUFlatKnots` — every knot repeated by its multiplicity, plus the wrap
+    /// knots a periodic direction carries at both ends. Callers that emulate an
+    /// OCCT API reading `UKnots()` / `NbUKnots()` must use
+    /// [`Self::bspline_surface_uknots_window`] instead.
     fn bspline_surface_uknots(&self) -> Option<&[f64]> { None }
 
-    /// `Geom_BSplineSurface::VKnots()` (the flattened V knot vector).
+    /// The **flat** V knot sequence, `Geom_BSplineSurface::Knots()` /
+    /// `myVFlatKnots`; see [`Self::bspline_surface_uknots`].
     fn bspline_surface_vknots(&self) -> Option<&[f64]> { None }
+
+    /// `Geom_BSplineSurface::UKnots()` — OCCT's `myUKnots`: the distinct-knot
+    /// **window**. For a periodic direction the window excludes the wrap knots
+    /// of the flat sequence, so this is not the distinct-value set of
+    /// [`Self::bspline_surface_uknots`]. `NbUKnots()` is its length.
+    fn bspline_surface_uknots_window(&self) -> Option<&[f64]> { None }
+
+    /// `Geom_BSplineSurface::VKnots()` — OCCT's `myVKnots`; see
+    /// [`Self::bspline_surface_uknots_window`]. `NbVKnots()` is its length.
+    fn bspline_surface_vknots_window(&self) -> Option<&[f64]> { None }
 
     /// `Geom_BSplineSurface::Weights()`; `None` for a non-rational surface
     /// (`Geom_BSplineSurface::IsRational() == false`), whose weights are all 1.

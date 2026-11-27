@@ -50,35 +50,36 @@ impl ProjectorCache {
         self.entries[j]
     }
 
-    /// `cxx:1122-1141` / `cxx:1892-1903`: store the two endpoints of the pcurve
+    /// `cxx:1122-1141` / `cxx:1298-1305`: store the two endpoints of the pcurve
     /// just built. `aChangeCycle` (`cxx:1123-1129`, `cxx:1298-1305`) is set when
     /// the stored anchor `myCache(0)` is closer to the LAST point of this curve
     /// than to its first one, i.e. the curve was sampled in the opposite
     /// direction, and then the roles of `myCache(0)` / `myCache(1)` swap.
-    pub(crate) fn store(&mut self, points: &[GpPnt], points2d: &[GpPnt2d], change_cycle: bool) {
-        let n = points.len();
-        if n == 0 || points2d.len() < n {
-            return;
-        }
+    ///
+    /// The 2D side is passed explicitly: on the `getLine` hit path
+    /// (`cxx:1122-1142`) OCCT stores `thePoints2d(1)` / `thePoints2d(theNbPnt)`,
+    /// i.e. the two probe projections written by `getLine`, while the full
+    /// sample array is left untouched. Indexing the sample array there instead
+    /// would store the wrong (unprojected) values.
+    pub(crate) fn store(
+        &mut self,
+        first: (&GpPnt, &GpPnt2d),
+        last: (&GpPnt, &GpPnt2d),
+        change_cycle: bool,
+    ) {
         let (a, b) = if change_cycle {
-            (
-                (points[0], points2d[0]),
-                (points[n - 1], points2d[n - 1]),
-            )
+            (first, last)
         } else {
-            (
-                (points[n - 1], points2d[n - 1]),
-                (points[0], points2d[0]),
-            )
+            (last, first)
         };
         self.entries = vec![
             CachePoint {
-                first: a.0,
-                second: a.1,
+                first: *a.0,
+                second: *a.1,
             },
             CachePoint {
-                first: b.0,
-                second: b.1,
+                first: *b.0,
+                second: *b.1,
             },
         ];
     }

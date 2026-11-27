@@ -8,6 +8,7 @@ use occt_geom::bspline_surface::GeomBSplineSurface;
 use occt_geom::Surface;
 
 use super::super::control::actor_write::helpers::StepGeomItem;
+use super::super::step_real;
 use super::super::control::write_params::StepDataFactors;
 use super::super::write_context::bounded_bspline_surface;
 use super::axis1_placement::MakeAxis1Placement;
@@ -134,7 +135,7 @@ impl MakeSurface {
         let (v_knots, v_mult) = bs.distinct_knots_and_mults_v();
         let real_list = |v: &[f64]| {
             v.iter()
-                .map(|k| format_real(*k))
+                .map(|k| step_real(*k))
                 .collect::<Vec<_>>()
                 .join(",")
         };
@@ -185,7 +186,7 @@ impl MakeSurface {
                             format!(
                                 "({})",
                                 row.iter()
-                                    .map(|wi| format_real(*wi))
+                                    .map(|wi| step_real(*wi))
                                     .collect::<Vec<_>>()
                                     .join(",")
                             )
@@ -364,15 +365,4 @@ fn knot_spec_token(d: occt_core::kernel::geomabs::BSplKnotDistribution) -> &'sta
         D::QuasiUniform => ".QUASI_UNIFORM_KNOTS.",
         D::PiecewiseBezier => ".PIECEWISE_BEZIER_KNOTS.",
     }
-}
-
-fn format_real(v: f64) -> String {
-    if v == 0.0 {
-        return "0.".into();
-    }
-    let mut s = format!("{v}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        s.push('.');
-    }
-    s
 }

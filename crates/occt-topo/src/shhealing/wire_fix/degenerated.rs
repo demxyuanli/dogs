@@ -236,6 +236,30 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
             }
             return DegeneratedCheck::Remove;
         }
+        // Trace pcurve gaps that look like a missing V=0 singular edge so the
+        // min_gap / prec_vtx miss can be compared with OCC NbSingularities.
+        if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+            if let (Some((_, _, _, _, pb)), Some((_, _, _, a, _))) =
+                (pcurve_at(&e1, face), pcurve_at(&e2, face))
+            {
+                let gap2d = pb.distance(&a);
+                if gap2d > 0.5 {
+                    let sing_preci = sing
+                        .points_within(1.0)
+                        .into_iter()
+                        .map(|(pr, _)| pr)
+                        .collect::<Vec<_>>();
+                    eprintln!(
+                        "DEGEN_TRACE miss num={num} gap2d={gap2d:.6e} p0p1={:.6e} prec={prec:.6e} tol1={tol1:.6e} prec_vtx={prec_vtx:.6e} prec_fin={prec_fin:.6e} sing={sing_preci:?} p2d=({:.6},{:.6})->({:.6},{:.6})",
+                        p0.distance(&p1),
+                        pb.x(),
+                        pb.y(),
+                        a.x(),
+                        a.y()
+                    );
+                }
+            }
+        }
         return DegeneratedCheck::None;
     }
 

@@ -74,7 +74,14 @@ pub struct MapReShape {
     /// `if (newsh.IsNull()) continue`, `ShapeBuild_ReShape.cxx:225-229`).
     /// `BRepBuilderAPI_Sewing::FaceAnalysis` is the caller that needs it
     /// (`BRepBuilderAPI_Sewing.cxx:2562`).
-    removed: std::collections::HashSet<ShapeMapKey>,
+    ///
+    /// The removed shape itself is kept as the value: OCCT's `NCollection_DataMap`
+    /// holds the `TopoDS_Shape` key, so the `TShape` stays alive for as long as
+    /// the binding does. Dropping it here would leave the address-based
+    /// `ShapeMapKey` dangling - a later vertex allocated in the freed slot then
+    /// reads as removed and `Apply` drops it from its parent's rebuild (a
+    /// single-vertex edge, which is exactly what broke `bearing.iges`).
+    removed: HashMap<ShapeMapKey, TopoShape>,
     /// `BRepTools_ReShape::myConsiderLocation` (`BRepTools_ReShape.hxx:252`,
     /// ctor `cxx:143`): when true, Replace/Value/IsRecorded strip the location
     /// from the map key and Value/Status re-apply the query location
@@ -114,12 +121,12 @@ impl MapReShape {
         if self.consider_location {
             shape.set_location(&TopLocLocation::identity());
         }
-        self.removed.insert(key(&shape));
+        self.removed.insert(key(&shape), shape.clone());
     }
 
     /// `TopoDS_Shape::IsNull()` of the replacement recorded for `s`.
     pub fn is_removed(&self, s: &TopoShape) -> bool {
-        self.removed.contains(&self.lookup_key(s))
+        self.removed.contains_key(&self.lookup_key(s))
     }
 
     /// `Apply(shape)` answering the null shape as `None` (`ShapeBuild_ReShape.

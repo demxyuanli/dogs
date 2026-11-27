@@ -43,6 +43,7 @@ use occt_core::gp::{GpPnt, GpXyz};
 use occt_core::precision::{Precision, CONFUSION, PCONFUSION, REAL_SMALL, SQUARE_CONFUSION};
 use occt_geom::extrema_pc::extrema_ext_pc_min_in_range;
 use occt_geom::Curve;
+use occt_topology::adaptor::GeomAdaptorCurve;
 
 use std::sync::Arc;
 
@@ -347,28 +348,35 @@ pub fn project_range(
     adjust_to_ends: bool,
 ) -> Projection {
     let (u_min, u_max) = if cf < cl { (cf, cl) } else { (cl, cf) }; // `cxx:158-159`
+    // `cxx:160`: `GeomAdaptor_Curve GAC(C3D, uMin, uMax)`. Every evaluation the
+    // method performs after that goes through the adaptor, whose B-spline arm
+    // uses `BSplCLib_Cache` (`GeomAdaptor_Curve.cxx:719-737`) - not the curve's
+    // own `EvalD0` (`BSplCLib::D0`).
+    let mut adaptor = GeomAdaptorCurve::with_range(Arc::from(curve.clone_dyn()), u_min, u_max);
     if is_bounded_curve(curve) {
         // `cxx:161-182`
         let prec = if adjust_to_ends { preci } else { CONFUSION };
-        let low = curve.d0(u_min);
+        let low = adaptor.value(u_min); // `GAC.Value(uMin)`
         let dist_low = low.distance(point);
         if dist_low <= prec {
             return Projection::new(dist_low, low, u_min);
         }
-        let high = curve.d0(u_max);
+        let high = adaptor.value(u_max); // `GAC.Value(uMax)`
         let dist_high = high.distance(point);
         if dist_high <= prec {
             return Projection::new(dist_high, high, u_max);
         }
     }
     let (mut lo, mut hi) = (u_min, u_max);
-    if curve.d0(u_min).distance(&curve.d0(u_max)) > CONFUSION {
-        // `cxx:184-198`: `!C3D->IsClosed()` widens the range before `ProjectAct`.
-        let delta = curve.resolution(preci).min((u_max - u_min) * 0.1);
+    if adaptor.d0(u_min).distance(&adaptor.d0(u_max)) > CONFUSION {
+        // `cxx:184-198`: `!C3D->IsClosed()` widens the range before `ProjectAct`,
+        // then reloads the adaptor (`GAC.Load(C3D, uMin, uMax)`).
+        let delta = adaptor.resolution(preci).min((u_max - u_min) * 0.1);
         lo -= delta;
         hi += delta;
+        adaptor = GeomAdaptorCurve::with_range(Arc::from(curve.clone_dyn()), lo, hi);
     }
-    project_act(curve, point, preci, lo, hi)
+    project_act(&adaptor, point, preci, lo, hi)
 }
 
 /// `ShapeAnalysis_Curve::NextProject(paramPrev, const Adaptor3d_Curve& C3D,

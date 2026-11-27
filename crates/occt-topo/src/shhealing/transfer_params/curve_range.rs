@@ -152,6 +152,11 @@ pub(crate) fn copy_ranges(to: &Edge, from: &Edge, alpha: f64, beta: f64) {
                 let shift = adjust_by_period(new_first, 0.5 * (basis_first + basis_last), period);
                 new_first += shift;
                 new_last += shift;
+                // `BRep_Builder::SameRange` / `SameParameter` write the
+                // `BRep_TEdge` flags; the drain below (`set_edge`) re-writes
+                // them from this geom, so the mirror has to carry the flip.
+                to_geom.same_range = false;
+                to_geom.same_parameter = false;
                 reg.set_same_range(&to.0, false);
                 reg.set_same_parameter(&to.0, false);
             }
@@ -183,9 +188,21 @@ pub(crate) fn copy_ranges(to: &Edge, from: &Edge, alpha: f64, beta: f64) {
                 let shift = adjust_by_period(new_first, 0.5 * (basis_first + basis_last), period);
                 new_first += shift;
                 new_last += shift;
+                // Same flag mirror as the `BRep_Curve3D` arm above.
+                to_geom.same_range = false;
+                to_geom.same_parameter = false;
                 reg.set_same_range(&to.0, false);
                 reg.set_same_parameter(&to.0, false);
             }
+        }
+        if std::env::var_os("OCC_PCRANGE_TAG").is_some()
+            && ((new_first - std::f64::consts::FRAC_PI_6 - std::f64::consts::TAU).abs() < 1e-9
+                || (first - std::f64::consts::FRAC_PI_6 - std::f64::consts::TAU).abs() < 1e-9)
+        {
+            eprintln!(
+                "COPYRANGES from=({first:.9},{last:.9}) alpha={alpha:.9} beta={beta:.9} new=({new_first:.9},{new_last:.9}) period={:?}",
+                periodic_basis_2d(&to_geom.pcurves[&key][0])
+            );
         }
         to_geom.pcurve_ranges.insert(key, (new_first, new_last));
     }

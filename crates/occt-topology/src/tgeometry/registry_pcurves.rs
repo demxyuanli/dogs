@@ -1,5 +1,27 @@
 use super::*;
 
+/// `Precision::PConfusion()`.
+const CON_PC: f64 = 1.0e-11;
+
+/// Temporary probe: report a COS range written one period off the [pi/6, pi]
+/// window that `a3n00` face 7 stores as `[pi/6 + 2*pi, pi + 2*pi]`.
+pub(crate) fn tag_period_shift<E>(who: &str, edge: *const E, first: f64, last: f64) {
+    if std::env::var_os("OCC_PCRANGE_TAG").is_none() {
+        return;
+    }
+    const TWO_PI: f64 = std::f64::consts::TAU;
+    let off = (first - std::f64::consts::FRAC_PI_6).rem_euclid(TWO_PI);
+    let shifted = off < 1e-6 || (TWO_PI - off) < 1e-6;
+    let exactly_first = (first - std::f64::consts::FRAC_PI_6).abs() < 1e-9;
+    if !shifted || exactly_first {
+        return;
+    }
+    eprintln!(
+        "PCRANGE-SHIFT {who} first={first:.17e} last={last:.17e} edge={edge:p}\n{}",
+        std::backtrace::Backtrace::force_capture()
+    );
+}
+
 impl GeometryRegistry {
     /// The pcurve of edge `s` on the face identified by `face_key` (see
     /// `shape_key`), if one has been attached. For a seam edge this is the
@@ -44,6 +66,37 @@ impl GeometryRegistry {
     /// Attach a pcurve to edge `s` for the face identified by `face_key`.
     /// Mirrors `BRep_Builder::UpdateEdge(edge, curve2d, face, tol)`.
     pub fn set_edge_pcurve(&self, s: &TopoShape, face_key: usize, curve: Arc<dyn Curve2d>) {
+        if crate::debug_flags::value("PCSET_BT").is_some() {
+            let text = format!("{}", std::backtrace::Backtrace::force_capture());
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(pos) = line.find("occt_topo") {
+                    let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                    if names.last().map(|l| l != name).unwrap_or(true) {
+                        names.push(name.to_string());
+                    }
+                    if names.len() >= 10 {
+                        break;
+                    }
+                }
+            }
+            let width = format!(
+                "face={} key={}",
+                face_key,
+                self.repr_key(face_key)
+            );
+            eprintln!(
+                "PCSETBT edge={:p} id={} {width} np={} {}",
+                Arc::as_ptr(&s.tshape),
+                s.tshape.read().unwrap().id,
+                curve
+                    .bspline_copy2d()
+                    .map(|b| b.xs.len())
+                    .unwrap_or(0),
+                names.join(" <- ")
+            );
+        }
         if crate::debug_flags::pc_set() {
             let info = curve
                 .bspline_copy2d()
@@ -67,6 +120,7 @@ impl GeometryRegistry {
         }
         let mut ts = s.tshape.write().unwrap();
         let g = ts.edge_pcurves_mut();
+        tag_period_shift("set_pcurve", Arc::as_ptr(&s.tshape), first, last);
         g.set_pcurve(key, curve, first, last);
         if let Some(surf) = surf {
             g.set_surface(key, surf);
@@ -77,14 +131,17 @@ impl GeometryRegistry {
     /// Mirrors the seam overload `BRep_Builder::UpdateEdge(edge, c1, c2, face)`.
     pub fn set_edge_pcurves(&self, s: &TopoShape, face_key: usize, curves: Vec<Arc<dyn Curve2d>>) {
         if crate::debug_flags::pc_set() {
+            let (rf, rl) = self.edge_parameters(s);
             for c in &curves {
                 let info = c
                     .bspline_copy2d()
                     .map(|b| format!("bs np={} nk={}", b.xs.len(), b.knots.len()))
                     .unwrap_or_else(|| "nobs".to_string());
                 eprintln!(
-                    "PCSET edge={:p} face={face_key} [{:.17e},{:.17e}] {info}",
+                    "PCSET edge={:p} id={} face={face_key} key={} r=({rf:.9},{rl:.9}) [{:.17e},{:.17e}] {info}",
                     Arc::as_ptr(&s.tshape),
+                    s.tshape.read().unwrap().id,
+                    self.repr_key(face_key),
                     c.first_parameter(),
                     c.last_parameter()
                 );
@@ -137,10 +194,47 @@ impl GeometryRegistry {
         }
         let mut ts = s.tshape.write().unwrap();
         let g = ts.edge_pcurves_mut();
+        tag_period_shift("set_pcurves", Arc::as_ptr(&s.tshape), first, last);
         g.set_pcurves(key, curves, first, last);
         if let Some(surf) = surf {
             g.set_surface(key, surf);
         }
+    }
+
+    /// Drop the pcurves of edge `s` on the face identified by `face_key`,
+    /// mirroring `BRep_Builder::UpdateEdge(edge, null, face, tol)` /
+    /// `BRep_GCurve::PCurve(null)` (`BRep_Builder.cxx:149`: only a non-null
+    /// curve is appended, so a null assignment removes the representation).
+    pub fn remove_edge_pcurves_by_key(&self, s: &TopoShape, face_key: usize) {
+        let key = self.repr_key(face_key);
+        if crate::debug_flags::value("PCSET_BT").is_some() {
+            let text = format!("{}", std::backtrace::Backtrace::force_capture());
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(pos) = line.find("occt_topo") {
+                    let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                    if names.last().map(|l| l != name).unwrap_or(true) {
+                        names.push(name.to_string());
+                    }
+                    if names.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            eprintln!(
+                "PCREMOVE edge={:p} face={face_key} key={key} {}",
+                Arc::as_ptr(&s.tshape),
+                names.join(" <- ")
+            );
+        }
+        let mut ts = s.tshape.write().unwrap();
+        let g = ts.edge_pcurves_mut();
+        g.curves.remove(&key);
+        g.surfaces.remove(&key);
+        g.ranges.remove(&key);
+        g.locations.remove(&key);
+        g.continuities.remove(&key);
     }
 
     /// `BRep_Builder::UpdateEdge(E, C1, C2, F, Tol)`: store the
@@ -200,6 +294,14 @@ impl GeometryRegistry {
         };
         let mut tts = to.tshape.write().expect("poisoned TShape lock");
         let slot = tts.edge_pcurves_mut();
+        // `cxx:395-399`: a representation the target does not carry yet is a
+        // full `fromGC->Copy()`, so it brings the source `First/Last` along.
+        // One the target already carries (`cxx:400-411`) only has its
+        // `PCurve` / `PCurve2` / `Location` replaced - its own range is left
+        // untouched, which is exactly what keeps `FixSameParameter`'s
+        // `GeomLib::SameRange` re-parameterisation of the temporary copy from
+        // leaking back into the original edge.
+        let carried: Vec<usize> = slot.curves.iter().map(|(k, _)| *k).collect();
         // `ShapeBuild_Edge::CopyPCurves` (`cxx:364-412`) walks the source
         // representation list and appends each one the target does not carry
         // yet, so the target's list order follows the source's.
@@ -210,6 +312,10 @@ impl GeometryRegistry {
             slot.surfaces.insert(*k, v.clone());
         }
         for (k, v) in ranges.iter() {
+            if carried.contains(k) && slot.ranges.contains_key(k) {
+                continue;
+            }
+            tag_period_shift("copy_edge_pcurve_slots", Arc::as_ptr(&to.tshape), v.0, v.1);
             slot.ranges.insert(*k, *v);
         }
         for (k, v) in locations.iter() {
@@ -222,6 +328,40 @@ impl GeometryRegistry {
 
     /// `BRep_Builder::Range(edge, face, first, last)` (`BRep_Builder.cxx:1121`).
     pub fn set_pcurve_range(&self, s: &TopoShape, face_key: usize, first: f64, last: f64) {
+        tag_period_shift("set_pcurve_range", Arc::as_ptr(&s.tshape), first, last);
+        if crate::debug_flags::value("PCSET_BT").is_some() {
+            let text = format!("{}", std::backtrace::Backtrace::force_capture());
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(pos) = line.find("occt_topo") {
+                    let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                    if names.last().map(|l| l != name).unwrap_or(true) {
+                        names.push(name.to_string());
+                    }
+                    if names.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            eprintln!(
+                "PCRANGE edge={:p} id={} key={} [{first:.17e},{last:.17e}] {}",
+                Arc::as_ptr(&s.tshape),
+                s.tshape.read().unwrap().id,
+                self.repr_key(face_key),
+                names.join(" <- ")
+            );
+        }
+        if std::env::var_os("OCC_PCRANGE_TAG").is_some()
+            && (first - 6.806784082777884).abs() < 1e-9
+            && (last - 9.42477796076938).abs() < 1e-9
+        {
+            eprintln!(
+                "PCRANGE first={first:.17e} last={last:.17e} edge={:p}\n{}",
+                Arc::as_ptr(&s.tshape),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
         let key = self.repr_key(face_key);
         s.tshape
             .write()
@@ -262,6 +402,17 @@ impl GeometryRegistry {
         last: f64,
     ) {
         let key = Arc::as_ptr(surface) as *const () as usize;
+        tag_period_shift("set_pcurve_range_on_surface", Arc::as_ptr(&s.tshape), first, last);
+        if std::env::var_os("OCC_PCRANGE_TAG").is_some()
+            && (first - 6.806784082777884).abs() < 1e-9
+            && (last - 9.42477796076938).abs() < 1e-9
+        {
+            eprintln!(
+                "PCRANGE-ONSURF first={first:.17e} last={last:.17e} edge={:p}\n{}",
+                Arc::as_ptr(&s.tshape),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
         s.tshape
             .write()
             .unwrap()
@@ -272,6 +423,34 @@ impl GeometryRegistry {
 
     /// `BRep_Builder::SameRange`.
     pub fn set_same_range(&self, s: &TopoShape, value: bool) {
+        if value && std::env::var_os("OCC_SAMERANGE_TAG").is_some() {
+            // Probe: `BRep_Builder::SameRange(edge, true)` claims every
+            // representation shares one range (`BRepLib.cxx:187-263`). Flagging
+            // it while a COS range still differs hides the edge from
+            // `ShapeFix_Edge::FixSameParameter`'s `!SameRange` guard
+            // (`ShapeFix_Edge.cxx:816-819`) and leaves a 2*pi-shifted p-curve
+            // in place.
+            let bad = {
+                let ts = s.tshape.read().unwrap();
+                match ts.edge_core() {
+                    Some(c) if c.curve.is_some() && !c.curve3d_null => ts.edge_pcurves().and_then(|g| {
+                        g.ranges.keys().find_map(|k| {
+                            let (f, l) = g.ranges[k];
+                            ((f - c.first).abs() > CON_PC || (l - c.last).abs() > CON_PC)
+                                .then(|| format!("3d=[{:.9},{:.9}] cos=[{f:.9},{l:.9}]", c.first, c.last))
+                        })
+                    }),
+                    _ => None,
+                }
+            };
+            if let Some(text) = bad {
+                eprintln!(
+                    "SAMERANGE-TRUE-MISMATCH edge={:p} {text}\n{}",
+                    Arc::as_ptr(&s.tshape),
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+        }
         s.tshape.write().unwrap().edge_core_mut().same_range = value;
     }
 
@@ -490,6 +669,28 @@ impl GeometryRegistry {
             return;
         };
         let want_key = Arc::as_ptr(&want) as *const () as usize;
+        if crate::debug_flags::value("PCSET_BT").is_some() {
+            let text = format!("{}", std::backtrace::Backtrace::force_capture());
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(pos) = line.find("occt_topo") {
+                    let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                    if names.last().map(|l| l != name).unwrap_or(true) {
+                        names.push(name.to_string());
+                    }
+                    if names.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            eprintln!(
+                "PCSURFREMOVE edge={:p} id={} key={want_key} {}",
+                Arc::as_ptr(&edge.tshape),
+                edge.tshape.read().unwrap().id,
+                names.join(" <- ")
+            );
+        }
         let mut ts = edge.tshape.write().unwrap();
         if let Some(g) = ts.edge_pcurves.as_mut() {
             g.curves.remove(&want_key);

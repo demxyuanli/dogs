@@ -53,9 +53,33 @@ pub(crate) fn face_check(f: &Face) -> Vec<Status> {
             return vec![Status::InvalidWire];
         }
     }
-    // `BRepCheck_Analyzer::Perform` runs `BRepCheck_Face::OrientationOfWires`
-    // for a face whose edges and wires are all clean
-    // (`BRepCheck_Analyzer.cxx:269-281`).
+    // `BRepCheck_Analyzer` runs `OrientationOfWires`, which starts with
+    // `ClassifyWires` (`BRepCheck_Face.cxx:302-434`; that re-runs
+    // `IntersectWires`). Always run classify + the exterior-wire structural
+    // gate (`cxx:472-491`) so `InvalidImbricationOfWires` matches OCCT;
+    // BadOrientationOfSubshape stays gated (`ORIENTATION_OF_WIRES`).
+    let (st, map) = classify_wires(f);
+    if st != Status::NoError {
+        return vec![st];
+    }
+    // `OrientationOfWires` (`cxx:472-491`): a finite face must have an
+    // exterior wire. With `nbwire > 1` that is the unique wire whose
+    // `contains` list is non-empty; when none do, OCCT reports
+    // `InvalidImbricationOfWires` before any orientation compare.
+    if !f.0.infinite() {
+        let nbwire = map.len();
+        let has_wext = if nbwire <= 1 {
+            nbwire == 1
+        } else {
+            map.iter().any(|e| !e.contains.is_empty())
+        };
+        if nbwire > 0 && !has_wext {
+            return vec![Status::InvalidImbricationOfWires];
+        }
+    }
+    // `BRepCheck_Analyzer::Perform` also finishes `OrientationOfWires`
+    // (`BRepCheck_Face.cxx:436-557`) for a face whose edges and wires are
+    // clean (`BRepCheck_Analyzer.cxx:269-281`).
     if ORIENTATION_OF_WIRES {
         let st = orientation_of_wires(f);
         if st != Status::NoError {
@@ -258,6 +282,18 @@ fn classify_wires(f: &Face) -> (Status, Vec<WireEntry>) {
         if !e.contains.is_empty() {
             nb_with_content += 1;
             if nb_with_content > 1 {
+                if crate::debug_flags::value("CHKDBG").is_some() {
+                    for (i, e) in map.iter().enumerate() {
+                        eprintln!(
+                            "CHKDBG face={:#x} wire{i} key_ori={:?} contains={} box={}",
+                            std::sync::Arc::as_ptr(&f.0.tshape) as usize,
+                            e.orientation,
+                            e.contains.len(),
+                            wire_boxes[i].is_some()
+                        );
+                    }
+                    eprintln!("CHKDBG -> InvalidImbricationOfWires (two containers)");
+                }
                 return (Status::InvalidImbricationOfWires, map);
             }
         }
@@ -265,6 +301,68 @@ fn classify_wires(f: &Face) -> (Status, Vec<WireEntry>) {
     if let Some(wext) = map.iter().find(|e| !e.contains.is_empty()) {
         // `cxx:414-417`.
         if wext.contains.len() != nbwire - 1 {
+            if crate::debug_flags::value("CHKDBG").is_some() {
+                for (i, e) in map.iter().enumerate() {
+                    eprintln!(
+                        "CHKDBG face={:#x} wire{i} key_ori={:?} contains={} box={}",
+                        std::sync::Arc::as_ptr(&f.0.tshape) as usize,
+                        e.orientation,
+                        e.contains.len(),
+                        wire_boxes[i].is_some()
+                    );
+                }
+                eprintln!(
+                    "CHKDBG -> InvalidImbricationOfWires (wext contains {} of {})",
+                    wext.contains.len(),
+                    nbwire - 1
+                );
+                for (i, w) in wires.iter().enumerate() {
+                    let fc = BrepTopAdaptorFClass2d::new_with_wires(
+                        &face,
+                        std::slice::from_ref(w),
+                        PCONFUSION,
+                    );
+                    let (ntab, orien0) = fc.table_summary();
+                    eprintln!(
+                        "CHKDBG   wire{i} fclass ntab={ntab} orien0={orien0} uvbox={:?} window={:?}",
+                        fc.uv_box(),
+                        fc.period_window()
+                    );
+                    let mut bb = BndBox2d::new();
+                    let mut n = 0usize;
+                    for edge in crate::topo_tools::edges_of_wire(w) {
+                        if let Some((pc, first, last)) = pcurve_on_face(&edge, &face) {
+                            n += 1;
+                            crate::bnd_lib_add2d::add_geom2d_range(
+                                pc.as_ref(),
+                                first,
+                                last,
+                                0.0,
+                                &mut bb,
+                            );
+                            eprintln!(
+                                "CHKDBG   wire{i} edge={:#x} range=[{first:.6},{last:.6}] own=[{:.6},{:.6}] ori={:?}",
+                                std::sync::Arc::as_ptr(&edge.0.tshape) as usize,
+                                pc.first_parameter(),
+                                pc.last_parameter(),
+                                edge.0.orientation()
+                            );
+                        }
+                    }
+                    eprintln!(
+                        "CHKDBG   wire{i} edges={n} uvbox=[{:.6},{:.6}]x[{:.6},{:.6}] void={} open=({},{},{},{})",
+                        bb.xmin(),
+                        bb.xmax(),
+                        bb.ymin(),
+                        bb.ymax(),
+                        bb.is_void(),
+                        bb.is_open_xmin(),
+                        bb.is_open_xmax(),
+                        bb.is_open_ymin(),
+                        bb.is_open_ymax()
+                    );
+                }
+            }
             return (Status::InvalidImbricationOfWires, map);
         }
     }
@@ -380,6 +478,17 @@ fn is_inside(
 
         let p2d: GpPnt2d = pc2d.d0(param);
         let state = fclass2d.perform(p2d, false);
+        if crate::debug_flags::value("CHKDBG").is_some() {
+            eprintln!(
+                "CHKDBGINS face={:#x} wire={:#x} edge={:#x} bien={wire_bien_oriente} param={param:.6} p2d=({:.6},{:.6}) state={:?}",
+                std::sync::Arc::as_ptr(&face.0.tshape) as usize,
+                std::sync::Arc::as_ptr(&wire.0.tshape) as usize,
+                std::sync::Arc::as_ptr(&e.0.tshape) as usize,
+                p2d.x(),
+                p2d.y(),
+                state
+            );
+        }
         return if wire_bien_oriente {
             state == FaceState::Out
         } else {
@@ -463,7 +572,59 @@ fn pcurve_on_face(edge: &Edge, face: &Face) -> Option<(Arc<dyn Curve2d>, f64, f6
     if pcs.is_empty() {
         // `BRep_Tool.cxx:367-372`: no stored representation -> `CurveOnPlane`
         // projection, planar surfaces only.
-        return Some(crate::boptools_2d::curve_on_surface_oriented(edge, face, false)?);
+        let projected = crate::boptools_2d::curve_on_surface_oriented(edge, face, false);
+        if projected.is_none() && crate::debug_flags::value("CHKDBG").is_some() {
+            let occ = reg.edge_pcurves_on_face(&edge.0, &face.0).len();
+            let surface = BRepTool::face_surface(face);
+            let verts = BRepTool::edge_vertices(edge);
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            let mut nv = 0usize;
+            for v in crate::topo_tools::explorer_shapes(&face.0, crate::abs::ShapeType::Vertex) {
+                let p = BRepTool::vertex_point(&Vertex(v));
+                {
+                    nv += 1;
+                    for (i, c) in [p.x(), p.y(), p.z()].iter().enumerate() {
+                        lo[i] = lo[i].min(*c);
+                        hi[i] = hi[i].max(*c);
+                    }
+                }
+            }
+            let curve = BRepTool::edge_curve(edge);
+            let curve_info = curve.as_ref().map(|c| {
+                (
+                    c.first_parameter(),
+                    c.last_parameter(),
+                    c.is_line(),
+                    c.is_periodic(),
+                    c.nurbs_degree(),
+                    c.bspline_poles().map(|p| p.len()),
+                    c.gp_circ().is_some(),
+                    c.gp_ellipse().is_some(),
+                    c.offset_curve().is_some(),
+                    c.is_geom_trimmed(),
+                    c.untrimmed_basis().is_some(),
+                )
+            });
+            eprintln!(
+                "CHKDBG pcurve_on_face None face={face_key:#x} edgekey={:#x} ori={:?} \
+                 pcs_on_face={occ} surf_plane={} c3d={} range={:?} verts={:?} \
+                 facebox=({},{},{})-({},{},{}) nv={nv} curve={curve_info:?}",
+                GeometryRegistry::shape_key(&edge.0),
+                edge.0.orientation,
+                surface.as_ref().is_some_and(|s| s.gp_pln().is_some()),
+                BRepTool::edge_curve(edge).is_some(),
+                reg.edge_parameters(&edge.0),
+                verts.as_ref().map(|(a, b)| {
+                    (
+                        (a.x(), a.y(), a.z()),
+                        (b.x(), b.y(), b.z()),
+                    )
+                }),
+                lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
+            );
+        }
+        return Some(projected?);
     }
     let pc = if pcs.len() >= 2 && local_reversed {
         pcs[1].clone()
@@ -477,6 +638,13 @@ fn pcurve_on_face(edge: &Edge, face: &Face) -> Option<(Arc<dyn Curve2d>, f64, f6
         return None;
     }
     Some((pc, first, last))
+}
+
+/// `ZZ_WIRES=1` turns on the wire-pair diagnostics in [`wires_intersect`]
+/// (cached once, like the reference's `static const bool` gates).
+fn zz_wires() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("ZZ_WIRES").is_some())
 }
 
 /// The static `Intersect(wir1, wir2, F, theMapEdgeBox)` of
@@ -577,6 +745,90 @@ fn wires_intersect(
                 INTER_2D_TOL,
                 INTER_2D_TOL,
             );
+            if zz_wires() {
+                // Diagnostic: `ZZ_WIRES=1` reports the wire pair the analyzer
+                // rejects, with the pcurve ranges it compared.
+                let a1 = c1.d0(first1);
+                let b1p = c1.d0(last1);
+                let a2 = c2.d0(first2);
+                let b2p = c2.d0(last2);
+                eprintln!(
+                    "ZZWIRES pair e1_pc=[{:.17},{:.17}] e2_pc=[{:.17},{:.17}] done={} np={} ns={} uv1=({:.9},{:.9})-({:.9},{:.9}) uv2=({:.9},{:.9})-({:.9},{:.9}) ncommon={} c1_ends=({:.9},{:.9})-({:.9},{:.9}) c2_ends=({:.9},{:.9})-({:.9},{:.9}) c1d={:?} c2d={:?}",
+                    first1,
+                    last1,
+                    first2,
+                    last2,
+                    inter.is_done() as i32,
+                    inter.nb_points(),
+                    inter.nb_segments(),
+                    pfirst1.x(),
+                    pfirst1.y(),
+                    plast1.x(),
+                    plast1.y(),
+                    pfirst2.x(),
+                    pfirst2.y(),
+                    plast2.x(),
+                    plast2.y(),
+                    pnts.len(),
+                    a1.x(),
+                    a1.y(),
+                    b1p.x(),
+                    b1p.y(),
+                    a2.x(),
+                    a2.y(),
+                    b2p.x(),
+                    b2p.y(),
+                    (c1.is_line(), c1.gp_circ2d().is_some()),
+                    (c2.is_line(), c2.gp_circ2d().is_some())
+                );
+                if let Some(pl) = surf.gp_pln() {
+                    let pos = pl.position();
+                    let o = pos.location();
+                    let n = pos.direction();
+                    let x = pos.x_direction();
+                    let y = pos.y_direction();
+                    eprintln!(
+                        "ZZWIRES   plane o=({:.17},{:.17},{:.17}) n=({:.17},{:.17},{:.17}) x=({:.17},{:.17},{:.17}) y=({:.17},{:.17},{:.17})",
+                        o.x(), o.y(), o.z(),
+                        n.x(), n.y(), n.z(),
+                        x.x(), x.y(), x.z(),
+                        y.x(), y.y(), y.z()
+                    );
+                }
+                if let Some(k1) = c1.gp_circ2d() {
+                    eprintln!(
+                        "ZZWIRES   c1circ loc=({:.17},{:.17}) r={:.17} xdir=({:.17},{:.17})",
+                        k1.location().x(),
+                        k1.location().y(),
+                        k1.radius(),
+                        k1.x_axis().direction().x(),
+                        k1.x_axis().direction().y()
+                    );
+                }
+                if let (Some(k1), Some(k2)) = (c1.gp_circ2d(), c2.gp_circ2d()) {
+                    eprintln!(
+                        "ZZWIRES   circ c1 center=({:.12},{:.12}) r={:.12} xdir=({:.12},{:.12}) pos={:.12} c2 center=({:.12},{:.12}) r={:.12}",
+                        k1.location().x(),
+                        k1.location().y(),
+                        k1.radius(),
+                        k1.x_axis().direction().x(),
+                        k1.x_axis().direction().y(),
+                        k1.position().location().x(),
+                        k2.location().x(),
+                        k2.location().y(),
+                        k2.radius()
+                    );
+                }
+                if let Some(l2) = c2.gp_lin2d() {
+                    eprintln!(
+                        "ZZWIRES   line c2 loc=({:.12},{:.12}) dir=({:.12},{:.12})",
+                        l2.location().x(),
+                        l2.location().y(),
+                        l2.direction().x(),
+                        l2.direction().y()
+                    );
+                }
+            }
             if !inter.is_done() {
                 return Ok(true);
             }
@@ -622,11 +874,26 @@ fn wires_intersect(
                     let p = surf.d0(p2d.x(), p2d.y());
                     for (j, q) in pnts.iter().enumerate() {
                         let tolv = BRepTool::vertex_tolerance(&common[j]) + 1.0e-8;
+                        if zz_wires() {
+                            eprintln!(
+                                "ZZWIRES   point i={i} uv=({:.9},{:.9}) d3d={:.12e} tolv={:.12e} vtx=({:.9},{:.9},{:.9})",
+                                p2d.x(),
+                                p2d.y(),
+                                p.distance(q),
+                                tolv,
+                                q.x(),
+                                q.y(),
+                                q.z()
+                            );
+                        }
                         if p.square_distance(q) <= tolv * tolv {
                             nb_coinc += 1;
                             break;
                         }
                     }
+                }
+                if zz_wires() {
+                    eprintln!("ZZWIRES   points nb_coinc={nb_coinc} np={}", inter.nb_points());
                 }
                 return Ok(nb_coinc != inter.nb_points());
             }

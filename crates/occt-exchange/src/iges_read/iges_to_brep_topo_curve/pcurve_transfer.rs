@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use occt_core::precision::PCONFUSION;
 use occt_geom2d::curve::Curve2d;
 
+use occt_topo::abs::Orientation;
 use occt_topo::builder::TopoBuilder;
 use occt_topo::meshing::edge_discret::CurveOnSurface;
 use occt_topo::shape::{Edge, TopoShape};
@@ -11,26 +13,77 @@ use super::super::iges_data_iges_model::EntityData;
 use super::super::iges_to_brep_curve_and_surface::Session;
 
 use super::pcurve_edge::{attach_pcurve, mapped_pcurve};
-use super::CONTINUITY;
 
 pub(in crate::iges_read) fn transfer_pcurve(
     from: &Edge,
     to: &Edge,
     face: &TopoShape,
 ) -> bool {
-    // `IGESToBRep::TransferPCurve` (`IGESToBRep.cxx:400-476`) onto an edge
-    // that does not already carry a pcurve on `face`.
+    // `IGESToBRep::TransferPCurve` (`IGESToBRep.cxx:396-478`): copies the
+    // pcurve of `from` on `face` onto `to`. When `to` already carries one the
+    // edge becomes a seam edge holding both (`PCurve` and `PCurve2`), after
+    // re-parameterising the stored one to the incoming range.
     let reg = GeometryRegistry::global();
     let key = GeometryRegistry::shape_key(face);
     let pcs = reg.edge_pcurves(&from.0, key);
     let Some(pc) = pcs.into_iter().next() else {
         return false;
     };
-    let (first, last) = reg
+    let (a, b) = reg
         .pcurve_range(&from.0, key)
         .unwrap_or_else(|| reg.edge_parameters(&from.0));
-    attach_pcurve(to, face, pc, first, last);
-    true
+
+    // `BRep_Tool::CurveOnSurface(toedge, face, olda, oldb)` (`cxx:407`), whose
+    // closed-surface arm (`BRep_Tool.cxx:388-395`) answers `PCurve2` for the
+    // occurrence that is REVERSED relative to the face.
+    let stored = reg.edge_pcurves(&to.0, key);
+    let reversed = (to.0.orientation() == Orientation::Reversed)
+        != (face.orientation() == Orientation::Reversed);
+    let old = if reversed && stored.len() > 1 {
+        stored.get(1).cloned()
+    } else {
+        stored.into_iter().next()
+    };
+    let Some(mut old_pc) = old else {
+        // `cxx:459-464`: first pcurve on `to`.
+        attach_pcurve(to, face, pc, a, b);
+        return true;
+    };
+
+    let mut result = true;
+    let (old_a, old_b) = reg
+        .pcurve_range(&to.0, key)
+        .unwrap_or_else(|| reg.edge_parameters(&to.0));
+    if old_a != a || old_b != b {
+        // `cxx:411-441`: `GeomLib::SameRange(Precision::PConfusion(), ...)`;
+        // a failure keeps the stored pcurve as it is and reports false.
+        match occt_geom::geom_lib_same_range_2d::same_range_2d(
+            PCONFUSION, &old_pc, old_a, old_b, a, b,
+        ) {
+            Ok(c) => old_pc = c,
+            Err(_) => result = false,
+        }
+    }
+    // `cxx:443-457`: the two representations are ordered by the orientation of
+    // `to`. `cxx:465`: `B.Range(toedge, face, a, b)`.
+    let curves = if to.0.orientation() == Orientation::Forward {
+        vec![pc, old_pc]
+    } else {
+        vec![old_pc, pc]
+    };
+    reg.set_edge_pcurves(&to.0, key, curves);
+    reg.set_pcurve_range(&to.0, key, a, b);
+    // `cxx:466-476`: SameRange asks whether the 3D range equals `[a, b]`; a
+    // null 3D curve (`BRep_Tool::Curve` answers null after
+    // `ShapeBuild_Edge::RemoveCurve3d`, `IGESToBRep_BRepEntity.cxx:435`) keeps
+    // the flag true.
+    let (f3, l3) = reg.edge_parameters(&to.0);
+    let same = match reg.edge_curve(&to.0) {
+        Some(_) => !(f3 != a || l3 != b),
+        None => true,
+    };
+    reg.set_same_range(&to.0, same);
+    result
 }
 
 pub(in crate::iges_read) fn curve_sequence(
@@ -82,7 +135,7 @@ pub(in crate::iges_read) fn edges_from_2d_basic(
     // `cxx:1232-1237`: `IsKind(STANDARD_TYPE(Geom2d_BSplineCurve))` &&
     // `Continuity() < GeomAbs_C1` && `GetContinuity() >= 1`.
     let mut pieces = None;
-    if CONTINUITY >= 1
+    if session.continuity >= 1
         && pc.is_bspline2d()
         && pc.continuity() < occt_topo::shape_upgrade::GEOMABS_C1
     {

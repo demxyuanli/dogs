@@ -8,9 +8,9 @@ use super::super::*;
 
 /// `Interface_StaticStandards.cxx:33-37`: `read.precision.mode` is initialised
 /// `'e' ""` then `SetIVal(..., 0)`, so the default mode is 0.
-const READ_PRECISION_MODE: i32 = 0;
+pub(in crate::step) const READ_PRECISION_MODE: i32 = 0;
 /// `Interface_StaticStandards.cxx:39`: `read.precision.val 'r' "1.e-03"`.
-const READ_PRECISION_VAL: f64 = 1.0e-3;
+pub(in crate::step) const READ_PRECISION_VAL: f64 = 1.0e-3;
 /// `StepData_Factors.cxx:24` `myCascadeUnit(1.)` - "length unit for current
 /// transfer process (mm by default)".
 const CASCADE_UNIT: f64 = 1.0;
@@ -223,35 +223,104 @@ pub(in crate::step) fn step_precision(records: &HashMap<usize, Record>) -> f64 {
     if READ_PRECISION_MODE == 1 {
         return READ_PRECISION_VAL;
     }
-    // Prefer the context of the first shape representation in entity-id order
-    // (`ADVANCED_BREP_SHAPE_REPRESENTATION` / `SHAPE_REPRESENTATION`), matching
-    // `PrepareUnits` for that transfer root (`ActorRead.cxx:2299-2384`).
-    let mut rep_ids: Vec<usize> = records
-        .iter()
-        .filter(|(_, r)| {
-            let t = r.type_name.as_str();
-            t == "ADVANCED_BREP_SHAPE_REPRESENTATION" || t == "SHAPE_REPRESENTATION"
-        })
-        .map(|(id, _)| *id)
-        .collect();
+    // The value that reaches `Precision()` is the one `PrepareUnits` latched for
+    // the representation the transfer starts from (`cxx:1014`). On an assembly
+    // that is the root product's representation - the compound whose items are
+    // the component axis placements - not the part representations it places:
+    // OCCT reads `motoc` (root context `5.E-07`, part contexts `1.E-07` /
+    // `2.E-06`) with `5.E-07` on every face of the compound, so a part's own
+    // uncertainty never becomes the transfer precision.
+    let mut roots = root_rep_ids(records);
+    roots.sort_unstable();
+    for rep_id in roots {
+        if let Some(p) = rep_uncertainty(records, rep_id) {
+            return p;
+        }
+    }
+    // A file without a product layer still has its representations as roots.
+    // Entity order is the order `Interface_Graph` hands them to `TransferRoots`.
+    let mut rep_ids = representation_ids(records);
     rep_ids.sort_unstable();
     for rep_id in rep_ids {
-        let Some(rec) = records.get(&rep_id) else {
-            continue;
-        };
-        // `StepRepr_Representation::ContextOfItems` — third attribute.
-        let Some(ctx_id) = rec.args.get(2).and_then(|a| parse_ref(a)) else {
-            continue;
-        };
-        let mut my_unit = crate::step::construct::UnitContext::default();
-        let cascade = CASCADE_UNIT;
-        let _ = my_unit.compute_factors_context(records, ctx_id, cascade);
-        let _ = my_unit.compute_tolerance(records, ctx_id);
-        if my_unit.has_uncertainty() {
-            return my_unit.uncertainty() * my_unit.length_factor();
+        if let Some(p) = rep_uncertainty(records, rep_id) {
+            return p;
         }
     }
     // Fallback: no shape-rep context with a length uncertainty — same as the
     // ActorRead warning arm (`cxx:2379-2383`).
     READ_PRECISION_VAL
+}
+
+/// `SHAPE_REPRESENTATION` / `ADVANCED_BREP_SHAPE_REPRESENTATION` entity ids.
+fn representation_ids(records: &HashMap<usize, Record>) -> Vec<usize> {
+    records
+        .iter()
+        .filter(|(_, r)| {
+            let t = r.type_name.as_str();
+            t == "SHAPE_REPRESENTATION" || t == "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// `myPrecision` for one representation, or `None` when its `ContextOfItems`
+/// carries no length uncertainty (`cxx:2371-2384`).
+fn rep_uncertainty(records: &HashMap<usize, Record>, rep_id: usize) -> Option<f64> {
+    let rec = records.get(&rep_id)?;
+    // `StepRepr_Representation::ContextOfItems` — third attribute.
+    let ctx_id = rec.args.get(2).and_then(|a| parse_ref(a))?;
+    let mut my_unit = crate::step::construct::UnitContext::default();
+    let cascade = CASCADE_UNIT;
+    let _ = my_unit.compute_factors_context(records, ctx_id, cascade);
+    let _ = my_unit.compute_tolerance(records, ctx_id);
+    if my_unit.has_uncertainty() {
+        Some(my_unit.uncertainty() * my_unit.length_factor())
+    } else {
+        None
+    }
+}
+
+/// The representations of the products `NbRootsForTransfer` hands back: the
+/// `PRODUCT_DEFINITION`s no `NEXT_ASSEMBLY_USAGE_OCCURRENCE` relates
+/// (`STEPControl_Reader.cxx:327-458`), reached through
+/// `PRODUCT_DEFINITION_SHAPE` -> `SHAPE_DEFINITION_REPRESENTATION`
+/// (`STEPControl_ActorRead.cxx:555-589`).
+fn root_rep_ids(records: &HashMap<usize, Record>) -> Vec<usize> {
+    use std::collections::HashSet;
+    // `related_product_definition` of every NAUO: the occurrence's component.
+    let mut related: HashSet<usize> = HashSet::new();
+    for rec in records.values() {
+        if rec.type_name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
+            if let Some(pd) = rec.args.get(4).and_then(|a| parse_ref(a)) {
+                related.insert(pd);
+            }
+        }
+    }
+    // `PRODUCT_DEFINITION_SHAPE.definition` -> the products it characterizes.
+    let mut pd_by_pds: HashMap<usize, usize> = HashMap::new();
+    for (id, rec) in records {
+        if rec.type_name == "PRODUCT_DEFINITION_SHAPE" {
+            if let Some(pd) = rec.args.get(2).and_then(|a| parse_ref(a)) {
+                pd_by_pds.insert(*id, pd);
+            }
+        }
+    }
+    let mut roots = Vec::new();
+    for rec in records.values() {
+        if rec.type_name != "SHAPE_DEFINITION_REPRESENTATION" {
+            continue;
+        }
+        let (Some(pds), Some(rep)) = (
+            rec.args.first().and_then(|a| parse_ref(a)),
+            rec.args.get(1).and_then(|a| parse_ref(a)),
+        ) else {
+            continue;
+        };
+        match pd_by_pds.get(&pds) {
+            Some(pd) if related.contains(pd) => {}
+            Some(_) => roots.push(rep),
+            None => {}
+        }
+    }
+    roots
 }

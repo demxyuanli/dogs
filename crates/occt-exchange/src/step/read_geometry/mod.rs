@@ -312,9 +312,20 @@ impl<'a> Resolver<'a> {
         // top-level shapes. OCCT's STEP reader skips these non-shape items; we
         // do the same so a placement next to the solid does not fail the whole
         // representation.
+        let phase = std::env::var_os("RECORD_PHASE").is_some();
         let mut shapes = Vec::with_capacity(items.len());
         for &it in &items {
-            match self.resolve_shape(it) {
+            let t0 = std::time::Instant::now();
+            let resolved = self.resolve_shape(it);
+            if phase {
+                let ty = self
+                    .records
+                    .get(&it)
+                    .map(|r| r.type_name.as_str())
+                    .unwrap_or("?");
+                eprintln!("PHASE item#{it} {ty} {:.3}s", t0.elapsed().as_secs_f64());
+            }
+            match resolved {
                 Ok(s) => shapes.push(s),
                 Err(e) => {
                     if !self.is_auxiliary_entity(it) {

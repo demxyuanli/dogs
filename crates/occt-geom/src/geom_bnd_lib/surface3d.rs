@@ -25,6 +25,10 @@ use occt_core::bnd::BndBox;
 use occt_core::gp::{GpAx2, GpCirc, GpDir, GpPnt};
 use occt_core::precision::{Precision, CONFUSION};
 
+use occt_core::bspl::locate::locate_parameter;
+use occt_core::bspl::surface_cache::SurfaceCache;
+use occt_core::bspl::surface_d0::surface_d0;
+
 use crate::bspline_surface::GeomBSplineSurface;
 use crate::surface::Surface;
 
@@ -240,6 +244,177 @@ pub fn box_other_surface(s: &dyn Surface, u1: f64, u2: f64, v1: f64, v2: f64, to
 }
 
 // ---------------------------------------------------------------------------
+// `GeomGridEval_BSplineSurface` (`GeomGridEval_BSplineSurface.cxx:24-275`,
+// `357-401`). The `GeomBndLib_BSplineSurface` out-of-bounds fallback samples
+// through `GeomGridEval_Surface` (`BSplineSurface.cxx:154-181`), whose B-spline
+// arm evaluates the grid with `BSplSLib_Cache` whenever the U x V span block
+// holds at least `THE_CACHE_THRESHOLD` points. `BSplSLib_Cache` extrapolates
+// the span polynomial in local parameters, so a grid point whose parameter
+// wrapped on a periodic surface lands on the cache's overshoot, not on the
+// direct `BSplSLib::D0` value. Reproducing the cache branch is what keeps the
+// resulting `Bnd_Box` bit-identical to OCCT.
+// ---------------------------------------------------------------------------
+
+const THE_CACHE_THRESHOLD: i32 = 2;
+
+/// `locateSpan` (`GeomGridEval_BSplineSurface.cxx:64-81`).
+fn locate_span(param: f64, flat_knots: &[f64], degree: i32, is_periodic: bool) -> (i32, f64) {
+    locate_parameter(degree, flat_knots, None, param, is_periodic, 0)
+}
+
+/// Flat-knot access with the OCCT 1-based index (`theFlatKnots.Value(i)`).
+fn flat_knot_at(flat_knots: &[f64], index: i32) -> f64 {
+    if index >= 1 && (index as usize) <= flat_knots.len() {
+        flat_knots[index as usize - 1]
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// `countSpanSize` (`GeomGridEval_BSplineSurface.cxx:84-140`).
+fn count_span_size(
+    params: &[f64],
+    flat_knots: &[f64],
+    degree: i32,
+    is_periodic: bool,
+    start_idx: usize,
+    target_span: i32,
+) -> i32 {
+    let mut count = 1;
+    if !is_periodic {
+        // Fast path: params are sorted, so compare against the next knot.
+        if target_span + 1 > flat_knots.len() as i32 {
+            return count;
+        }
+        let next_knot = flat_knot_at(flat_knots, target_span + 1);
+        for &p in params.iter().skip(start_idx + 1) {
+            if p >= next_knot {
+                break;
+            }
+            count += 1;
+        }
+        return count;
+    }
+    // Periodic fallback: span assignment requires a full `LocateParameter`.
+    for &p in params.iter().skip(start_idx + 1) {
+        let (span, _) = locate_span(p, flat_knots, degree, is_periodic);
+        if span == target_span {
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    count
+}
+
+/// `computeSpanCoeffs` (`GeomGridEval_BSplineSurface.cxx:141-152`).
+fn span_coeffs(flat_knots: &[f64], span: i32) -> (f64, f64) {
+    let start = flat_knot_at(flat_knots, span);
+    let half_len = 0.5 * (flat_knot_at(flat_knots, span + 1) - start);
+    (start + half_len, half_len)
+}
+
+/// `theUMin + (theUMax - theUMin) * (i - 1) / (n - 1)` of
+/// `GeomBndLib_BSplineSurface::Box` (`BSplineSurface.cxx:162-169`).
+fn grid_params(v1: f64, v2: f64, n: i32) -> Vec<f64> {
+    let n = n.max(2);
+    (0..n)
+        .map(|i| v1 + (v2 - v1) * i as f64 / (n - 1) as f64)
+        .collect()
+}
+
+/// `GeomGridEval_BSplineSurface::EvaluateGrid` (`cxx:357-401`) for `gp_Pnt`
+/// results, i.e. `evaluateGridCached` (`cxx:155-275`) driven by
+/// `BSplSLib_Cache::D0Local` / `BSplSLib::D0`.
+fn grid_box_bspline(
+    b: &GeomBSplineSurface,
+    u_params: &[f64],
+    v_params: &[f64],
+    tol: f64,
+) -> BndBox {
+    let mut out = BndBox::new();
+    if u_params.is_empty() || v_params.is_empty() {
+        return out;
+    }
+    let u_flat = b.knots_u();
+    let v_flat = b.knots_v();
+    let u_deg = b.deg_u() as i32;
+    let v_deg = b.deg_v() as i32;
+    let u_per = b.u_periodic();
+    let v_per = b.v_periodic();
+    let u_rat = b.is_u_rational();
+    let v_rat = b.is_v_rational();
+    let weights = b.weights.as_deref();
+    let mut cache = SurfaceCache::new(u_deg, u_per, u_flat, v_deg, v_per, v_flat, weights);
+
+    let mut prev_u_span: i32 = -1;
+    let mut u_span_size = 0i32;
+    let mut u_span_mid = 0.0;
+    let mut u_span_half_len = 1.0;
+    let mut u_span_end = 0.0;
+
+    for (ui, &u) in u_params.iter().enumerate() {
+        let mut adj_u = u;
+        let mut u_span: i32 = 0;
+        if !u_per && prev_u_span >= 0 && u < u_span_end {
+            u_span = prev_u_span;
+        } else {
+            let (s, a) = locate_span(u, u_flat, u_deg, u_per);
+            u_span = s;
+            adj_u = a;
+        }
+        if u_span != prev_u_span {
+            prev_u_span = u_span;
+            u_span_end = flat_knot_at(u_flat, u_span + 1);
+            u_span_size = count_span_size(u_params, u_flat, u_deg, u_per, ui, u_span);
+            (u_span_mid, u_span_half_len) = span_coeffs(u_flat, u_span);
+        }
+
+        let mut prev_v_span: i32 = -1;
+        let mut v_span_size = 0i32;
+        let mut v_span_mid = 0.0;
+        let mut v_span_half_len = 1.0;
+        let mut use_cache = false;
+        let mut v_span_end = 0.0;
+
+        for (vi, &v) in v_params.iter().enumerate() {
+            let mut adj_v = v;
+            let mut v_span: i32 = 0;
+            if !v_per && prev_v_span >= 0 && v < v_span_end {
+                v_span = prev_v_span;
+            } else {
+                let (s, a) = locate_span(v, v_flat, v_deg, v_per);
+                v_span = s;
+                adj_v = a;
+            }
+            if v_span != prev_v_span {
+                prev_v_span = v_span;
+                v_span_end = flat_knot_at(v_flat, v_span + 1);
+                v_span_size = count_span_size(v_params, v_flat, v_deg, v_per, vi, v_span);
+                (v_span_mid, v_span_half_len) = span_coeffs(v_flat, v_span);
+                use_cache = u_span_size * v_span_size >= THE_CACHE_THRESHOLD;
+                if use_cache {
+                    cache.build_cache(adj_u, adj_v, u_flat, v_flat, &b.poles, weights);
+                }
+            }
+            let p = if use_cache {
+                let local_u = (adj_u - u_span_mid) / u_span_half_len;
+                let local_v = (adj_v - v_span_mid) / v_span_half_len;
+                cache.d0_local(local_u, local_v)
+            } else {
+                surface_d0(
+                    adj_u, adj_v, u_span, v_span, &b.poles, weights, u_flat, v_flat, None, None,
+                    u_deg, v_deg, u_rat, v_rat, u_per, v_per,
+                )
+            };
+            out.add_point(&p);
+        }
+    }
+    out.enlarge(tol);
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Spline surfaces
 // ---------------------------------------------------------------------------
 
@@ -335,7 +510,16 @@ pub fn box_bspline_surface(s: &dyn Surface, u1: f64, u2: f64, v1: f64, v2: f64, 
 
     let nu = nb_u_samples_full(s);
     let nv = nb_v_samples_full(s);
-    grid_box(s, u1, u2, v1, v2, nu, nv, tol)
+    // `GeomBndLib_BSplineSurface::Box` samples through `GeomGridEval_Surface`
+    // (`BSplineSurface.cxx:170`), whose B-spline arm is cache based.
+    let bb = if s.is_bspline_surface() {
+        let u_params = grid_params(u1, u2, nu);
+        let v_params = grid_params(v1, v2, nv);
+        grid_box_bspline(&b, &u_params, &v_params, tol)
+    } else {
+        grid_box(s, u1, u2, v1, v2, nu, nv, tol)
+    };
+    bb
 }
 
 /// `GeomBndLib_BezierSurface::Box` (`BezierSurface.cxx:43-91`).

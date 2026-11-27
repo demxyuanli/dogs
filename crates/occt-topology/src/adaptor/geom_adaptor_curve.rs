@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use occt_core::bspl::curve_cache::CurveCache3d;
 use occt_core::gp::{GpCirc, GpLin, GpPnt, GpTrsf, GpVec};
 use occt_geom::curve::Curve;
 
@@ -67,9 +68,69 @@ impl GeomAdaptorCurve {
         self.last
     }
 
-    /// `Value(U)`.
+    /// `Value(U)` -> `EvalD0` (`cxx:697-702`).
     pub fn value(&self, u: f64) -> GpPnt {
-        self.geom_curve().d0(u)
+        self.eval_d0(u)
+    }
+
+    /// `GeomAdaptor_Curve::EvalD0` (`cxx:679-757`).
+    ///
+    /// The `GeomAbs_BSplineCurve` arm evaluates through `BSplCLib_Cache`
+    /// (`cxx:719-737`) unless the parameter is one of the adaptor's own ends
+    /// (`IsBoundary`, `cxx:642-676`), which uses
+    /// `Geom_BSplineCurve::LocalD0`. `LocalD0` (`Geom_BSplineCurve_1.cxx:434-451`)
+    /// locates the same span inside the given knot window and then runs the very
+    /// same `BSplCLib::D0` as `EvalD0`, so it is the curve's own `d0` here.
+    pub fn eval_d0(&self, u: f64) -> GpPnt {
+        match self.cache_span(u) {
+            Some(cache) => cache.d0_3d(u),
+            None => self.geom_curve().d0(u),
+        }
+    }
+
+    /// `GeomAdaptor_Curve::EvalD1` (`cxx:765-850`).
+    pub fn eval_d1(&self, u: f64) -> (GpPnt, GpVec) {
+        match self.cache_span(u) {
+            Some(cache) => cache.d1_3d(u),
+            None => self.geom_curve().d1(u),
+        }
+    }
+
+    /// `GeomAdaptor_Curve::EvalD2` (`cxx:852-938`).
+    pub fn eval_d2(&self, u: f64) -> (GpPnt, GpVec, GpVec) {
+        match self.cache_span(u) {
+            Some(cache) => cache.d2_3d(u),
+            None => self.geom_curve().d2(u),
+        }
+    }
+
+    /// Cached `BSplCLib_Cache` for `u`, or `None` when `EvalD0`'s B-spline arm
+    /// is not taken: a non-B-spline curve, or the `IsBoundary` case
+    /// (`u == myFirst || u == myLast`, `cxx:642-676`).
+    ///
+    /// `EvalRep` (`cxx:720-723`) is never set in this port, so the cache arm is
+    /// the one `GeomAdaptor_Curve` always takes for a plain B-spline.
+    fn cache_span(&self, u: f64) -> Option<CurveCache3d> {
+        let c = self.curve.as_ref()?;
+        // `load()` (`cxx:251-255`) recurses into `Geom_TrimmedCurve::BasisCurve`
+        // with the trimmed range; a trimmed wrapper is not ported here because
+        // its range (`[0, 1]`) is not the basis range.
+        if c.as_bspline_curve().is_none() {
+            return None;
+        }
+        if u == self.first || u == self.last {
+            return None;
+        }
+        let degree = c.nurbs_degree()? as i32;
+        let flat = c.bspline_knots()?;
+        let poles = c.bspline_poles()?;
+        if flat.is_empty() || poles.is_empty() {
+            return None;
+        }
+        let weights = c.bspline_weights();
+        let mut cache = CurveCache3d::new_3d(degree, c.is_periodic(), flat, weights);
+        cache.build_cache_3d(u, flat, poles, weights);
+        Some(cache)
     }
 
     /// See [`CurveAdaptor::geom_curve`]: a null `myCurve` is
@@ -92,15 +153,15 @@ impl Default for GeomAdaptorCurve {
 /// [`CurveAdaptor`] is the view of `BRepAdaptor_Curve`.
 impl Curve for GeomAdaptorCurve {
     fn d0(&self, u: f64) -> GpPnt {
-        self.geom_curve().d0(u)
+        self.eval_d0(u)
     }
 
     fn d1(&self, u: f64) -> (GpPnt, GpVec) {
-        self.geom_curve().d1(u)
+        self.eval_d1(u)
     }
 
     fn d2(&self, u: f64) -> (GpPnt, GpVec, GpVec) {
-        self.geom_curve().d2(u)
+        self.eval_d2(u)
     }
 
     fn d3(&self, u: f64) -> (GpPnt, GpVec, GpVec, GpVec) {

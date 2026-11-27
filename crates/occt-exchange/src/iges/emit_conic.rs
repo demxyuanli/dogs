@@ -199,9 +199,23 @@ impl IgesWriter {
             return self.emit_surface_entity(b.as_ref(), u0, u1, v0, v1);
         }
         if let Some(pln) = s.gp_pln() {
+            // `cxx:540-550`: BRep mode writes entity 190, Faces mode entity 108.
+            if self.write_mode != 0 {
+                return Some(self.emit_plane_surface(&pln));
+            }
             return Some(self.emit_plane(&pln));
         }
         if let Some(cy) = s.gp_cylinder() {
+            if self.write_mode != 0 {
+                let pos = cy.position();
+                let axis = pos.direction();
+                return Some(self.emit_cylindrical_surface(
+                    &cy.location(),
+                    &axis,
+                    cy.radius(),
+                    pos.x_direction(),
+                ));
+            }
             // `cxx:815-817`: the generatrix is `Geom_Line(gp_Pnt(R,0,0), +Z)`, so
             // `Value(t) = (R, 0, t)`; `V1`/`V2` are the clamped `UVBounds` of the
             // face (`cxx:806-813`).
@@ -216,6 +230,19 @@ impl IgesWriter {
             ));
         }
         if let Some(co) = s.gp_cone() {
+            if self.write_mode != 0 {
+                let pos = co.position();
+                let axis = pos.direction();
+                let xdir = *pos.x_direction();
+                return Some(self.emit_conical_surface(
+                    &co.location(),
+                    &co.apex(),
+                    &axis,
+                    co.radius(),
+                    co.semi_angle(),
+                    &xdir,
+                ));
+            }
             // `cxx:816-818`: `Geom_Line(gp_Pnt(RefRadius,0,0),
             // gp_Dir(sin a, 0, cos a))`, so `Value(t) = (RefRadius + t*sin a, 0,
             // t*cos a)`. The semi-angle is used as it is stored, sign included.
@@ -234,6 +261,16 @@ impl IgesWriter {
             ));
         }
         if let Some(sp) = s.gp_sphere() {
+            if self.write_mode != 0 {
+                let pos = sp.position();
+                let axis = pos.direction();
+                return Some(self.emit_spherical_surface(
+                    &sp.location(),
+                    sp.radius(),
+                    &axis,
+                    pos.x_direction(),
+                ));
+            }
             // `cxx:893-894`: the generatrix is the half circle
             // `Geom_Circle(gp_Ax2(gp::Origin(), -gp::DY(), gp::DX()), R)`
             // travelled over the face's own V range (`Su(-PI/2) .. Sv(+PI/2)`).
@@ -251,6 +288,17 @@ impl IgesWriter {
             ));
         }
         if let Some(t) = s.gp_torus() {
+            if self.write_mode != 0 {
+                let pos = t.position();
+                let axis = pos.direction();
+                return Some(self.emit_toroidal_surface(
+                    &t.location(),
+                    &axis,
+                    t.major_radius(),
+                    t.minor_radius(),
+                    pos.x_direction(),
+                ));
+            }
             // `cxx:960-962`: `Geom_Circle(gp_Ax2(gp_Pnt(Major,0,0), -gp::DY(),
             // gp::DX()), Minor)`.
             let generatrix = self.emit_circle_transfer(

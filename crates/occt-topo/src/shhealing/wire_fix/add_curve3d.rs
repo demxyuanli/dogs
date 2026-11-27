@@ -38,7 +38,12 @@ use super::{fix_connected_at, remove_wire_edge};
 /// `face` is the wire's own face: OCCT reaches `FixClosed` (`cxx:909`) whose
 /// face-dependent sub-calls read `myAnalyzer->Surface()`. A free wire passes the
 /// bare (unloaded) face, so they return false, as OCCT's null analyzer does.
-pub fn fix_add_curve3d_or_drop(wire: &mut Wire, face: &Face, precision: f64) -> bool {
+pub fn fix_add_curve3d_or_drop(
+    wire: &mut Wire,
+    face: &Face,
+    precision: f64,
+    topo_mode: bool,
+) -> bool {
     use crate::shape_extend::{SHAPEEXTEND_DONE, SHAPEEXTEND_FAIL};
     let reg = GeometryRegistry::global();
     let mut sfe = ShapeFixEdge::new();
@@ -73,7 +78,7 @@ pub fn fix_add_curve3d_or_drop(wire: &mut Wire, face: &Face, precision: f64) -> 
                 let new_i = removed_at - 1;
                 if new_i == nb {
                     // `cxx:909`: `FixClosed(Precision())`.
-                    let _ = fix_closed(wire, face, occt_core::precision::CONFUSION);
+                    let _ = fix_closed(wire, face, occt_core::precision::CONFUSION, topo_mode);
                 } else {
                     // `cxx:913`: `FixConnected(i + 1, Precision())`.
                     let _ = fix_connected_at(wire, precision, precision, new_i + 1);
@@ -92,7 +97,7 @@ pub fn fix_add_curve3d_or_drop(wire: &mut Wire, face: &Face, precision: f64) -> 
 /// `FixLacking(1)` (`cxx:1331`), in that order, each folded into
 /// `myStatusClosed`. The caller at `cxx:909` discards the return value, so the
 /// accumulated `ShapeExtend_DONE` is all that is reported.
-fn fix_closed(wire: &mut Wire, face: &Face, prec: f64) -> bool {
+fn fix_closed(wire: &mut Wire, face: &Face, prec: f64, topo_mode: bool) -> bool {
     let mut done = false;
     // `cxx:1311-1320`.
     done |= fix_connected_at(wire, prec, prec, 1);
@@ -101,6 +106,14 @@ fn fix_closed(wire: &mut Wire, face: &Face, prec: f64) -> bool {
     done |= fix_degenerated(wire, face, prec, 1).0;
     // `cxx:1331-1340`: `FixLacking(1)`, `force` false
     // (`ShapeFix_Wire.cxx:1275-1299`).
-    done |= fix_lacking_one(wire, face, 1, false, prec, super::SHAPE_FIX_MAX_TOLERANCE);
+    done |= fix_lacking_one(
+        wire,
+        face,
+        1,
+        false,
+        prec,
+        super::SHAPE_FIX_MAX_TOLERANCE,
+        topo_mode,
+    );
     done
 }

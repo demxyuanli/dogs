@@ -48,7 +48,7 @@ pub(in crate::iges_read) fn transfer_topo_curve(
             // `TransferTopoBasicCurve` sets `ModeTransfer(false)` (`cxx:967-968`),
             // so a directory 124 is applied inside `TransferBasicCurve`.
             let span = basic_curve_3d(session.model, index)?;
-            transfer_topo_basic_curve(&span)?
+            transfer_topo_basic_curve(&span, session.continuity)?
         }
         102 => transfer_composite(session, index)?,
         142 => super::curve_on_surface::transfer_curve_on_surface(session, index)?,
@@ -70,7 +70,3 @@ pub(in crate::iges_read) fn transfer_topo_curve(
     Ok(shape)
 }
 
-/// `read.iges.bspline.continuity` (`IGESData.cxx:66`) -- the
-/// `IGESToBRep_CurveAndSurface::myContinuity` that `GetContinuity()` returns
-/// (`IGESToBRep_CurveAndSurface.cxx:58-64`).
-const CONTINUITY: i32 = 1;

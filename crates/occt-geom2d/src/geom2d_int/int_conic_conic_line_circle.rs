@@ -24,6 +24,12 @@ fn pi_sur_2() -> f64 {
     0.5 * PI
 }
 
+/// `ZZ_ICC=1` turns on the line/circle kernel diagnostics.
+fn zz_icc() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("ZZ_ICC").is_some())
+}
+
 /// `LineCircleGeometricIntersection` (`_1.cxx:451-636`). Returns `nbsol` and
 /// writes the two solution intervals on the circle.
 pub(crate) fn line_circle_geometric_intersection(
@@ -272,6 +278,23 @@ impl IntCurveIntConicConic {
 
         self.result.done = true;
 
+        if zz_icc() {
+            let cl = circle.location();
+            let cax = circle.x_axis();
+            let cx = cax.direction();
+            let ll = line.location();
+            let ld = line.direction();
+            eprintln!(
+                "ZZICC nbsol={nbsol} cint1=({:.17},{:.17}) cint2=({:.17},{:.17}) circ=({:.17},{:.17}) r={:.17} xd=({:.17},{:.17}) line=({:.17},{:.17}) ld=({:.17},{:.17}) tc={:.3e} t={:.3e} cd=[{:.17},{:.17}] ld_=[{:.17},{:.17}]",
+                c_int1.binf, c_int1.bsup, c_int2.binf, c_int2.bsup,
+                cl.x(), cl.y(), circle.radius(), cx.x(), cx.y(),
+                ll.x(), ll.y(), ld.x(), ld.y(),
+                tol_conf, tol,
+                circ_domain.first_parameter(), circ_domain.last_parameter(),
+                lig_domain.first_parameter(), lig_domain.last_parameter()
+            );
+        }
+
         if nbsol == 0 {
             return;
         }
@@ -405,7 +428,26 @@ impl IntCurveIntConicConic {
         }
 
         if nb_sol_total == 0 {
+            if zz_icc() {
+                eprintln!(
+                    "ZZICC  none cdom=({:.17},{:.17}) null={}",
+                    c_domain.binf,
+                    c_domain.bsup,
+                    c_domain.is_null()
+                );
+            }
             return;
+        }
+        if zz_icc() {
+            for i in 0..nb_sol_total {
+                eprintln!(
+                    "ZZICC  sol{i} circ=({:.17},{:.17}) line=({:.17},{:.17})",
+                    solution_circle[i].binf,
+                    solution_circle[i].bsup,
+                    solution_line[i].binf,
+                    solution_line[i].bsup
+                );
+            }
         }
 
         let circle_axis = *circle.position();

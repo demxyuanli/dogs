@@ -213,9 +213,16 @@ pub fn is_convert_surface(
         if udeg > degree || vdeg > degree {
             return true;
         }
-        let uk = surface.bspline_surface_uknots().map(distinct_knot_count).unwrap_or(1);
-        let vk = surface.bspline_surface_vknots().map(distinct_knot_count).unwrap_or(1);
-        if (uk - 1) * (vk - 1) > nb_seg {
+        // `theSurf->NbUKnots()` / `NbVKnots()` (`ShapeCustom_BSplineRestriction.cxx:248`):
+        // the `UKnots()` window, which excludes the wrap knots of the flat
+        // `Knots()` sequence in a periodic direction.
+        let uk = surface
+            .bspline_surface_uknots_window()
+            .map_or(1, |k| k.len());
+        let vk = surface
+            .bspline_surface_vknots_window()
+            .map_or(1, |k| k.len());
+        if (uk.saturating_sub(1)) * (vk.saturating_sub(1)) > nb_seg as usize {
             return true;
         }
         if rational {

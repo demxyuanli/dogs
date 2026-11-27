@@ -15,8 +15,8 @@ use occt_geom2d::bspline_curve::Geom2dBSplineCurve;
 use occt_geom2d::curve::Curve2d;
 
 use crate::brep_tool::BRepTool;
-use crate::brep_tools::uv_bounds;
 use crate::geom_int::WlApprox;
+use crate::shape_fix_compose_shell::shape_analysis_face_uv_bounds;
 use crate::int_tools_wline::{PntOn2S, WLine};
 use crate::shape::{Face, TopoShape, Wire};
 use crate::shape_analysis::outer_wire as shape_analysis_outer_wire;
@@ -404,9 +404,9 @@ impl ShapeAlgoAlgoContainer {
         convert_to_periodic(&surf, CONFUSION)
     }
 
-    /// `GetFaceUVBounds` (`cxx:670-677`).
+    /// `GetFaceUVBounds` (`cxx:670-677` → `ShapeAnalysis::GetFaceUVBounds`).
     pub fn get_face_uv_bounds(&self, face: &Face) -> (f64, f64, f64, f64) {
-        uv_bounds(face)
+        shape_analysis_face_uv_bounds(face)
     }
 
     /// `ConvertCurveToBSpline` (`cxx:681-697`).

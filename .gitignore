@@ -54,3 +54,22 @@ crates/occt-topo/_*.txt
 
 # Local STEP copies extracted for a single parity run (T0M sweep) - not tracked
 /data/tmp_t0m/
+
+# Ad-hoc scratch left at the repo root by probe / harness runs
+/--out
+/out/
+/x
+/run_pinch.bat
+/specs/out_*.txt
+/specs/record_parity/out/
+
+# One-off helper probes / example drivers from a single debugging session
+/specs/occt_probe/dump_poles.cpp
+/specs/occt_probe/gauss_max.cpp
+/specs/occt_probe/per_arc.cpp
+/specs/occt_probe/sample_d1.cpp
+/specs/occt_probe/build_face_pc_compare.bat
+/specs/occt_probe/build_floatw.bat
+/specs/occt_probe/build_per_arc.bat
+/specs/occt_probe/run_extpc_cache.bat
+/crates/occt-topo/examples/zz_pc_class.rs

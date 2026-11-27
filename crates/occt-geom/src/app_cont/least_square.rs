@@ -123,7 +123,26 @@ impl LeastSquare {
         }
 
         // Compute control points params on which approximation will be built.
-        let (gauss_p, gauss_w) = gauss_legendre(-1.0, 1.0, nb_points as usize);
+        // `math::GaussPoints` / `math::GaussWeights` (`math.cxx:35-49`,
+        // `:64-84`) store the positive roots first, descending, then their
+        // negations (`GPoint(i + ind) = -GPoint(i)`), and
+        // `AppCont_LeastSquare.cxx:150-171` relies on that sequence when it
+        // reflects the lower half into `myParam` / `TheWeights`:
+        // `myParam(pos)` ends up ascending, which is the order the
+        // `AppCont_ContMatrices_VB` table uses for its columns
+        // (`VBernstein`, see [`crate::app_cont::cont_matrices::v_bernstein`]).
+        // `gauss_legendre` returns ascending roots, so reorder to OCCT's
+        // sequence before the reflection.
+        let (asc_p, asc_w) = gauss_legendre(-1.0, 1.0, nb_points as usize);
+        let gauss_n = nb_points as usize;
+        let ind = (gauss_n + 1) / 2;
+        let mut gauss_p = vec![0.0f64; gauss_n];
+        let mut gauss_w = vec![0.0f64; gauss_n];
+        for i in 1..=gauss_n {
+            let src = if i <= ind { gauss_n - i } else { gauss_n + ind - i };
+            gauss_p[i - 1] = if i <= ind { asc_p[src] } else { -asc_p[src] };
+            gauss_w[i - 1] = asc_w[src];
+        }
         let mut the_weights = vec![0.0f64; nb_points as usize];
         let d_u = 0.5 * (u1 - u0);
         let half = (nb_points + 1) / 2;

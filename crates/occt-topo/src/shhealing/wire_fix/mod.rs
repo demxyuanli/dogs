@@ -96,6 +96,15 @@ pub fn last_vertex(edge: &Edge) -> Option<Vertex> {
     }
 }
 
+/// `ShapeAnalysis_Edge::HasPCurve(edge, face)` (`ShapeAnalysis_Edge.cxx:146-163`):
+/// `BRep_Tool::CurveOnSurface(edge, surface, location, cf, cl)` is non-null. It
+/// never evaluates the curve, which matters for a degenerate edge whose pcurve
+/// is a zero-length curve: `FixShifted` only asks whether one exists
+/// (`ShapeFix_Wire.cxx:1748`), and OCCT never evaluates such a pcurve there.
+fn has_pcurve(edge: &Edge, face: &Face) -> bool {
+    curve_on_surface_oriented(edge, face, true).is_some()
+}
+
 fn pcurve_at(
     edge: &Edge,
     face: &Face,

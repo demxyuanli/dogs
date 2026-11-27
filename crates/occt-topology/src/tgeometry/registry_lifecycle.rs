@@ -7,6 +7,34 @@ impl GeometryRegistry {
     pub fn clear_shape(&self, s: &TopoShape) {
         let k = key(s);
 
+        if crate::debug_flags::value("PCSET_BT").is_some() {
+            let ts = s.tshape.read().unwrap();
+            if let Some(p) = ts.edge_pcurves() {
+                if !p.curves.keys().next().is_none() {
+                    let text = format!("{}", std::backtrace::Backtrace::force_capture());
+                    let mut names: Vec<String> = Vec::new();
+                    for line in text.lines() {
+                        let line = line.trim();
+                        if let Some(pos) = line.find("occt_topo") {
+                            let name = line[pos..].split(" at ").next().unwrap_or("").trim();
+                            if names.last().map(|l| l != name).unwrap_or(true) {
+                                names.push(name.to_string());
+                            }
+                            if names.len() >= 8 {
+                                break;
+                            }
+                        }
+                    }
+                    eprintln!(
+                        "PCCLEAR edge={:p} keys={} {}",
+                        std::sync::Arc::as_ptr(&s.tshape),
+                        p.curves.keys().count(),
+                        names.join(" <- ")
+                    );
+                }
+            }
+        }
+
         self.face_surfaces.write().unwrap().remove(&k);
         // T-25: the edge geometry lives on the shape itself now.
         {

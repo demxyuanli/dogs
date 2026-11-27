@@ -24,9 +24,16 @@ impl IgesWriter {
         idx
     }
 
-    /// 'BRepToIGES_BRWire::TransferEdge(edge, face, originMap, length, false)'
+    /// 'BRepToIGES_BRWire::TransferEdge(edge, face, originMap, length, theIsBRepMode)'
     /// ('BRepToIGES_BRWire.cxx:340-585'): the edge's p-curve, corrected for the
     /// face's surface type and emitted as an IGES curve entity.
+    ///
+    /// 'brep_mode' is `theIsBRepMode`: the Faces-mode callers pass `false`
+    /// ('BRepToIGES_BRShell.cxx:280', `:312`, `:346`) while
+    /// 'BRepToIGESBRep_Entity::TransferEdge' passes `true` ('cxx:374'). It gates
+    /// the degeneracy guard ('cxx:348-352') and 'analyticMode'
+    /// ('cxx:356': `GetConvertSurfaceMode() == 0 && theIsBRepMode`, with
+    /// `write.convertsurface.mode` defaulting to 0, `IGESData.cxx:110-116`).
     ///
     /// 'theOriginMap' has no port equivalent - OCCT only uses it to look up the
     /// origin edge of a reversed face before 'SetShapeResult', whose transfer-map
@@ -37,12 +44,15 @@ impl IgesWriter {
         f: &Face,
         uv_bounds: (f64, f64, f64, f64),
         reversal: Option<&FaceReversal>,
+        brep_mode: bool,
     ) -> Option<usize> {
         // 'cxx:348-352': 'GetPCurveMode() == 0' cannot happen (the default is
-        // On) and 'theIsBRepMode' is false, so only the degeneracy guard applies.
-        if BRepTool::is_degenerated(e) {
+        // On); the degeneracy guard applies only when '!theIsBRepMode'.
+        if !brep_mode && BRepTool::is_degenerated(e) {
             return None;
         }
+        // 'cxx:356': 'analyticMode' (see the doc comment above).
+        let analytic_mode = brep_mode;
         // 'cxx:374-377' reads the surface of the face it is handed, which for a
         // REVERSED face is `TransferFace`'s U-reversed copy (`cxx:135-146`).
         let surf = match reversal {
@@ -118,10 +128,11 @@ impl IgesWriter {
             None => curve2d,
         };
 
-        // 'cxx:403-422': 'analyticMode' is false, so the '!analyticMode' guard
-        // holds; a surface of revolution whose (trim-unwrapped) basis curve is a
-        // line also needs the shift.
-        let mut need_shift = is_cyl || is_cone;
+        // 'cxx:403-422': 'needShift' starts as
+        // '!analyticMode && (Cylindrical || Conical)'; a surface of revolution
+        // whose (trim-unwrapped) basis curve is a line needs the shift in either
+        // mode.
+        let mut need_shift = !analytic_mode && (is_cyl || is_cone);
         if is_rev {
             if let Some(c) = surf_base.revolution_basis_curve() {
                 let c: Arc<dyn Curve> = if c.is_geom_trimmed() {
@@ -163,9 +174,9 @@ impl IgesWriter {
         }
 
         // 'cxx:457-474': the IGES surface of revolution inverts (u, v). The
-        // cylinder / cone / sphere arm sits behind the '!analyticMode' guard,
-        // which is true here; the revolution / torus arm has no such guard.
-        if is_cyl || is_cone || is_sphere {
+        // cylinder / cone / sphere arm sits behind the '!analyticMode' guard;
+        // the revolution / torus arm has no such guard.
+        if !analytic_mode && (is_cyl || is_cone || is_sphere) {
             curve2d = curve2d_transformed(&curve2d, &mirror_origin_dir11());
             curve2d = curve2d_transformed(&curve2d, &mirror_ox2d());
             curve2d = curve2d_transformed(
@@ -182,13 +193,38 @@ impl IgesWriter {
             );
         }
 
-        // UNPORTED ('cxx:476-502', all under 'analyticMode'): the cylinder /
-        // cone 'myLen = PI/180' arm, the sphere / torus '180/PI' scaling and the
-        // cone-apex translation are unreachable because every 'TransferEdge'
-        // call from the face path passes 'theIsBRepMode = false'.
+        // 'cxx:476-502' (under 'analyticMode' only, i.e. the BRep-mode caller):
+        // the cylinder / cone generatrix length becomes 'PI/180', the sphere /
+        // torus p-curve is scaled to degrees and a negative-semi-angle cone
+        // shifts the p-curve to its apex.
+        let mut len_val = surface_transfer_length(surf_base.as_ref(), vfirst, vlast);
+        if analytic_mode && (is_cyl || is_cone) {
+            // 'cxx:476-479': 'myLen = M_PI / 180.'.
+            len_val = std::f64::consts::PI / 180.0;
+        }
+        if analytic_mode && (is_sphere || is_torus) {
+            // 'cxx:481-492': 'trans.SetScale(gp_Pnt2d(0,0), 180/PI)' on the
+            // p-curve, with the range ends mapped through
+            // 'TransformedParameter'.
+            let mut deg = GpTrsf2d::identity();
+            deg.set_scale(&GpPnt2d::zero(), 180.0 / std::f64::consts::PI)
+                .ok()?;
+            curve2d = transform_pcurve(&curve2d, &deg, 1.0, &mut first, &mut last)?;
+        }
+        if analytic_mode && is_cone {
+            // 'cxx:493-501': a negative semi-angle cone has its apex at
+            // '2*RefRadius/sin(SemiAngle)'; the p-curve is translated there.
+            if let Some(cone) = surf_base.gp_cone() {
+                let semi = cone.semi_angle();
+                if semi < 0.0 {
+                    let v_apex = 2.0 * cone.radius() / semi.sin();
+                    curve2d = curve2d_transformed(&curve2d, &translate2d(0.0, v_apex));
+                }
+            }
+        }
         // 'cxx:504-538': the 'theIsBRepMode && Surf->IsKind(Geom_Plane)' branch
-        // is false too, so 'trans' only carries the extrusion scale.
-        let len_val = surface_transfer_length(surf_base.as_ref(), vfirst, vlast);
+        // is unreachable (a plane returned above), so 'trans' only carries the
+        // extrusion scale.
         let mut trans = GpTrsf2d::identity();
         let mut u_fact = 1.0;
         if is_extr {
@@ -271,7 +307,35 @@ impl IgesWriter {
         // branch applies (and is `None` for the orientations OCCT leaves alone).
         let reversal = face_reversal(f);
         let surf_idx = self.emit_face_surface(f, reversal.as_ref())?;
-        let wires = wires_of_face(f);
+        // `ShapeAnalysis::OuterWire` / `TransferFace` walk a FORWARD face
+        // (`ShapeAnalysis.cxx:238-264`; BRep-mode `TransferFace` Reverse()s
+        // first at `BRepToIGESBRep_Entity.cxx:535+`). TotCross2D on a REVERSED
+        // face flips the outer/hole sign, which swaps the 144 contours.
+        let face_fwd = Face(
+            f.0.clone()
+                .oriented(occt_topo::abs::Orientation::Forward),
+        );
+        // `BRepToIGES_BRShell.cxx:126-237`: a REVERSED face is first copied and
+        // `B.MakeFace(aFace, ...)` re-creates the face, which resets its
+        // orientation to FORWARD (`TopoDS_Builder.cxx:28-32`). The wires are
+        // added from the REVERSED original with `Oriented(W.Orientation())`
+        // (`cxx:153-154`, `:167-168`), so exploring the FORWARD copy yields them
+        // REVERSED, and `ShapeExtend_WireData::Init` then prepends each edge and
+        // flips its orientation (`ShapeExtend_WireData.cxx:74-121`).
+        // `wire_data_edges` performs that same reversal, so the wires handed to
+        // it must carry the face's REVERSED orientation.
+        //
+        // UNPORTED (`cxx:135-142`): when `UReversed()` is null OCCT returns a
+        // null entity, i.e. it drops the face. `emit_face_surface` still emits
+        // such a face with its own surface, so the flip below stays consistent
+        // with the un-mirrored p-curves the rest of this path writes.
+        let mut wires = wires_of_face(&face_fwd);
+        if f.0.orientation() == occt_topo::abs::Orientation::Reversed {
+            for w in wires.iter_mut() {
+                let o = w.0.orientation().reversed();
+                w.0 = w.0.clone().oriented(o);
+            }
+        }
         if occt_topo::debug_flags::iges_trace_wire() {
             for w in &wires {
                 let raw = w.0.tshape.read().expect("poisoned TShape lock").children.clone();
@@ -358,8 +422,9 @@ impl IgesWriter {
         };
         // `ShapeAlgo::AlgoContainer()->OuterWire(aFace)` (`cxx:275`) resolves to
         // `ShapeAnalysis::OuterWire` (`ShapeAnalysis.cxx`: the last wire, or the
-        // first one with a non-negative `TotCross2D`).
-        let outer_wire = occt_topo::meshing::model_builder::outer_of_wires(&wires, f);
+        // first one with a non-negative `TotCross2D`) on the FORWARD face.
+        let outer_wire =
+            occt_topo::meshing::model_builder::outer_of_wires(&wires, &face_fwd);
         let mut curve_refs: Vec<usize> = Vec::new();
         let mut outer_curve: Option<usize> = None;
         let mut inner_curves: Vec<usize> = Vec::new();
@@ -404,7 +469,7 @@ impl IgesWriter {
                 }
                 // `BRepToIGES_BRWire::TransferWire` (`cxx:715-724`): every edge's
                 // 2-D curve, collected in the same order as the 3-D ones.
-                let uv = self.transfer_edge_uv(&e, f, uv_bounds, reversal.as_ref());
+                let uv = self.transfer_edge_uv(&e, f, uv_bounds, reversal.as_ref(), false);
                 last_uv = uv;
                 if let Some(u) = uv {
                     uv_refs.push(u);
@@ -488,7 +553,7 @@ impl IgesWriter {
             if let Some(idx) = idx {
                 curve_refs.push(idx);
             }
-            let uv = self.transfer_edge_uv(&edge, f, uv_bounds, reversal.as_ref());
+            let uv = self.transfer_edge_uv(&edge, f, uv_bounds, reversal.as_ref(), false);
             // `BRepToIGES_BRShell.cxx:347-358`: the preference follows which of
             // the two representations transferred.
             if idx.is_some() {

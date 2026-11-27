@@ -317,7 +317,6 @@ impl ShapeFixFace {
                 face = apply_face(&face, &mut self.context);
                 self.face = Some(face.clone());
             }
-
             if self.fix_wires_two_coinc_edges() {
                 self.status |= DONE7;
             }

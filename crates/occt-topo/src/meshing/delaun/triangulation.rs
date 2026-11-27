@@ -488,7 +488,15 @@ impl Delaun {
             let mut loop_edges: IntBoolDataMap = IntBoolDataMap::new();
             let mut circles_list = self.circles.select(vertex.location.coord);
             let n_shot = circles_list.len();
-            let candidates_copy: Vec<i32> = if crate::debug_flags::post_dump() {
+            let want_cand_copy = crate::debug_flags::post_dump()
+                || (crate::debug_flags::pre_dc_dump()
+                    && crate::debug_flags::value("PREDCFACE")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        == Some(crate::debug_flags::post_face())
+                    && crate::debug_flags::value("PREDCSTEP")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .is_some_and(|s| s == i + 1 || s == i));
+            let candidates_copy: Vec<i32> = if want_cand_copy {
                 circles_list.clone()
             } else {
                 Vec::new()
@@ -514,6 +522,91 @@ impl Delaun {
                 j += 1;
             }
 
+            // TEMP PREDCDUMP WHY: dump Select/Contains and circles that contain
+            // the point but Select missed — must run BEFORE cavity delete so the
+            // pre-insert domain is still intact.
+            if crate::debug_flags::pre_dc_dump() {
+                let face = crate::debug_flags::post_face();
+                let want = crate::debug_flags::value("PREDCFACE")
+                    .and_then(|s| s.parse::<usize>().ok());
+                let step_want = crate::debug_flags::value("PREDCSTEP")
+                    .and_then(|s| s.parse::<usize>().ok());
+                if want == Some(face) && step_want == Some(i + 1) {
+                    let uv = vertex.location;
+                    eprintln!(
+                        "PREDCDUMP WHY f={} k={} v={} uv=({:.17e},{:.17e}) tri={} shot={} cand={:?}",
+                        face,
+                        i + 1,
+                        vertex_idx,
+                        uv.x(),
+                        uv.y(),
+                        triangle_id,
+                        n_shot,
+                        candidates_copy
+                    );
+                    for &t in &candidates_copy {
+                        let e = self.mesh_data.element(t);
+                        let p = self.element_nodes_cxx(&e);
+                        let mut edge_on = 0;
+                        let hit = self.contains(t, &vertex, sq_tol, &mut edge_on);
+                        eprintln!(
+                            "PREDCDUMP WHY CAND t={} n=[{} {} {}] contains={} edge_on={}",
+                            t, p[0], p[1], p[2], hit, edge_on
+                        );
+                    }
+                    let pt = vertex.location.coord;
+                    let mut missed = 0usize;
+                    for &tid in self.mesh_data.elements_of_domain() {
+                        if candidates_copy.contains(&tid) {
+                            continue;
+                        }
+                        let e = self.mesh_data.element(tid);
+                        let p = self.element_nodes_cxx(&e);
+                        let c1 = self.mesh_data.node(p[0]).location.coord;
+                        let c2 = self.mesh_data.node(p[1]).location.coord;
+                        let c3 = self.mesh_data.node(p[2]).location.coord;
+                        if let Some((loc, r)) = GridCircleTool::make_circle(c1, c2, c3) {
+                            let dx = pt.x - loc.x;
+                            let dy = pt.y - loc.y;
+                            let d = dx * dx + dy * dy - r * r;
+                            if d <= self.circles.sq_tolerance {
+                                let key = self.circles.cell_of(pt);
+                                let in_grid = self
+                                    .circles
+                                    .grid
+                                    .get(&key)
+                                    .map(|v| v.contains(&tid))
+                                    .unwrap_or(false);
+                                let circ = self.circles.circles.get((tid - 1) as usize);
+                                let stored_r = circ.map(|c| c.radius_sq).unwrap_or(-1.0);
+                                let stored_ok = circ
+                                    .map(|c| {
+                                        c.is_created
+                                            && {
+                                                let sdx = pt.x - c.center.x();
+                                                let sdy = pt.y - c.center.y();
+                                                sdx * sdx + sdy * sdy - c.radius_sq
+                                                    <= self.circles.sq_tolerance
+                                            }
+                                    })
+                                    .unwrap_or(false);
+                                eprintln!(
+                                    "PREDCDUMP WHY MISS t={} n=[{} {} {}] d={:.17e} cell={:?} in_grid={} stored_r2={:.17e} stored_hit={}",
+                                    tid, p[0], p[1], p[2], d, key, in_grid, stored_r, stored_ok
+                                );
+                                missed += 1;
+                            }
+                        }
+                    }
+                    eprintln!(
+                        "PREDCDUMP WHY MISSCOUNT f={} k={} v={} missed={}",
+                        face,
+                        i + 1,
+                        vertex_idx,
+                        missed
+                    );
+                }
+            }
             if triangle_id > 0 {
                 self.delete_triangle(triangle_id, &mut loop_edges);
                 let mut is_modify = true;
@@ -582,32 +675,54 @@ impl Delaun {
                     }
                 }
             }
-            // TEMP PREDCDUMP: per-vertex insertion trace, the counterpart of the
-            // probe's `OCCTDC REPLAY<n>` states (`--dcreplay`). Node ids `> 53`
-            // are the surface nodes this stage inserts.
+            // TEMP PREDCDUMP INS: compact per-vertex domain fingerprint so the
+            // first divergent insert can be lined up against OCCT `OCCT_DCREPLAY`
+            // / `--delaunsteps`. Gated by `PREDCFACE=<face>` (required) to keep
+            // I/O small on multi-face models.
             if crate::debug_flags::pre_dc_dump() {
-                eprintln!(
-                    "PREDCDUMP INS step={} v={} uv=({:.17e},{:.17e}) tri={} shot={}",
-                    i + 1,
-                    vertex_idx,
-                    vertex.location.x(),
-                    vertex.location.y(),
-                    triangle_id,
-                    n_shot
-                );
-                let ids: Vec<i32> = self.mesh_data.elements_of_domain().iter().copied().collect();
-                for tid in ids {
-                    let e = self.mesh_data.element(tid);
-                    let n = self.mesh_data.element_nodes(&e);
-                    if n.iter().any(|&x| x > 53) {
-                        eprintln!(
-                            "PREDCDUMP INS step={} T {} {} {} {}",
-                            i + 1,
-                            tid,
-                            n[0],
-                            n[1],
-                            n[2]
-                        );
+                let face = crate::debug_flags::post_face();
+                let want = crate::debug_flags::value("PREDCFACE")
+                    .and_then(|s| s.parse::<usize>().ok());
+                if want == Some(face) {
+                    let step_want = crate::debug_flags::value("PREDCSTEP")
+                        .and_then(|s| s.parse::<usize>().ok());
+                    let dump_detail = step_want == Some(i + 1) || step_want == Some(i);
+                    let mut tris: Vec<[i32; 3]> = self
+                        .mesh_data
+                        .elements_of_domain()
+                        .iter()
+                        .map(|&tid| {
+                            let e = self.mesh_data.element(tid);
+                            let n = self.mesh_data.element_nodes(&e);
+                            let mut a = [n[0], n[1], n[2]];
+                            a.sort_unstable();
+                            a
+                        })
+                        .collect();
+                    tris.sort_unstable();
+                    let mut fp: u64 = 0xcbf29ce484222325;
+                    for t in &tris {
+                        for &n in t {
+                            fp ^= n as u64;
+                            fp = fp.wrapping_mul(0x100000001b3);
+                        }
+                        fp ^= 0xff;
+                        fp = fp.wrapping_mul(0x100000001b3);
+                    }
+                    eprintln!(
+                        "PREDCDUMP INS f={} k={} v={} tri={} shot={} domain={} fp={:016x}",
+                        face,
+                        i + 1,
+                        vertex_idx,
+                        triangle_id,
+                        n_shot,
+                        tris.len(),
+                        fp
+                    );
+                    if dump_detail {
+                        for t in &tris {
+                            eprintln!("PREDCDUMP INS T {} {} {}", t[0], t[1], t[2]);
+                        }
                     }
                 }
             }

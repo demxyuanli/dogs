@@ -18,6 +18,8 @@ use crate::iterator::cumulated_children;
 use crate::shape::{Edge, Face, TopoShape};
 use crate::tgeometry::GeometryRegistry;
 use crate::topo_tools::{faces_of, is_same};
+use crate::ub_tree::{UbSelector, UbTree, UbTreeFiller};
+use occt_core::bnd::BndBox;
 use std::collections::HashMap;
 
 mod other_segment;
@@ -52,6 +54,13 @@ pub struct SolidExplorer {
     /// keyed by the face TShape (`GeometryRegistry::shape_key`). Rebound by
     /// `OtherSegment` (`cxx:537-542`).
     inters: HashMap<usize, FaceIntersector>,
+    /// `myTree` (`Init`, `cxx:970-982`): a `NCollection_UBTree<int, Bnd_Box>`
+    /// over `myMapEV`, one box per entry (`BRepBndLib::Add`), inserted through
+    /// `NCollection_UBTreeFiller`. `BRepClass3d_SClassifier::Perform`
+    /// selects over it (`cxx:215-236`) instead of scanning `myMapEV`, and its
+    /// `Reject` (`BRepClass3d_BndBoxTree.hxx:44`, `:86`) drops every entry the
+    /// point / line cannot reach.
+    tree: UbTree,
     /// `myParamOnEdge` (`InitShape`, `cxx:905`); updated by the `OtherSegment`
     /// retry ladder (`cxx:700-784`).
     param_on_edge: f64,
@@ -70,12 +79,24 @@ impl SolidExplorer {
                 FaceIntersector::new(f.clone(), CONFUSION, true, false),
             );
         }
+        // `cxx:970-982`: one box per `myMapEV` entry (`BRepBndLib::Add` with
+        // its default `useTriangulation = true`), inserted through the filler
+        // so the tree shape matches OCCT's `mt19937`-shuffled order.
+        let mut filler = UbTreeFiller::new();
+        for (i, ev) in map_ev.iter().enumerate() {
+            let mut bnd = BndBox::new();
+            crate::brep_bnd_lib::add(ev, &mut bnd, true);
+            filler.add(i, bnd);
+        }
+        let mut tree = UbTree::new();
+        filler.fill(&mut tree);
         Self {
             shape,
             faces,
             map_ev,
             first_face: 0,
             inters,
+            tree,
             param_on_edge: PARAM_ON_EDGE_INIT,
         }
     }
@@ -83,6 +104,12 @@ impl SolidExplorer {
     /// The ON-test edge/vertex list (see [`SolidExplorer::map_ev`]).
     pub fn map_ev(&self) -> &[TopoShape] {
         &self.map_ev
+    }
+
+    /// `myTree` (`cxx:970-982`): the `myMapEV` box tree the classifier
+    /// selects over (`BRepClass3d_SClassifier.cxx:223`, `:306`).
+    pub(crate) fn tree(&self) -> &UbTree {
+        &self.tree
     }
 
     /// `BRepClass3d_SolidExplorer::Init` (`cxx:930-982`): walk the shape's
@@ -150,22 +177,51 @@ impl SolidExplorer {
     }
 }
 
-/// `BRepClass3d_SClassifier::Perform` (`cxx:217-227`): a query point within
-/// tolerance of a vertex or edge of `map_ev` — the explorer's `myMapEV` — is ON.
-/// The list is built by [`SolidExplorer::edge_vertex_map`], which skips internal
-/// children exactly as `BRepClass3d_SolidExplorer::Init` does.
-fn map_ev_accepts_point(map_ev: &[TopoShape], p: &GpPnt) -> bool {
-    map_ev.iter().any(|s| {
-        if s.is_vertex() {
-            let v = crate::shape::Vertex(s.clone());
-            let t = BRepTool::vertex_tolerance(&v);
-            BRepTool::vertex_point(&v).square_distance(p) < t * t
-        } else if s.is_edge() {
-            edge_accepts_point(&Edge(s.clone()), p)
-        } else {
-            false
+/// `BRepClass3d_BndBoxTreeSelectorPoint` (`BRepClass3d_BndBoxTree.cxx:25-71`):
+/// the ON test of `BRepClass3d_SClassifier::Perform` (`cxx:217-227`), driven by
+/// `myTree` instead of a scan over `myMapEV`. `Reject` is the inherited
+/// `Bnd_Box::IsOut(gp_Pnt)` (`hxx:44`), `Accept` is the edge / vertex
+/// interference, and the selector sets `myStop` on the first hit, so `Select`
+/// can stop early.
+struct PointSelector<'a> {
+    map_ev: &'a [TopoShape],
+    point: &'a GpPnt,
+    stop: bool,
+}
+
+impl UbSelector<()> for PointSelector<'_> {
+    fn reject(&self, bnd: &BndBox) -> bool {
+        bnd.is_out(self.point)
+    }
+
+    fn accept(&mut self, obj: usize, _: &()) -> bool {
+        let Some(s) = self.map_ev.get(obj) else {
+            return false;
+        };
+        if map_ev_accepts_point_one(s, self.point) {
+            self.stop = true;
+            return true;
         }
-    })
+        false
+    }
+
+    fn stop(&self) -> bool {
+        self.stop
+    }
+}
+
+/// One `Accept` body of `BRepClass3d_BndBoxTreeSelectorPoint::Accept`
+/// (`cxx:37-68`): vertex / point distance or edge / point `Extrema_ExtPC`.
+fn map_ev_accepts_point_one(s: &TopoShape, p: &GpPnt) -> bool {
+    if s.is_vertex() {
+        let v = crate::shape::Vertex(s.clone());
+        let t = BRepTool::vertex_tolerance(&v);
+        BRepTool::vertex_point(&v).square_distance(p) < t * t
+    } else if s.is_edge() {
+        edge_accepts_point(&Edge(s.clone()), p)
+    } else {
+        false
+    }
 }
 
 /// Edge branch of `BRepClass3d_BndBoxTreeSelectorPoint::Accept`: any
@@ -210,7 +266,8 @@ impl SClassifier {
             self.state = FaceState::In;
             return;
         }
-        if map_ev_accepts_point(expl.map_ev(), p) {
+        // `SelsVE = aTree.Select(aSelectorPoint)` (`cxx:223-227`).
+        if expl.map_ev_selects_point(p) {
             self.state = FaceState::On;
             return;
         }

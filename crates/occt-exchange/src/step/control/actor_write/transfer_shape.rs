@@ -312,7 +312,7 @@ pub(crate) fn transfer_shape(
         shape_rep = shape_rep_with_context(
             (*shape_rep).clone(),
             item_seq.clone(),
-            actor.geom_rep_context(),
+            actor.geom_rep_context(tol),
         );
     }
 

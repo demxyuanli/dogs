@@ -99,9 +99,13 @@ impl GpAx2 {
 
     /// New coordinate system. X direction is orthogonalized via CrossCross.
     /// Returns Err if Z and X are parallel.
+    ///
+    /// `gp_Ax2(P, N, Vx)` (`gp_Ax2.hxx:73-81`): `X = N ^ (Vx ^ N)` and then
+    /// `Y = N ^ X`, in that order — the X direction is normalized once, on the
+    /// triple product itself.
     pub fn new(origin: GpPnt, z_dir: GpDir, x_dir: GpDir) -> Result<Self, &'static str> {
-        let ydir = z_dir.crossed(&x_dir)?;
-        let xdir = ydir.crossed(&z_dir)?;
+        let xdir = z_dir.cross_cross(&x_dir)?;
+        let ydir = z_dir.crossed(&xdir)?;
         Ok(Self {
             axis: GpAx1::new(origin, z_dir),
             vxdir: xdir,

@@ -185,12 +185,24 @@ int main(int argc, char** argv)
   const bool         isIges =
     (aReadPath.size() >= 5 && aReadPath.compare(aReadPath.size() - 5, 5, ".iges") == 0)
     || (aReadPath.size() >= 4 && aReadPath.compare(aReadPath.size() - 4, 4, ".igs") == 0);
+  // ASCII `BRepTools` file. `.tri.brep` shares the suffix.
+  const bool isBrep =
+    aReadPath.size() >= 5 && aReadPath.compare(aReadPath.size() - 5, 5, ".brep") == 0;
 
   TopoDS_Shape aShape;
   // Declared for the STEP-only modes below (`--faceids`, `--entities`, ...); the
-  // IGES branch leaves it default-constructed, so those modes remain STEP-only.
+  // IGES and BREP branches leave it default-constructed, so those modes remain STEP-only.
   STEPControl_Reader aReader;
-  if (isIges)
+  if (isBrep)
+  {
+    BRep_Builder aBuilder;
+    if (!BRepTools::Read(aShape, argv[1], aBuilder))
+    {
+      std::cerr << "read failed: " << argv[1] << "\n";
+      return 3;
+    }
+  }
+  else if (isIges)
   {
     IGESControl_Controller::Init();
     IGESControl_Reader aIgesReader;
@@ -285,6 +297,15 @@ int main(int argc, char** argv)
   if (aShape.IsNull())
   {
     std::cerr << "null shape\n";
+    for (int i = 2; i + 1 < argc; ++i)
+    {
+      if (std::string(argv[i]) == "--record")
+      {
+        const double aDefl = (i + 2 < argc) ? std::atof(argv[i + 2]) : 0.1;
+        const double anAng = (i + 3 < argc) ? std::atof(argv[i + 3]) : 0.5;
+        return write_absent_record("read", argv[1], argv[i + 1], aDefl, anAng);
+      }
+    }
     return 4;
   }
   // Zero-argument mode: dispatched before the `i + 1 < argc` loop below, which
@@ -300,6 +321,22 @@ int main(int argc, char** argv)
     if (std::string(argv[i]) == "--statusdump")
     {
       return runStatusDump(aShape);
+    }
+    // Per-wire face-context sub-checks (`BRepCheck_Wire::InContext`).
+    if (std::string(argv[i]) == "--wirechecks")
+    {
+      return runWireChecks(aShape);
+    }
+    // `--facepc x0 y0 z0 x1 y1 z1 [tol]`: pcurves of the face with that bbox.
+    if (std::string(argv[i]) == "--facepc" && i + 6 < argc)
+    {
+      double aBox[6] = {0, 0, 0, 0, 0, 0};
+      for (int k = 0; k < 6; ++k)
+      {
+        aBox[k] = std::atof(argv[i + 1 + k]);
+      }
+      const double aTol = (i + 7 < argc) ? std::atof(argv[i + 7]) : 1.0e-6;
+      return runFacePc(aShape, aBox, aTol);
     }
     // Vertex identity census (shared junction versus split junction).
     if (std::string(argv[i]) == "--vertexrep")
@@ -319,6 +356,18 @@ int main(int argc, char** argv)
       const double aDefl  = (i + 2 < argc) ? std::atof(argv[i + 2]) : 0.1;
       const double anAng  = (i + 3 < argc) ? std::atof(argv[i + 3]) : 0.5;
       return runRecord(aShape, argv[1], argv[i + 1], aDefl, anAng);
+    }
+    if (std::string(argv[i]) == "--fstat")
+    {
+      const double aDefl = (i + 1 < argc) ? std::atof(argv[i + 1]) : 0.1;
+      const double anAng = (i + 2 < argc) ? std::atof(argv[i + 2]) : 0.5;
+      return runFaceMeshStats(aShape, aDefl, anAng);
+    }
+    if (std::string(argv[i]) == "--edgeall")
+    {
+      const double aDefl = (i + 1 < argc) ? std::atof(argv[i + 1]) : 0.1;
+      const double anAng = (i + 2 < argc) ? std::atof(argv[i + 2]) : 0.5;
+      return runFaceEdgesAll(aShape, aDefl, anAng);
     }
     if (std::string(argv[i]) == "--record-rt" && i + 3 < argc)    {
       const double aDefl = (i + 4 < argc) ? std::atof(argv[i + 4]) : 0.1;

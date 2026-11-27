@@ -68,6 +68,7 @@ pub mod brep_top_adaptor_topol_tool;
 pub mod wireframe;
 pub mod shape_mesh;
 pub mod bbox_from_geometry;
+pub mod ub_tree;
 pub mod face_face;
 pub mod edge_split;
 pub mod shell_check;

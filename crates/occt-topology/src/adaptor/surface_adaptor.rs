@@ -339,13 +339,15 @@ impl SurfaceAdaptor {
         }
     }
 
-    /// `Adaptor3d_Surface::NbUKnots()` (`GeomAdaptor_Surface.cxx:2095-2105`).
+    /// `Adaptor3d_Surface::NbUKnots()` (`GeomAdaptor_Surface.cxx:2095-2105`):
+    /// `Geom_BSplineSurface::NbUKnots()`, the length of the `UKnots()` window
+    /// (the flat `Knots()` sequence carries extra wrap knots when periodic).
     pub fn nb_u_knots(&self) -> Option<i32> {
         let s = self.surface.as_ref()?;
         match self.kind {
-            GeomAbsSurfaceType::BSplineSurface => {
-                distinct_knot_count(s.bspline_surface_uknots()?)
-            }
+            GeomAbsSurfaceType::BSplineSurface => s
+                .bspline_surface_uknots_window()
+                .map(|k| k.len() as i32),
             GeomAbsSurfaceType::SurfaceOfExtrusion => {
                 s.extrusion_basis_curve().and_then(|c| curve_nb_knots(c.as_ref()))
             }
@@ -353,12 +355,13 @@ impl SurfaceAdaptor {
         }
     }
 
-    /// `Adaptor3d_Surface::NbVKnots()` (`GeomAdaptor_Surface.cxx:2111-2118`).
+    /// `Adaptor3d_Surface::NbVKnots()` (`GeomAdaptor_Surface.cxx:2111-2118`);
+    /// see [`Self::nb_u_knots`].
     pub fn nb_v_knots(&self) -> Option<i32> {
         let s = self.surface.as_ref()?;
         match self.kind {
             GeomAbsSurfaceType::BSplineSurface => {
-                distinct_knot_count(s.bspline_surface_vknots()?)
+                s.bspline_surface_vknots_window().map(|k| k.len() as i32)
             }
             _ => None,
         }

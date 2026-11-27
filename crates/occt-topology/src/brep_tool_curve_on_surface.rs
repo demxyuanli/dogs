@@ -138,6 +138,19 @@ pub fn curve_on_plane(edge: &Edge, face: &Face) -> Option<(Arc<dyn Curve2d>, f64
     }
     // `cxx:469-485`: ProjectOnPlane(KeepParam=true) then ProjectedCurve; the
     // geometry helper unwraps a resulting 2d TrimmedCurve to its basis.
-    let pc = occt_geom::projlib_project_on_plane::curve_on_plane(c3d.as_ref(), surf.as_ref())?;
+    //
+    // A near-perpendicular conic has no analytic projection: OCCT's
+    // `ProjLib_ProjectOnPlane` switches to `PerformApprox` over the trimmed
+    // curve (`cxx:663-669`, `:773-781`), whose knots are the edge's own range.
+    // The analytic helper answers `None` there, so the trim-aware arm runs.
+    let pc = occt_geom::projlib_project_on_plane::curve_on_plane(c3d.as_ref(), surf.as_ref())
+        .or_else(|| {
+            occt_geom::projlib_project_on_plane::curve_on_plane_trimmed(
+                c3d.as_ref(),
+                surf.as_ref(),
+                f,
+                l,
+            )
+        })?;
     Some((pc, first, last))
 }

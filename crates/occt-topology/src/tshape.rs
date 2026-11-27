@@ -767,6 +767,18 @@ impl EdgePcurves {
         } else {
             return;
         };
+        if std::env::var_os("OCC_PCRANGE_TAG").is_some() {
+            let two_pi = std::f64::consts::TAU;
+            let off = (f - std::f64::consts::FRAC_PI_6).rem_euclid(two_pi);
+            if ((off < 1e-6 || two_pi - off < 1e-6)
+                && (f - std::f64::consts::FRAC_PI_6).abs() >= 1e-9)
+            {
+                eprintln!(
+                    "PCRANGE-INIT face_key={face_key} first={f:.17e} last={l:.17e}\n{}",
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+        }
         self.ranges.insert(face_key, (f, l));
     }
 

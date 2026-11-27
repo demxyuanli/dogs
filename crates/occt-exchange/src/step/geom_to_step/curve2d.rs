@@ -8,6 +8,7 @@ use occt_geom2d::curve::Curve2d;
 use occt_geom2d::geom2d_convert::{curve_to_bspline_curve_bspl, DEFAULT_PARAMETERISATION};
 
 use super::super::control::actor_write::helpers::StepGeomItem;
+use super::super::step_real;
 use super::super::control::write_params::StepDataFactors;
 use super::cartesian_point::MakeCartesianPoint;
 use super::direction::MakeDirection;
@@ -194,7 +195,7 @@ impl MakeCurve2d {
             "({})",
             knots
                 .iter()
-                .map(|k| format_real(*k))
+                .map(|k| step_real(*k))
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -221,7 +222,7 @@ impl MakeCurve2d {
                 let weights = format!(
                     "({})",
                     w.iter()
-                        .map(|wi| format_real(*wi))
+                        .map(|wi| step_real(*wi))
                         .collect::<Vec<_>>()
                         .join(",")
                 );
@@ -278,17 +279,6 @@ fn knot_spec_token(d: occt_core::kernel::geomabs::BSplKnotDistribution) -> &'sta
         D::QuasiUniform => ".QUASI_UNIFORM_KNOTS.",
         D::PiecewiseBezier => ".PIECEWISE_BEZIER_KNOTS.",
     }
-}
-
-fn format_real(v: f64) -> String {
-    if v == 0.0 {
-        return "0.".into();
-    }
-    let mut s = format!("{v}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        s.push('.');
-    }
-    s
 }
 
 /// `PCURVE` + `DEFINITIONAL_REPRESENTATION` + 2D geom context

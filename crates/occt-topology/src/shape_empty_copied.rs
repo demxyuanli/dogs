@@ -77,6 +77,9 @@ pub fn copy_edge_geom(dst: &TopoShape, src: &TopoShape) {
         d.regularities = c.regularities;
     }
     if let Some(p) = pcs {
+        for (_, v) in p.ranges.iter() {
+            crate::tgeometry::tag_edge_pcurve_range_shift("empty_copied", &dst, v.0, v.1);
+        }
         *ts.edge_pcurves_mut() = p;
     }
 }

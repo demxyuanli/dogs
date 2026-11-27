@@ -71,13 +71,30 @@ impl FaceGauss {
             }
         }
 
-        // UV bounds from the pcurves (BRepTools::UVBounds).
+        // UV bounds from the pcurves (`BRepTools::UVBounds`).
+        //
+        // `BRepGProp_Face::Load(const TopoDS_Face&)` restricts the
+        // `BRepAdaptor_Surface` to `BRepTools::UVBounds(F)`
+        // (`BRepAdaptor_Surface.cxx:56-81`), and `BRepGProp_Gauss::Compute`
+        // clamps the boundary U/V into those bounds
+        // (`BRepGProp_Gauss.cxx:1265-1267`, `:1276`). The box therefore has to
+        // be the **exact** box of the faces' p-curves
+        // (`BRepTools::AddUVBounds` -> `BndLib_Add2dCurve::Add`,
+        // `BRepTools.cxx:184`), not a sampled one: a 17-point sample of a
+        // circular p-curve box is short by ~0.23 in u/v on a3n00 face 9, and
+        // the Vinert clamp then truncates the lens tip (VOLUME 2.230722e6 vs
+        // OCCT 2.230754e6).
         let (u1, u2, v1, v2) = if natural {
             let (a, b) = surface.u_range();
             let (c, d) = surface.v_range();
             (a, b, c, d)
         } else {
-            uv_bounds(surface.as_ref(), &arcs)
+            let (a, b, c, d) = crate::brep_tools::uv_bounds(face);
+            if a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && b > a && d > c {
+                (a, b, c, d)
+            } else {
+                uv_bounds(surface.as_ref(), &arcs)
+            }
         };
 
         Ok(Self { surface, kind, is_reversed, natural, u1, u2, v1, v2, arcs, has_repeated_edges: has_repeated })
@@ -118,78 +135,188 @@ impl FaceGauss {
         (p, n)
     }
 
-    /// Number of Gauss points for the U direction of the face.
+    /// `BRepGProp_Face::UIntegrationOrder` (`BRepGProp_Face.cxx:39-71`).
+    ///
+    /// `NbUKnots()` is `Geom_BSplineSurface::UKnots()`'s length
+    /// ([`Surface::bspline_surface_uknots_window`]), not the distinct values of
+    /// the flat `Knots()` sequence: for a periodic direction the flat sequence
+    /// carries two wrap knots the window excludes.
     pub(in crate::brep_gprop_full) fn u_integration_order(&self) -> usize {
-        match self.kind {
-            SurfKind::Plane => 8,
-            _ => 18,
-        }
+        let nu = match self.kind {
+            SurfKind::Plane => 4usize,
+            SurfKind::Bezier => (self.surface.u_degree() as usize).saturating_add(1).max(4),
+            SurfKind::BSpline => {
+                let a = (self.surface.u_degree() as usize).saturating_add(1);
+                let b = self
+                    .surface
+                    .bspline_surface_uknots_window()
+                    .map_or(0, |k| k.len())
+                    .saturating_sub(1)
+                    .max(1);
+                (a * b).max(4)
+            }
+            _ => 9,
+        };
+        // OCCT returns the unclamped order; `BRepGProp_Gauss::Compute` then
+        // applies `min(..., GaussPointsMax())` (`cxx:1139` / `:1243`).
+        (2 * nu).max(8).min(GPM)
     }
 
-    /// Number of Gauss points for the V direction of the face.
+    /// `BRepGProp_Face::VIntegrationOrder` (`BRepGProp_Face.cxx:75-107`).
     pub(in crate::brep_gprop_full) fn v_integration_order(&self) -> usize {
-        match self.kind {
-            SurfKind::Plane => 8,
-            _ => 18,
-        }
+        let nv = match self.kind {
+            SurfKind::Plane => 4usize,
+            SurfKind::Bezier => (self.surface.v_degree() as usize).saturating_add(1).max(4),
+            SurfKind::BSpline => {
+                let a = (self.surface.v_degree() as usize).saturating_add(1);
+                let b = self
+                    .surface
+                    .bspline_surface_vknots_window()
+                    .map_or(0, |k| k.len())
+                    .saturating_sub(1)
+                    .max(1);
+                (a * b).max(4)
+            }
+            _ => 9,
+        };
+        (2 * nv).max(8).min(GPM)
     }
 
-    /// Number of Gauss points along a boundary arc.
+    /// `BRepGProp_Face::IntegrationOrder` (`BRepGProp_Face.cxx:111-149`):
+    /// `max(4, 2 * N)` with `N` from the 2D adaptor type. BSpline is
+    /// `(Degree+1)*(NbKnots-1)`, not a flat 9 — that was under-integrating
+    /// STEP pcurves (screw torus edges: deg 3, 29/51 knots → OCCT NbC = 61).
     pub(in crate::brep_gprop_full) fn arc_integration_order(&self, arc: &BoundaryArc) -> usize {
-        match arc.kind {
-            ArcKind::Line => 4,
-            ArcKind::Circle | ArcKind::Other => 18,
-        }
+        let n = match &arc.geom {
+            ArcGeom::Pcurve(pc) => {
+                if pc.gp_lin2d().is_some() {
+                    2
+                } else if pc.gp_circ2d().is_some()
+                    || pc.gp_elips2d().is_some()
+                    || pc.gp_hypr2d().is_some()
+                    || pc.gp_parab2d().is_some()
+                {
+                    9
+                } else if let Some(deg) = pc.bspline_degree() {
+                    // `NbKnots()` is the distinct-knot count (`Geom2d_BSplineCurve.cxx:598`),
+                    // not the flat knot sequence length.
+                    let nk = pc
+                        .bspline_distinct_knots_mults()
+                        .map(|(k, _)| k.len())
+                        .or_else(|| pc.bspline_knots2d().map(|k| k.len()))
+                        .unwrap_or(2);
+                    let b = nk.saturating_sub(1);
+                    (deg + 1) * b.max(1)
+                } else {
+                    match arc.kind {
+                        ArcKind::Line => 2,
+                        ArcKind::Circle | ArcKind::Other => 9,
+                    }
+                }
+            }
+            ArcGeom::Curve3d(c, _) => {
+                if let (Some(deg), Some(knots)) = (c.nurbs_degree(), c.bspline_knots()) {
+                    let b = knots.len().saturating_sub(1);
+                    (deg + 1) * b.max(1)
+                } else {
+                    match arc.kind {
+                        ArcKind::Line => 2,
+                        ArcKind::Circle | ArcKind::Other => 9,
+                    }
+                }
+            }
+        };
+        (4usize).max(2 * n).min(GPM)
     }
 
-    /// Surface integration order for the adaptive Gauss (SIntOrder).
+    /// `BRepGProp_Face::SIntOrder` (`BRepGProp_Face.cxx:229-269`).
     pub(in crate::brep_gprop_full) fn s_int_order(&self, eps: f64) -> usize {
         let (nu, nv) = match self.kind {
             SurfKind::Plane => (1, 1),
             SurfKind::Cylinder | SurfKind::Cone => (2, 1),
             SurfKind::Sphere | SurfKind::Torus | SurfKind::Other => (2, 2),
+            SurfKind::Bezier | SurfKind::BSpline => (
+                self.surface.u_degree().max(0) as usize,
+                self.surface.v_degree().max(0) as usize,
+            ),
         };
         let sc = s_coeff(eps);
         let n = ((sc * (nu.max(nv) + 1) as f64).ceil() as usize).clamp(1, GPM);
         n
     }
 
-    /// Number of U subintervals (SUIntSubs).
+    /// `BRepGProp_Face::SUIntSubs` (`BRepGProp_Face.cxx:273-304`): `N - 1`.
     #[allow(dead_code)]
     pub(in crate::brep_gprop_full) fn s_u_int_subs(&self) -> usize {
-        match self.kind {
-            SurfKind::Plane => 1,
-            SurfKind::Cylinder | SurfKind::Cone | SurfKind::Sphere | SurfKind::Torus => 3,
-            SurfKind::Other => 1,
-        }
+        let n = match self.kind {
+            SurfKind::Plane | SurfKind::Bezier | SurfKind::Other => 2,
+            SurfKind::Cylinder | SurfKind::Cone | SurfKind::Sphere | SurfKind::Torus => 4,
+            SurfKind::BSpline => self
+                .surface
+                .bspline_surface_uknots_window()
+                .map_or(0, |k| k.len())
+                .max(2),
+        };
+        n.saturating_sub(1).max(1)
     }
 
-    /// Number of V subintervals (SVIntSubs).
+    /// `BRepGProp_Face::SVIntSubs` (`BRepGProp_Face.cxx:308-339`): `N - 1`.
     #[allow(dead_code)]
     pub(in crate::brep_gprop_full) fn s_v_int_subs(&self) -> usize {
-        match self.kind {
-            SurfKind::Plane | SurfKind::Cylinder | SurfKind::Cone => 1,
-            SurfKind::Sphere => 2,
-            SurfKind::Torus => 3,
-            SurfKind::Other => 1,
-        }
+        let n = match self.kind {
+            SurfKind::Plane | SurfKind::Cylinder | SurfKind::Cone | SurfKind::Bezier | SurfKind::Other => {
+                2
+            }
+            SurfKind::Sphere => 3,
+            SurfKind::Torus => 4,
+            SurfKind::BSpline => self
+                .surface
+                .bspline_surface_vknots_window()
+                .map_or(0, |k| k.len())
+                .max(2),
+        };
+        n.saturating_sub(1).max(1)
     }
 
-    /// U knot values (UKnots).
+    /// `BRepGProp_Face::UKnots` (`BRepGProp_Face.cxx:343-374`).
     pub(in crate::brep_gprop_full) fn u_knots(&self) -> Vec<f64> {
         match self.kind {
             SurfKind::Cylinder | SurfKind::Cone | SurfKind::Sphere | SurfKind::Torus => {
                 vec![0.0, 2.0 * PI / 3.0, 4.0 * PI / 3.0, 2.0 * PI]
             }
+            SurfKind::BSpline => {
+                let dk = self
+                    .surface
+                    .bspline_surface_uknots_window()
+                    .map(<[f64]>::to_vec)
+                    .unwrap_or_default();
+                if dk.len() >= 2 {
+                    dk
+                } else {
+                    vec![self.u1, self.u2]
+                }
+            }
             _ => vec![self.u1, self.u2],
         }
     }
 
-    /// V knot values (VKnots).
+    /// `BRepGProp_Face::VKnots` (`BRepGProp_Face.cxx:378-409`).
     pub(in crate::brep_gprop_full) fn v_knots(&self) -> Vec<f64> {
         match self.kind {
             SurfKind::Sphere => vec![-PI / 2.0, 0.0, PI / 2.0],
             SurfKind::Torus => vec![0.0, 2.0 * PI / 3.0, 4.0 * PI / 3.0, 2.0 * PI],
+            SurfKind::BSpline => {
+                let dk = self
+                    .surface
+                    .bspline_surface_vknots_window()
+                    .map(<[f64]>::to_vec)
+                    .unwrap_or_default();
+                if dk.len() >= 2 {
+                    dk
+                } else {
+                    vec![self.v1, self.v2]
+                }
+            }
             _ => vec![self.v1, self.v2],
         }
     }
@@ -254,4 +381,23 @@ impl FaceGauss {
             -1.0
         }
     }
+}
+
+/// `Geom_BSplineSurface::NbUKnots` / `NbVKnots`: distinct values in the flat
+/// knot sequence exposed by `bspline_surface_u/vknots`.
+fn distinct_knot_count(flat: Option<&[f64]>) -> usize {
+    distinct_knots(flat).len()
+}
+
+fn distinct_knots(flat: Option<&[f64]>) -> Vec<f64> {
+    let Some(flat) = flat else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for &k in flat {
+        if out.last().is_none_or(|p| *p != k) {
+            out.push(k);
+        }
+    }
+    out
 }

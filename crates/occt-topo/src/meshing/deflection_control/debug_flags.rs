@@ -242,10 +242,34 @@ impl DelaunayDeflectionControlMeshAlgo {
             if ids.is_empty() {
                 break;
             }
+            // TEMP DOMORDER: the bucket order of `ElementsOfDomain` is what fixes
+            // the control-node sequence (`BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx:102-107`).
+            if dc_dbg {
+                let head: Vec<i32> = ids.iter().copied().take(12).collect();
+                eprintln!(
+                    "DCDBG dom pass={} n={} head={:?} max={}",
+                    pass + 1,
+                    ids.len(),
+                    head,
+                    ids.iter().copied().max().unwrap_or(0)
+                );
+            }
 
             for id in &ids {
+                let before = self.control_nodes.len();
                 let triangle = mesh.triangle(*id);
                 self.split_triangle_geometry(mesh, surface, &triangle);
+                // TEMP DCDBGTRIC: per-triangle control-node contribution, to be
+                // lined up with the probe's `OCCTCTRLTRI` sequence.
+                if dc_dbg && self.control_nodes.len() != before {
+                    eprintln!(
+                        "DCDBGTRIC P{} {} {} {}",
+                        pass + 1,
+                        id,
+                        before,
+                        self.control_nodes.len()
+                    );
+                }
             }
 
             if self.control_nodes.is_empty() {
@@ -381,7 +405,10 @@ impl DelaunayDeflectionControlMeshAlgo {
                 .point_2d
                 .added(&nodes_info[1].point_2d)
                 .added(&nodes_info[2].point_2d)
-                .multiplied_scalar(1.0 / 3.0);
+                // `hxx:221-222` divides by `3.`; multiplying by `1./3.` lands one
+                // ulp away often enough to flip the Delaunay tie-break on the
+                // regular surface-node grid.
+                .divided(3.0);
             if self.use_point(
                 mesh,
                 surface,

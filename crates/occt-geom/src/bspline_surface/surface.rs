@@ -267,6 +267,10 @@ impl Surface for GeomBSplineSurface {
 
     fn bspline_surface_vknots(&self) -> Option<&[f64]> { Some(&self.knots_v) }
 
+    fn bspline_surface_uknots_window(&self) -> Option<&[f64]> { Some(&self.uknots) }
+
+    fn bspline_surface_vknots_window(&self) -> Option<&[f64]> { Some(&self.vknots) }
+
     fn bspline_surface_weights(&self) -> Option<&[Vec<f64>]> { self.weights.as_deref() }
 
     fn bspline_rational_flags(&self) -> Option<(bool, bool)> { Some(self.occt_rational_flags()) }

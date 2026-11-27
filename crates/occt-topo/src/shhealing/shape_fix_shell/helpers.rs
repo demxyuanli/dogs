@@ -228,3 +228,18 @@ pub(super) fn shell_face_count(shell: &TopoShape) -> (usize, Option<TopoShape>) 
     (num, last)
 }
 
+/// First child of `nshell` (`TopoDS_Iterator(nshell, false).Value()`,
+/// `ShapeFix_Shell.cxx:577-578`): the face the single-face shell rollback
+/// moves back to the unconnected sequence.
+pub(super) fn shell_first_face(shell: &TopoShape) -> Option<TopoShape> {
+    let children = shell
+        .tshape
+        .read()
+        .expect("poisoned TShape lock")
+        .children
+        .clone();
+    children
+        .into_iter()
+        .find(|c| c.shape_type() == ShapeType::Face)
+}
+

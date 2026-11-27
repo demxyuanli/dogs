@@ -325,11 +325,38 @@ pub fn map_shapes_and_unique_ancestors_into(
     }
 }
 
-/// Per-type occurrence counts (distinct shapes), root included.
+/// Per-type occurrence counts (distinct shapes), root included. Mirrors
+/// `TopExp::MapShapes` per type, including its stop-at-match rule for
+/// `COMPOUND`.
 pub fn shape_counts(shape: &TopoShape) -> HashMap<ShapeType, usize> {
+    // `TopExp::MapShapes(S, T, M)` is `TopExp_Explorer(S, T)` feeding an
+    // `IndexedMap` (`TopExp.cxx:35-45`), so the count per type is the number of
+    // *distinct* (`IsSame`) occurrences the explorer yields. The explorer stops
+    // at a node whose type matches `ToFind` instead of descending into it
+    // (`TopExp_Explorer.cxx:135-146`), which for `T = COMPOUND` yields the root
+    // compound and nothing nested inside it - a compound can only be a child of
+    // another compound, so `C` is 1 when the root is a compound and 0 otherwise.
+    // A plain sub-tree walk would count nested compounds and disagree with the
+    // reference census.
     let mut out = HashMap::new();
-    for s in all_subshapes(shape) {
-        *out.entry(s.shape_type()).or_insert(0) += 1;
+    for &t in &[
+        ShapeType::Vertex,
+        ShapeType::Edge,
+        ShapeType::Wire,
+        ShapeType::Face,
+        ShapeType::Shell,
+        ShapeType::Solid,
+        ShapeType::CompSolid,
+        ShapeType::Compound,
+    ] {
+        let mut seen = HashSet::new();
+        let mut n = 0usize;
+        for s in explorer_shapes(shape, t) {
+            if seen.insert(shape_map_key(&s)) {
+                n += 1;
+            }
+        }
+        out.insert(t, n);
     }
     out
 }

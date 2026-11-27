@@ -58,6 +58,7 @@ impl Curve2d for Geom2dEllipse {
     fn continuity(&self) -> u8 { 6 }
     /// `Geom2dAdaptor_Curve::Ellipse` (Geom2dAdaptor_Curve.cxx:100-104).
     fn gp_elips2d(&self) -> Option<occt_core::gp::GpElips2d> { Some(self.pos.clone()) }
+    fn is_geom2d_ellipse(&self) -> bool { true }
     fn clone_dyn(&self) -> Box<dyn crate::curve::Curve2d> { Box::new(self.clone()) }
     fn transform(&mut self, t: &GpTrsf2d) { self.pos.transform(t); }
     /// `Geom2d_Conic::Reverse` (`Geom2d_Conic.cxx:23-28`): only the Y direction

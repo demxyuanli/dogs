@@ -107,6 +107,12 @@ pub trait Curve2d: Send + Sync {
         false
     }
 
+    /// `STANDARD_TYPE(Geom2d_Ellipse)` — exact type, same rule as
+    /// [`Curve2d::is_geom2d_circle`].
+    fn is_geom2d_ellipse(&self) -> bool {
+        false
+    }
+
     /// `STANDARD_TYPE(Geom2d_BezierCurve)`.
     fn is_bezier2d(&self) -> bool {
         false

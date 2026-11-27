@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use occt_core::gp::{
-    GpAx1, GpAx2d, GpAx22d, GpAx3, GpCirc2d, GpDir, GpDir2d, GpElips2d, GpPln, GpPnt, GpPnt2d,
-    GpVec, GpVec2d,
+    GpAx1, GpAx2, GpAx2d, GpAx22d, GpAx3, GpCirc2d, GpDir, GpDir2d, GpElips2d, GpPln, GpPnt,
+    GpPnt2d, GpVec, GpVec2d,
 };
 use occt_geom2d::curve::Curve2d;
 use occt_geom2d::{
@@ -136,6 +136,83 @@ pub fn curve_on_plane(curve: &dyn Curve, surf: &dyn Surface) -> Option<Arc<dyn C
     project_curve_on_plane(curve, &pln)
 }
 
+/// `BRep_Tool::CurveOnPlane` with the edge trim (`BRep_Tool.cxx:464-479`):
+/// the projector sees `Geom_TrimmedCurve(C3D, First, Last)`, exactly like
+/// `cxx:469`'s `aTrimmedCurve`. The trim matters only on the arms that
+/// approximate (`ProjLib_ProjectOnPlane.cxx:773-781` `PerformApprox` over
+/// `myCurve`, i.e. the trimmed adaptor): there the resulting knots are the
+/// edge's own `[First, Last]`, not the basis curve's domain.
+pub fn curve_on_plane_trimmed(
+    curve: &dyn Curve,
+    surf: &dyn Surface,
+    first: f64,
+    last: f64,
+) -> Option<Arc<dyn Curve2d>> {
+    let pln = pln_from_surface(surf)?;
+    let dir = pln.position().direction();
+    // `cxx:469`: `Geom_TrimmedCurve(C3D, First, Last)` evaluated in the basis
+    // curve's parameters, exactly like `Geom_TrimmedCurve`.
+    let trimmed: Arc<dyn Curve> = Arc::new(crate::trimmed::GeomTrimmedCurveBasis::new(
+        Arc::from(curve.clone_dyn()),
+        first,
+        last,
+    ));
+    let mut proj =
+        crate::projlib::ProjectOnPlane::from_plane_dir(pln.position(), dir);
+    proj.load(Arc::clone(&trimmed), occt_core::precision::APPROXIMATION, true);
+    let gc: Arc<dyn Curve> = Arc::clone(proj.get_result()?);
+    // `GeomProjLib.cxx:339-343` re-wraps the result in
+    // `Geom_TrimmedCurve(GC, Proj.FirstParameter(), Proj.LastParameter())`, and
+    // `GeomAdaptor_Curve::Load` unwraps it again onto the basis curve with the
+    // trimmed range (`GeomAdaptor_Curve.cxx:252-255`), so `ProjLib_ProjectedCurve`
+    // sees the bare `GC`: on a plane its `ProjLib_ComputeApprox` arm projects the
+    // poles of `GC` and keeps `GC`'s own knots
+    // (`ProjLib_ComputeApprox.cxx:1197-1252`).
+    let plane: Arc<dyn Surface> = Arc::new(crate::GeomPlane::new(pln.clone()));
+    let mut tolerance = occt_core::precision::APPROXIMATION;
+    let pc = crate::geom_proj_lib::curve_2d_range(
+        &gc,
+        gc.first_parameter(),
+        gc.last_parameter(),
+        &plane,
+        &mut tolerance,
+    )?;
+    if std::env::var_os("PLNDBG").is_some() {
+        let want_f = projlib::eval_pln_pnt2d(&pln, &gc.d0(gc.first_parameter()));
+        let want_l = projlib::eval_pln_pnt2d(&pln, &gc.d0(gc.last_parameter()));
+        let got_f = pc.d0(pc.first_parameter());
+        let got_l = pc.d0(pc.last_parameter());
+        let mid = 0.5 * (gc.first_parameter() + gc.last_parameter());
+        let want_m = projlib::eval_pln_pnt2d(&pln, &gc.d0(mid));
+        let got_m = pc.d0(mid);
+        eprintln!("PLNDBG gp_pln={:?}", surf.gp_pln().is_some());
+        eprintln!(
+            "PLNDBG want_f={:?} got_f={:?}",
+            (want_f.x(), want_f.y()),
+            (got_f.x(), got_f.y())
+        );
+        eprintln!(
+            "PLNDBG want_m={:?} got_m={:?}",
+            (want_m.x(), want_m.y()),
+            (got_m.x(), got_m.y())
+        );
+        eprintln!(
+            "PLNDBG want_l={:?} got_l={:?} pc_range=({}, {}) np={:?} deg={:?}",
+            (want_l.x(), want_l.y()),
+            (got_l.x(), got_l.y()),
+            pc.first_parameter(),
+            pc.last_parameter(),
+            pc.bspline_nb_knots(),
+            pc.bspline_degree()
+        );
+    }
+    // `BRep_Tool.cxx:443-447`: a 2d `Geom2d_TrimmedCurve` answers its basis.
+    if let Some(basis) = pc.trimmed_basis() {
+        return Some(Arc::from(basis.clone_dyn()));
+    }
+    Some(pc)
+}
+
 /// `ProjLib_ComputeApprox.cxx:1197-1252`: project the poles of a B-spline /
 /// Bezier onto the plane, keeping the knot vector, multiplicities and weights.
 ///
@@ -155,21 +232,25 @@ fn projected_pole_curve(curve: &dyn Curve, pln: &GpPln) -> Option<Arc<dyn Curve2
             .collect();
         let xs: Vec<f64> = uv.iter().map(|p| p.x()).collect();
         let ys: Vec<f64> = uv.iter().map(|p| p.y()).collect();
-        let mut bs = match curve.bspline_weights() {
-            Some(w) if w.len() == poles.len() => Geom2dBSplineCurve::rational(
-                xs,
-                ys,
-                w.to_vec(),
-                knots.to_vec(),
-                degree,
-            )
-            .ok()?,
-            _ => Geom2dBSplineCurve::new(xs, ys, knots.to_vec(), degree).ok()?,
+        // `Geom2d_BSplineCurve(Poles, Weights, Knots, Mults, Degree, Periodic)`
+        // (`ProjLib_ComputeApprox.cxx:1219-1225`): pass the source periodicity
+        // into `from_flat`. `rational` / `new` always validate the
+        // non-periodic `np+deg+1` knot count, which rejects a periodic flat
+        // sequence (Shape FACE4: np=19 nk=31 deg=10) and fell through to
+        // KeepParam, overshooting BRepGProp area by ~0.002.
+        let weights = match curve.bspline_weights() {
+            Some(w) if w.len() == poles.len() => Some(w.to_vec()),
+            _ => None,
         };
-        // `Geom2d_BSplineCurve(Poles, ..., BS->IsPeriodic())` (`cxx:1219-1225`).
-        if curve.is_periodic() {
-            bs.set_periodic();
-        }
+        let bs = Geom2dBSplineCurve::from_flat(
+            xs,
+            ys,
+            weights,
+            knots.to_vec(),
+            degree,
+            curve.is_periodic(),
+        )
+        .ok()?;
         return Some(Arc::new(bs));
     }
     if let Some(poles) = curve.bezier_poles() {
@@ -232,6 +313,14 @@ pub fn project_curve_on_plane(curve: &dyn Curve, pln: &GpPln) -> Option<Arc<dyn 
         }));
     }
     if let Some(c) = curve.gp_circ() {
+        // `ProjLib_ProjectOnPlane.cxx:663-669`: the analytic arm is abandoned
+        // when a projected axis or their cross product collapses below the
+        // approximation tolerance. OCCT then runs `PerformApprox` over the
+        // trimmed adaptor (`cxx:773-781`), which needs the edge range, so the
+        // caller's [`curve_on_plane_trimmed`] supplies it.
+        if !conic_projection_is_analytic(&pln, &c.position()) {
+            return None;
+        }
         // `ProjLib_Plane::Project(gp_Circ)` (`cxx:110-123`).
         let p2d = projlib::eval_pln_pnt2d(&pln, &c.location());
         let (xx, xy) = projlib::eval_pln_dir2d(&pln, c.position().x_direction());
@@ -242,6 +331,9 @@ pub fn project_curve_on_plane(curve: &dyn Curve, pln: &GpPln) -> Option<Arc<dyn 
         return Some(Arc::new(Geom2dCircle::new(GpCirc2d::new(ax, c.radius()))));
     }
     if let Some(e) = curve.gp_ellipse() {
+        if !conic_projection_is_analytic(&pln, e.position()) {
+            return None;
+        }
         // `ProjLib_Plane::Project(gp_Elips)` (`ProjLib_Plane.cxx:126-139`):
         // project the ellipse axes and keep the radii, so the 2D parameter
         // `u` stays the 3D ellipse parameter.
@@ -294,6 +386,29 @@ pub fn project_curve_on_plane(curve: &dyn Curve, pln: &GpPln) -> Option<Arc<dyn 
         )));
     }
     None
+}
+
+/// `ProjLib_ProjectOnPlane.cxx:663-669`: a circle / ellipse keeps its analytic
+/// projection unless one of the projected axes, or their cross product, is
+/// shorter than `Precision::Approximation()`; that is the `myIsApprox` switch
+/// into `PerformApprox` (`cxx:773-781`).
+fn conic_projection_is_analytic(pln: &GpPln, axis: &GpAx2) -> bool {
+    let ax3 = pln.position();
+    let dir = ax3.direction();
+    let vdx = projlib::project_vec(
+        &ax3,
+        &dir,
+        &GpVec::from_xyz(axis.x_direction().xyz()),
+    );
+    let vdy = projlib::project_vec(
+        &ax3,
+        &dir,
+        &GpVec::from_xyz(axis.y_direction().xyz()),
+    );
+    let tol2 = occt_core::precision::APPROXIMATION * occt_core::precision::APPROXIMATION;
+    vdx.square_magnitude() >= tol2
+        && vdy.square_magnitude() >= tol2
+        && vdx.cross_square_magnitude(&vdy) >= tol2
 }
 
 fn pln_from_surface(surf: &dyn Surface) -> Option<GpPln> {

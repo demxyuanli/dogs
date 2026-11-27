@@ -43,6 +43,20 @@ pub fn write_real(v: f64, out: &mut String) {
     out.push_str(&occt_core::format_ostream_real(v));
 }
 
+/// Compact real write at an explicit stream precision.
+///
+/// `TopTools_ShapeSet::Write` raises the stream to `precision(15)`
+/// (`TopTools_ShapeSet.cxx:513`) for everything it writes, so the per-shape
+/// geometry (`WriteGeometry(S, OS)`) and the mesh tables
+/// (`WritePolygon3D` / `WritePolygonOnTriangulation` / `WriteTriangulation`)
+/// inherit 15 significant digits. Only the geometry tables raise it again:
+/// `GeomTools_CurveSet` / `GeomTools_SurfaceSet` / `GeomTools_Curve2dSet` each
+/// set `precision(17)` on their own (`GeomTools_CurveSet.cxx:656`,
+/// `GeomTools_SurfaceSet.cxx:827`, `GeomTools_Curve2dSet.cxx:631`).
+pub fn write_real_at(v: f64, prec: usize, out: &mut String) {
+    out.push_str(&occt_core::format_ostream_real_precision(v, prec));
+}
+
 pub fn read_pnt(tokens: &mut dyn Iterator<Item = String>) -> GpPnt {
     let x = get_real(tokens);
     let y = get_real(tokens);

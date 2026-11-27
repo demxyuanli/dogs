@@ -1,7 +1,9 @@
-﻿// Delaunay input dumps: `--lens`, `--structdump`, `--dcstruct`, `--srfnodes`.
+// Delaunay input dumps: `--lens`, `--structdump`, `--dcstruct`, `--srfnodes`.
 // The `ZZ*Algo` subclasses replay OCCT own node-insertion algo and print the
 // structure it hands to `BRepMesh_Delaun`.
 #include "occt_probe_common.h"
+#include <IMeshTools_CurveTessellator.hxx>
+#include <BRepMesh_EdgeDiscret.hxx>
 
 // --- TEMP T-104 (`--structdump <faceIdx>`) -----------------------------------------
 // Prints the exact `BRepMesh_DataStructureOfDelaun` OCCT's own node-insertion algo
@@ -165,6 +167,21 @@ class ZZStructDumpAlgo
                   aNodes[1],
                   aNodes[2]);
     }
+    // TEMP OCCTPOSTN: scaled 2D node coords of the result structure, so the port's
+    // base/insert node set can be compared coordinate by coordinate.
+    if (std::getenv("OCCTPOSTN") != nullptr)
+    {
+      for (int i = 1; i <= aRes->NbNodes(); ++i)
+      {
+        const BRepMesh_Vertex& aV = aRes->GetNode(i);
+        std::printf("OCCTPOST %s N %d %.17e %.17e\n",
+                    theTag,
+                    i,
+                    aV.Coord().X(),
+                    aV.Coord().Y());
+      }
+      std::fflush(stdout);
+    }
     // TEMP T-105b: the full element sequence, deleted slots included, so the port's
     // `add_element` trace (`DELADDT`) can be diffed call by call.
     for (int i = 1; i <= aRes->NbElements(); ++i)
@@ -284,18 +301,92 @@ protected:
       IMeshData::VectorOfInteger aOne;
       aOne.Append(aIds[k]);
       theMesher.AddVertices(aOne);
-      std::printf("OCCTINSSTEP %zu v=%d\n", k + 1, aIds[k]);
+      // Compact fingerprint matching port `PREDCDUMP INS` (FNV-1a over sorted
+      // canonical node triples). Full `dumpState` is skipped here — 155 steps of
+      // T+N dumps dominate I/O; set `OCCT_DCREPLAY_FULL=1` to restore it.
+      const occ::handle<BRepMesh_DataStructureOfDelaun>& aRes = theMesher.Result();
+      std::vector<std::array<int, 3>> aTris;
+      aTris.reserve(static_cast<size_t>(aRes->ElementsOfDomain().Extent()));
+      for (IMeshData::IteratorOfMapOfInteger aTriIt(aRes->ElementsOfDomain());
+           aTriIt.More();
+           aTriIt.Next())
+      {
+        int aN[3];
+        aRes->ElementNodes(aRes->GetElement(aTriIt.Key()), aN);
+        std::array<int, 3> aT = {aN[0], aN[1], aN[2]};
+        std::sort(aT.begin(), aT.end());
+        aTris.push_back(aT);
+      }
+      std::sort(aTris.begin(), aTris.end());
+      uint64_t aFp = 0xcbf29ce484222325ULL;
+      for (const auto& aT : aTris)
+      {
+        for (int aNode : aT)
+        {
+          aFp ^= static_cast<uint64_t>(aNode);
+          aFp *= 0x100000001b3ULL;
+        }
+        aFp ^= 0xffULL;
+        aFp *= 0x100000001b3ULL;
+      }
+      std::printf("OCCTINSSTEP %zu v=%d domain=%d fp=%016llx\n",
+                  k + 1,
+                  aIds[k],
+                  aRes->ElementsOfDomain().Extent(),
+                  static_cast<unsigned long long>(aFp));
       std::fflush(stdout);
-      char aTag[32];
-      std::snprintf(aTag, sizeof(aTag), "INS%zu", k + 1);
-      this->dumpState(aTag, theMesher);
-      std::fflush(stdout);
+      // `OCCT_DCREPLAY_FULL=1` dumps every step; `OCCT_DCREPLAY_STEP=N` dumps only
+      // that 1-based step (and the one before it) for a focused triangle diff.
+      const char* aFull = std::getenv("OCCT_DCREPLAY_FULL");
+      const char* aStepEnv = std::getenv("OCCT_DCREPLAY_STEP");
+      const int aStepWant = aStepEnv != nullptr ? std::atoi(aStepEnv) : -1;
+      if (aFull != nullptr
+          || (aStepWant > 0
+              && (static_cast<int>(k + 1) == aStepWant
+                  || static_cast<int>(k + 1) == aStepWant - 1)))
+      {
+        char aTag[32];
+        std::snprintf(aTag, sizeof(aTag), "INS%zu", k + 1);
+        this->dumpState(aTag, theMesher);
+        std::fflush(stdout);
+      }
     }
   }
 
   void optimizeMesh(BRepMesh_Delaun& theMesher, const Message_ProgressRange& theRange) override
   {
     this->dumpState("POST_INSERT", theMesher);
+    // TEMP OCCTSPLIT: raw splitter state (range / delta / CN-interval params) so
+    // the port's `NURBSGRID` dump can be lined up number by number.
+    {
+      const BRepMesh_UVParamRangeSplitter* aUV =
+        dynamic_cast<const BRepMesh_UVParamRangeSplitter*>(&this->getRangeSplitter());
+      if (aUV != nullptr)
+      {
+        std::printf("OCCTSPLIT ru=[%.17e,%.17e] rv=[%.17e,%.17e] delta=[%.17e,%.17e] up=%d vp=%d\n",
+                    aUV->GetRangeU().first,
+                    aUV->GetRangeU().second,
+                    aUV->GetRangeV().first,
+                    aUV->GetRangeV().second,
+                    aUV->GetDelta().first,
+                    aUV->GetDelta().second,
+                    aUV->GetParametersU().Extent(),
+                    aUV->GetParametersV().Extent());
+        std::printf("OCCTSPLITU");
+        for (IMeshData::IMapOfReal::Iterator aIt(aUV->GetParametersU()); aIt.More(); aIt.Next())
+        {
+          std::printf(" %.17g", aIt.Value());
+        }
+        std::printf("\nOCCTSPLITV");
+        for (IMeshData::IMapOfReal::Iterator aIt(aUV->GetParametersV()); aIt.More(); aIt.Next())
+        {
+          std::printf(" %.17g", aIt.Value());
+        }
+        std::printf("\n");
+        std::fflush(stdout);
+      }
+    }
+
     // TEMP DCPASS: verbatim copy of `BaseDC::optimizeMesh`'s loop with a per-pass
     // print, so the port's per-pass chain (its removed `DELSTAGE` dump) can be lined
     // up pass by pass against OCCT.
@@ -331,7 +422,19 @@ protected:
       for (; aTriangleIt.More(); aTriangleIt.Next())
       {
         const BRepMesh_Triangle& aTriangle = this->getStructure()->GetElement(aTriangleIt.Key());
+        // TEMP CTRLDUMP per triangle: which triangle contributed which control
+        // nodes, to be lined up with the port's `DCDBGTRIC` sequence.
+        const int aCtrlBefore = this->myControlNodes->Size();
         this->splitTriangleGeometry(aTriangle);
+        const int aCtrlAfter = this->myControlNodes->Size();
+        if (aCtrlAfter != aCtrlBefore)
+        {
+          std::printf("OCCTCTRLTRI P%d %d %d %d\n",
+                      aPass,
+                      aTriangleIt.Key(),
+                      aCtrlBefore,
+                      aCtrlAfter);
+        }
       }
 
       std::printf("OCCTDCPASS pass=%d domain_before=%d ctrl=%d maxsq=%.17g alldeg=%d\n",
@@ -866,6 +969,98 @@ int runStructDump(const TopoDS_Shape& theShape, const int theFaceIdx,
                     BRep_Tool::SameRange(aERaw) ? 1 : 0,
                     aDEdge->PCurvesNb());
       }
+      // TEMP ESSET: the edge's discrete deflection inputs plus the parameters
+      // `EdgeDiscret` actually stored (`ICurve`), so a divergence in the stored
+      // pcurve parameters can be attributed to the tessellation inputs or to the
+      // `GCPnts_TangentialDeflection` run itself.
+      {
+        std::printf("OCCTESET w=%d e=%d defl=%.17g ang=%.17g sameparam=%d samerange=%d deg=%d",
+                    w,
+                    e,
+                    aDEdge->GetDeflection(),
+                    aDEdge->GetAngularDeflection(),
+                    aDEdge->GetSameParam() ? 1 : 0,
+                    aDEdge->GetSameRange() ? 1 : 0,
+                    aDEdge->GetDegenerated() ? 1 : 0);
+        const IMeshData::ICurveHandle& aC3 = aDEdge->GetCurve();
+        std::printf(" n3d=%d", aC3->ParametersNb());
+        for (int k = 0; k < aC3->ParametersNb(); ++k)
+        {
+          std::printf(" %.17g", aC3->GetParameter(k));
+        }
+        std::printf("\n");
+        occ::handle<IMeshTools_CurveTessellator> aTess =
+          BRepMesh_EdgeDiscret::CreateEdgeTessellator(aDEdge,
+                                                      aDEdge->GetPCurve(0)->GetOrientation(),
+                                                      aDFace,
+                                                      aParams);
+        std::printf("OCCTETS w=%d e=%d n=%d", w, e, aTess->PointsNb());
+        for (int k = 1; k <= aTess->PointsNb(); ++k)
+        {
+          gp_Pnt aP;
+          double aT = 0.;
+          if (aTess->Value(k, aP, aT))
+          {
+            std::printf(" %.17g", aT);
+          }
+        }
+        std::printf("\n");
+        // TEMP TDM: replicate `BRepMesh_CurveTessellator::init`
+        // (`BRepMesh_CurveTessellator.cxx:75-125`) on both curve flavours to see
+        // which one reproduces the stored `ICurve` parameters.
+        {
+          const TopoDS_Edge anERaw = aDEdge->GetEdge();
+          const double      aAng   = 0.5 * aDEdge->GetAngularDeflection();
+          const double      aLin   = std::max(0.5 * aDEdge->GetDeflection(),
+                                              Precision::Confusion());
+          for (int aMode = 0; aMode < 3; ++aMode)
+          {
+            BRepAdaptor_Curve aC = (aMode == 2) ? BRepAdaptor_Curve(anERaw, aDFace->GetFace())
+                                                : BRepAdaptor_Curve(anERaw);
+            const int     aMinNb = (aMode == 1) ? 8 : 2;
+            const double  aMinSz = aParams.MinSize;
+            GCPnts_TangentialDeflection aTd;
+            aTd.Initialize(aC,
+                           aC.FirstParameter(),
+                           aC.LastParameter(),
+                           aAng,
+                           aLin,
+                           aMinNb,
+                           Precision::PConfusion(),
+                           aMinSz);
+            std::printf("OCCTTDM w=%d e=%d mode=%d type=%d minnb=%d minlen=%.17g n=%d",
+                        w,
+                        e,
+                        aMode,
+                        (int)aC.GetType(),
+                        aMinNb,
+                        aMinSz,
+                        aTd.NbPoints());
+            for (int k = 1; k <= aTd.NbPoints(); ++k)
+            {
+              std::printf(" %.17g", aTd.Parameter(k));
+            }
+            std::printf("\n");
+            if (aMode == 0)
+            {
+              for (int k = 0; k < 3; ++k)
+              {
+                const double aU = aC.FirstParameter()
+                                  + (aC.LastParameter() - aC.FirstParameter()) * (k / 3.0);
+                gp_Pnt aP;
+                gp_Vec aD1, aD2;
+                aC.D2(aU, aP, aD1, aD2);
+                std::printf("OCCTD2 w=%d e=%d k=%d u=%.17g p=[%.17g,%.17g,%.17g] "
+                            "d1=[%.17g,%.17g,%.17g] d2=[%.17g,%.17g,%.17g]\n",
+                            w, e, k, aU,
+                            aP.X(), aP.Y(), aP.Z(),
+                            aD1.X(), aD1.Y(), aD1.Z(),
+                            aD2.X(), aD2.Y(), aD2.Z());
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -951,5 +1146,82 @@ int runStructDump(const TopoDS_Shape& theShape, const int theFaceIdx,
     default: aAlgo = new ZZStructDumpAlgo<BRepMesh_DefaultRangeSplitter>(); break;
   }
   aAlgo->Perform(aDFace, aParams, Message_ProgressRange());
+  return 0;
+}
+
+// TEMP EA: per-face edge census across the whole model. `BRepMesh`'s model face
+// order is not the record's `TopExp_Explorer` order, so a face has to be
+// matched by bbox before its edges can be compared with the port's.
+int runFaceEdgesAll(const TopoDS_Shape& theShape, const double theDefl, const double theAngle)
+{
+  IMeshTools_Parameters aParams;
+  aParams.Deflection    = theDefl;
+  aParams.Angle         = theAngle;
+  aParams.InParallel    = false;
+  aParams.Relative      = false;
+  aParams.MinSize       = (std::max)(IMeshTools_Parameters::RelMinSize() * aParams.Deflection,
+                                     Precision::Confusion());
+  aParams.AdjustMinSize = false;
+  if (aParams.DeflectionInterior < Precision::Confusion())
+  {
+    aParams.DeflectionInterior = aParams.Deflection;
+  }
+  if (aParams.AngleInterior < Precision::Angular())
+  {
+    aParams.AngleInterior = 2.0 * aParams.Angle;
+  }
+
+  occ::handle<BRepMesh_Context> aCtx = new BRepMesh_Context;
+  aCtx->SetShape(theShape);
+  aCtx->ChangeParameters() = aParams;
+  aCtx->ChangeParameters().CleanModel = false;
+  if (!aCtx->BuildModel() || !aCtx->DiscretizeEdges())
+  {
+    return 1;
+  }
+  const occ::handle<IMeshData_Model>& aModel = aCtx->GetModel();
+  for (int f = 0; f < aModel->FacesNb(); ++f)
+  {
+    const IMeshData::IFaceHandle& aDFace = aModel->GetFace(f);
+    Bnd_Box aFaceBox;
+    BRepBndLib::Add(aDFace->GetFace(), aFaceBox, false);
+    double v[6] = {0, 0, 0, 0, 0, 0};
+    if (!aFaceBox.IsVoid())
+    {
+      aFaceBox.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+    }
+    std::printf("OCCTFE f=%d bbox=(%.6f,%.6f,%.6f)-(%.6f,%.6f,%.6f)\n",
+                f, v[0], v[1], v[2], v[3], v[4], v[5]);
+    for (int w = 0; w < aDFace->WiresNb(); ++w)
+    {
+      const IMeshData::IWireHandle& aDWire = aDFace->GetWire(w);
+      for (int e = 0; e < aDWire->EdgesNb(); ++e)
+      {
+        const IMeshData::IEdgeHandle& aDEdge = aDWire->GetEdge(e);
+        const IMeshData::ICurveHandle& aC3 = aDEdge->GetCurve();
+        std::printf("OCCTEE f=%d w=%d e=%d free=%d deg=%d n=%d t=",
+                    f, w, e,
+                    aDEdge->IsFree() ? 1 : 0,
+                    aDEdge->GetDegenerated() ? 1 : 0,
+                    aC3.IsNull() ? -1 : aC3->ParametersNb());
+        if (!aC3.IsNull())
+        {
+          for (int k = 0; k < aC3->ParametersNb(); ++k)
+          {
+            std::printf("%.17g ", aC3->GetParameter(k));
+          }
+        }
+        std::printf("\n");
+        const TopoDS_Edge aE = TopoDS::Edge(aDEdge->GetEdge());
+        BRepAdaptor_Curve aC(aE);
+        const gp_Pnt aP0 = aC.Value(aC.FirstParameter());
+        const gp_Pnt aP1 = aC.Value(aC.LastParameter());
+        std::printf("OCCTE3 f=%d w=%d e=%d range=[%.17g,%.17g] p0=(%.17g,%.17g,%.17g) "
+                    "p1=(%.17g,%.17g,%.17g)\n",
+                    f, w, e, aC.FirstParameter(), aC.LastParameter(),
+                    aP0.X(), aP0.Y(), aP0.Z(), aP1.X(), aP1.Y(), aP1.Z());
+      }
+    }
+  }
   return 0;
 }

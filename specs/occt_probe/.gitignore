@@ -69,3 +69,14 @@ modes_*.lib
 *_probe.obj
 *_probe.exp
 *_probe.lib
+
+# one-off ad-hoc probes (zz_*.cpp / build_zz_*.bat): never version their
+# binaries or run dumps, the sources stay as untracked scratch
+*.exe
+*.obj
+*.lib
+*.exp
+zz_*.txt
+zz_*.cpp
+build_zz_*.bat
+run_zz_*.bat

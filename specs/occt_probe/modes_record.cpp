@@ -38,6 +38,11 @@
 #include <BRep_TEdge.hxx>
 #include <BRep_CurveRepresentation.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepCheck_Wire.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
 #include <gp_Trsf.hxx>
 #include <algorithm>
 #include <iomanip>
@@ -311,6 +316,29 @@ bool write_step_shape(const TopoDS_Shape& theShape, const char* thePath)
   return aWriter.Write(thePath) == IFSelect_RetDone;
 }
 
+// ASCII `.brep` with the same flags as the port's `write_brep_file` and the
+// one-argument `BRepTools::Write`: triangles on, normals off, CURRENT (VERSION_3).
+bool write_brep_shape(const TopoDS_Shape& theShape, const char* thePath)
+{
+  return BRepTools::Write(theShape, thePath);
+}
+
+bool read_brep_shape(const char* thePath, TopoDS_Shape& theShape)
+{
+  BRep_Builder aBuilder;
+  return BRepTools::Read(theShape, thePath, aBuilder) && !theShape.IsNull();
+}
+
+// `theMode` is `IGESControl_Writer`'s second argument: 0 faces, 1 BRep.
+bool write_iges_shape_mode(const TopoDS_Shape& theShape, const char* thePath, int theMode)
+{
+  IGESControl_Controller::Init();
+  IGESControl_Writer aWriter("MM", theMode);
+  aWriter.AddShape(theShape);
+  aWriter.ComputeModel();
+  return aWriter.Write(thePath) != Standard_False;
+}
+
 } // namespace
 
 // `--edgerep`: per-edge representation census. `BRepCheck_Edge::Minimum`
@@ -349,12 +377,18 @@ int runEdgeRep(const TopoDS_Shape& theShape)
         ++aCos;
       }
     }
+    // 3D range, same six-decimal text as the port's `edge_rep_census` so the
+    // two tables diff line for line.
+    double aRangeFirst = 0., aRangeLast = 0.;
+    BRep_Tool::Range(anEdge, aRangeFirst, aRangeLast);
+    char aRange[64];
+    std::snprintf(aRange, sizeof(aRange), "[%.6f,%.6f]", aRangeFirst, aRangeLast);
     std::cout << "EDGEREP n=" << (++n) << " deg=" << (aTE->Degenerated() ? 1 : 0)
               << " spar=" << (aTE->SameParameter() ? 1 : 0)
               << " srange=" << (aTE->SameRange() ? 1 : 0)
               << " c3drep=" << (aHasCurve3DRep ? 1 : 0)
               << " c3dnull=" << (aCurve3DNull ? 1 : 0)
-              << " cos=" << aCos << std::endl;
+              << " cos=" << aCos << " range=" << aRange << std::endl;
   }
   return 0;
 }
@@ -422,6 +456,118 @@ int runRecord(const TopoDS_Shape& theShape, const char* theInput, const char* th
   return write_record(theShape, "read", theInput, theOutPath, theDeflection, theAngle);
 }
 
+// TEMP FSTAT: per-face mesh census. `MESH nv/nf/area` in the record is the sum
+// over faces, so a delta of a few nodes cannot be attributed to one face from
+// the record alone. Lines are sorted by text because the two sides traverse
+// faces in different orders.
+int runFaceMeshStats(const TopoDS_Shape& theShape, const double theDeflection, const double theAngle)
+{
+  BRepMesh_IncrementalMesh aMesher(theShape, theDeflection, Standard_False, theAngle);
+
+  std::vector<std::string> aLines;
+  int                      aTotNodes = 0;
+  int                      aTotTris  = 0;
+  double                   aTotArea  = 0.0;
+  int                      aFaceIdx  = 0;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next(), ++aFaceIdx)
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+    TopLoc_Location    aLoc;
+    const occ::handle<Poly_Triangulation>& aTri = BRep_Tool::Triangulation(aFace, aLoc);
+    if (aTri.IsNull())
+    {
+      continue;
+    }
+    const gp_Trsf& aTrsf = aLoc.Transformation();
+    double         anArea = 0.0;
+    Bnd_Box        aBox;
+    for (int n = 1; n <= aTri->NbNodes(); ++n)
+    {
+      aBox.Add(aTri->Node(n).Transformed(aTrsf));
+    }
+    for (int t = 1; t <= aTri->NbTriangles(); ++t)
+    {
+      Standard_Integer n1 = 0, n2 = 0, n3 = 0;
+      aTri->Triangle(t).Get(n1, n2, n3);
+      const gp_Pnt p1 = aTri->Node(n1).Transformed(aTrsf);
+      const gp_Pnt p2 = aTri->Node(n2).Transformed(aTrsf);
+      const gp_Pnt p3 = aTri->Node(n3).Transformed(aTrsf);
+      anArea += 0.5 * gp_Vec(p1, p2).Crossed(gp_Vec(p1, p3)).Magnitude();
+    }
+    double aB[6] = {0, 0, 0, 0, 0, 0};
+    if (!aBox.IsVoid())
+    {
+      aBox.Get(aB[0], aB[1], aB[2], aB[3], aB[4], aB[5]);
+    }
+    // Face identity: `BRepBndLib` box over the face's UV bounds, so a
+    // `--dcstruct <modelFaceIdx>` dump can be matched to a `--fstat` line.
+    Bnd_Box aFaceBox;
+    BRepBndLib::Add(aFace, aFaceBox, false);
+    double aFB[6] = {0, 0, 0, 0, 0, 0};
+    if (!aFaceBox.IsVoid())
+    {
+      aFaceBox.Get(aFB[0], aFB[1], aFB[2], aFB[3], aFB[4], aFB[5]);
+    }
+    char aBuf[512];
+    std::snprintf(aBuf,
+                  sizeof(aBuf),
+                  "FST idx=%d nodes=%d tris=%d area=%.17g fbox=(%.6f,%.6f,%.6f)-(%.6f,%.6f,%.6f) bbox=(%.6f,%.6f,%.6f)-(%.6f,%.6f,%.6f)",
+                  aFaceIdx,
+                  aTri->NbNodes(),
+                  aTri->NbTriangles(),
+                  anArea,
+                  aFB[0], aFB[1], aFB[2], aFB[3], aFB[4], aFB[5],
+                  aB[0], aB[1], aB[2], aB[3], aB[4], aB[5]);
+    aLines.push_back(aBuf);
+    aTotNodes += aTri->NbNodes();
+    aTotTris += aTri->NbTriangles();
+    aTotArea += anArea;
+  }
+  std::sort(aLines.begin(), aLines.end());
+  for (const std::string& aLine : aLines)
+  {
+    std::printf("%s\n", aLine.c_str());
+  }
+  std::printf("FSTSUM nodes=%d tris=%d area=%.17g\n",
+              aTotNodes,
+              aTotTris,
+              aTotArea);
+  return 0;
+}
+
+int write_absent_record(const char* theStage, const char* theInput, const char* theOutPath,
+                        const double theDeflection, const double theAngle)
+{
+  std::ofstream anOut(theOutPath);
+  if (!anOut)
+  {
+    std::cerr << "cannot write " << theOutPath << "\n";
+    return 6;
+  }
+  // `IGESToBRep_Actor::Transfer` catches `Standard_Failure` and nulls that
+  // root (`IGESToBRep_Actor.cxx:193-201`). `OneShape` is then null. The
+  // record is the empty transfer, not a compound of zero faces.
+  anOut << "RECORD v1\n";
+  anOut << "STAGE " << theStage << "\n";
+  anOut << "INPUT " << theInput << "\n";
+  anOut << "TYPE Null\n";
+  anOut << "COUNTS V=0 E=0 W=0 F=0 SH=0 SO=0 CS=0 C=0\n";
+  anOut << "VALID 0\n";
+  anOut << "VOLUME 0\n";
+  anOut << "CENTROID 0 0 0\n";
+  anOut << "AREA 0\n";
+  anOut << "BBOX 0 0 0 0 0 0\n";
+  char aDefl[64];
+  char anAng[64];
+  std::snprintf(aDefl, sizeof(aDefl), "%.17g", theDeflection);
+  std::snprintf(anAng, sizeof(anAng), "%.17g", theAngle);
+  anOut << "MESH nv=0 nf=0 area=0 defl=" << aDefl << " angle=" << anAng << "\n";
+  anOut << "END\n";
+  anOut.close();
+  std::cout << "RECORD " << theStage << " faces=0 out=" << theOutPath << std::endl;
+  return 0;
+}
+
 int runRecordRoundTrip(const TopoDS_Shape& theShape, const char* theInput,
                        const char* theFormat, const char* theMidPath, const char* theOutPath,
                        const double theDeflection, const double theAngle)
@@ -437,7 +583,8 @@ int runRecordRoundTrip(const TopoDS_Shape& theShape, const char* theInput,
     }
     if (!read_iges_shape(theMidPath, aReadBack))
     {
-      return 3;
+      std::cerr << "null shape\n";
+      return write_absent_record("rt-iges", theInput, theOutPath, theDeflection, theAngle);
     }
     return write_record(aReadBack, "rt-iges", theInput, theOutPath, theDeflection,
                         theAngle);
@@ -454,6 +601,35 @@ int runRecordRoundTrip(const TopoDS_Shape& theShape, const char* theInput,
       return 3;
     }
     return write_record(aReadBack, "rt-step", theInput, theOutPath, theDeflection,
+                        theAngle);
+  }
+  if (aFormat == "brep")
+  {
+    if (!write_brep_shape(theShape, theMidPath))
+    {
+      std::cerr << "brep write failed: " << theMidPath << "\n";
+      return 7;
+    }
+    if (!read_brep_shape(theMidPath, aReadBack))
+    {
+      return 3;
+    }
+    return write_record(aReadBack, "rt-brep", theInput, theOutPath, theDeflection,
+                        theAngle);
+  }
+  if (aFormat == "iges1")
+  {
+    if (!write_iges_shape_mode(theShape, theMidPath, 1))
+    {
+      std::cerr << "iges1 write failed: " << theMidPath << "\n";
+      return 7;
+    }
+    if (!read_iges_shape(theMidPath, aReadBack))
+    {
+      std::cerr << "null shape\n";
+      return write_absent_record("rt-iges1", theInput, theOutPath, theDeflection, theAngle);
+    }
+    return write_record(aReadBack, "rt-iges1", theInput, theOutPath, theDeflection,
                         theAngle);
   }
   std::cerr << "unknown round-trip format: " << theFormat << "\n";
@@ -558,7 +734,208 @@ int runStatusDump(const TopoDS_Shape& theShape)
       std::cout << " ctx=" << shape_type_name(aResult->ContextualShape().ShapeType()) << ":";
       print_status_list(aResult->StatusOnShape());
     }
+    // TEMP T-106: a failing face needs a geometry key to be paired with the
+    // port's record line, so print its bbox when the face itself is flagged.
+    if (aSub.ShapeType() == TopAbs_FACE && !aResult->Status().IsEmpty())
+    {
+      Bnd_Box aBox;
+      BRepBndLib::Add(TopoDS::Face(aSub), aBox, false);
+      if (!aBox.IsVoid())
+      {
+        double v[6] = {0, 0, 0, 0, 0, 0};
+        aBox.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+        std::cout << std::fixed << std::setprecision(6) << " bbox=(" << v[0] << "," << v[1] << ","
+                  << v[2] << ")-(" << v[3] << "," << v[4] << "," << v[5] << ")";
+      }
+    }
     std::cout << std::endl;
+  }
+  return 0;
+}
+
+// `--wirechecks`: the four sub-checks `BRepCheck_Wire::InContext(face)` runs
+// (`BRepCheck_Wire.cxx:228-254`), printed per wire so the port can be aligned
+// check by check. `Minimum()` runs first because the constructor leaves
+// `myGctrl` false and `SelfIntersect` is skipped in that state (`cxx:120-127`,
+// `:130-132`).
+int runWireChecks(const TopoDS_Shape& theShape)
+{
+  int aFaceIdx = 0;
+  for (TopExp_Explorer aFaceExp(theShape, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next(), ++aFaceIdx)
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
+    int                aWireIdx = 0;
+    for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More(); aWireExp.Next(), ++aWireIdx)
+    {
+      const TopoDS_Wire& aWire = TopoDS::Wire(aWireExp.Current());
+      BRepCheck_Wire     aCheck(aWire);
+      aCheck.Minimum();
+      TopoDS_Edge aE1, aE2;
+      const BRepCheck_Status aSelf = aCheck.SelfIntersect(aFace, aE1, aE2, false);
+      const BRepCheck_Status aClosed = aCheck.Closed(false);
+      const BRepCheck_Status aOrientation = aCheck.Orientation(aFace, false);
+      const BRepCheck_Status aClosed2d = aCheck.Closed2d(aFace, false);
+      std::cout << "WIRECHECK face=" << aFaceIdx << " wire=" << aWireIdx
+                << " self=" << status_name(aSelf) << " closed=" << status_name(aClosed)
+                << " orient=" << status_name(aOrientation)
+                << " closed2d=" << status_name(aClosed2d);
+      if (!aE1.IsNull())
+      {
+        std::cout << " e1=1";
+      }
+      if (!aE2.IsNull())
+      {
+        std::cout << " e2=1";
+      }
+      // A failing pair is only actionable with its 2D data, so the face bbox
+      // and the per-edge pcurve identity are printed with it.
+      if (aSelf == BRepCheck_SelfIntersectingWire)
+      {
+        Bnd_Box aBox;
+        BRepBndLib::Add(aFace, aBox, false);
+        if (!aBox.IsVoid())
+        {
+          double v[6] = {0, 0, 0, 0, 0, 0};
+          aBox.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+          std::cout << std::fixed << std::setprecision(6) << " bbox=(" << v[0] << "," << v[1] << ","
+                    << v[2] << ")-(" << v[3] << "," << v[4] << "," << v[5] << ")";
+        }
+        std::cout << std::defaultfloat;
+        for (TopoDS_Iterator anEdgeIt(aWire); anEdgeIt.More(); anEdgeIt.Next())
+        {
+          const TopoDS_Edge& anEdge = TopoDS::Edge(anEdgeIt.Value());
+          double             aF = 0.0, aL = 0.0;
+          const occ::handle<Geom2d_Curve> aPc = BRep_Tool::CurveOnSurface(anEdge, aFace, aF, aL);
+          gp_Pnt2d aPf, aPl;
+          BRep_Tool::UVPoints(anEdge, aFace, aPf, aPl);
+          std::cout << std::setprecision(17) << "\n  edge range=[" << aF << "," << aL << "] pcurve="
+                    << (aPc.IsNull() ? 0 : aPc->DynamicType()->Name())
+                    << " uv=(" << aPf.X() << "," << aPf.Y() << ")-(" << aPl.X() << "," << aPl.Y()
+                    << ") verts=";
+          for (TopExp_Explorer aVtxExp(anEdge, TopAbs_VERTEX); aVtxExp.More(); aVtxExp.Next())
+          {
+            const TopoDS_Vertex& aVtx = TopoDS::Vertex(aVtxExp.Current());
+            const gp_Pnt         pv = BRep_Tool::Pnt(aVtx);
+            std::cout << "[" << pv.X() << "," << pv.Y() << "," << pv.Z()
+                      << " tol=" << BRep_Tool::Tolerance(aVtx) << "]";
+          }
+          std::cout << std::defaultfloat;
+        }
+      }
+      std::cout << std::endl;
+    }
+  }
+  return 0;
+}
+
+// `--facepc x0 y0 z0 x1 y1 z1`: dump the pcurve of every edge of the face whose
+// 3D bbox matches the given one, so two writers' output for the same face can
+// be compared directly. Prints the surface type, then per edge: pcurve type
+// (with circle center/radius when analytic), edge range, UV endpoints, 3D curve
+// type and the vertices with their tolerances.
+int runFacePc(const TopoDS_Shape& theShape, const double* theBox, const double theTol)
+{
+  for (TopExp_Explorer aFaceExp(theShape, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
+    Bnd_Box            aBox;
+    BRepBndLib::Add(aFace, aBox, false);
+    if (aBox.IsVoid())
+    {
+      continue;
+    }
+    double v[6] = {0, 0, 0, 0, 0, 0};
+    aBox.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+    bool aMatch = true;
+    for (int i = 0; i < 6; ++i)
+    {
+      if (std::abs(v[i] - theBox[i]) > theTol)
+      {
+        aMatch = false;
+        break;
+      }
+    }
+    if (!aMatch)
+    {
+      continue;
+    }
+    BRepAdaptor_Surface    aSurf(aFace, false);
+    TopExp_Explorer        aWireExp(aFace, TopAbs_WIRE);
+    std::cout << "FACEPC surface=" << aSurf.GetType() << " wires=" << (aWireExp.More() ? 1 : 0)
+              << std::endl;
+    for (; aWireExp.More(); aWireExp.Next())
+    {
+      for (TopoDS_Iterator anEdgeIt(aWireExp.Current()); anEdgeIt.More(); anEdgeIt.Next())
+      {
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anEdgeIt.Value());
+        double             aF = 0.0, aL = 0.0;
+        occ::handle<Geom2d_Curve> aPc = BRep_Tool::CurveOnSurface(anEdge, aFace, aF, aL);
+        gp_Pnt2d aPf, aPl;
+        BRep_Tool::UVPoints(anEdge, aFace, aPf, aPl);
+        std::cout << std::setprecision(17) << "  edge range=[" << aF << "," << aL << "] pcurve="
+                  << (aPc.IsNull() ? "null" : aPc->DynamicType()->Name());
+        occ::handle<Geom2d_Curve> aBasis = aPc;
+        if (!aPc.IsNull() && aPc->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
+        {
+          aBasis = occ::down_cast<Geom2d_TrimmedCurve>(aPc)->BasisCurve();
+        }
+        if (!aBasis.IsNull() && aBasis->IsKind(STANDARD_TYPE(Geom2d_BSplineCurve)))
+        {
+          const occ::handle<Geom2d_BSplineCurve> aBS = occ::down_cast<Geom2d_BSplineCurve>(aBasis);
+          std::cout << " deg=" << aBS->Degree() << " npoles=" << aBS->NbPoles()
+                    << " nknots=" << aBS->NbKnots();
+        }
+        if (!aPc.IsNull() && aPc->DynamicType() == STANDARD_TYPE(Geom2d_Circle))
+        {
+          const occ::handle<Geom2d_Circle> aCircle = occ::down_cast<Geom2d_Circle>(aPc);
+          const gp_Circ2d&                 aC = aCircle->Circ2d();
+          std::cout << " center=(" << aC.Location().X() << "," << aC.Location().Y()
+                    << ") r=" << aC.Radius();
+        }
+        // Max deviation between the pcurve's image on the surface and the 3D
+        // curve, i.e. the port's `PCURVE_DEV` line: a pcurve that does not
+        // reproduce the edge geometry shows up here in one number.
+        if (!aPc.IsNull())
+        {
+          BRepAdaptor_Curve aC3(anEdge);
+          BRepAdaptor_Surface aS3(aFace, false);
+          const double aC1 = aC3.FirstParameter();
+          const double aC2End = aC3.LastParameter();
+          double aMaxDev = 0.0;
+          double aAt = aC1;
+          for (int k = 0; k <= 32; ++k)
+          {
+            const double t = aC1 + (aC2End - aC1) * (double)k / 32.0;
+            const gp_Pnt aP3 = aC3.Value(t);
+            const gp_Pnt2d aUV = aPc->Value(t);
+            const gp_Pnt aPS = aS3.Value(aUV.X(), aUV.Y());
+            const double d = aP3.Distance(aPS);
+            if (d > aMaxDev)
+            {
+              aMaxDev = d;
+              aAt = t;
+            }
+          }
+          std::cout << " dev=" << aMaxDev << " at=" << aAt;
+        }
+        std::cout << " uv=(" << aPf.X() << "," << aPf.Y() << ")-(" << aPl.X() << "," << aPl.Y()
+                  << ")";
+        double aCF = 0.0, aCL = 0.0;
+        TopLoc_Location aLoc;
+        const occ::handle<Geom_Curve> aC3d = BRep_Tool::Curve(anEdge, aLoc, aCF, aCL);
+        std::cout << " c3d=" << (aC3d.IsNull() ? "null" : aC3d->DynamicType()->Name())
+                  << " c3drange=[" << aCF << "," << aCL << "] verts=";
+        for (TopExp_Explorer aVtxExp(anEdge, TopAbs_VERTEX); aVtxExp.More(); aVtxExp.Next())
+        {
+          const TopoDS_Vertex& aVtx = TopoDS::Vertex(aVtxExp.Current());
+          const gp_Pnt         pv = BRep_Tool::Pnt(aVtx);
+          std::cout << "[" << pv.X() << "," << pv.Y() << "," << pv.Z()
+                    << " tol=" << BRep_Tool::Tolerance(aVtx) << "]";
+        }
+        std::cout << std::endl;
+      }
+    }
+    std::cout << std::defaultfloat;
   }
   return 0;
 }

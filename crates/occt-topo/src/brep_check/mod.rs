@@ -16,7 +16,7 @@ use crate::abs::ShapeType;
 use crate::bop_occt_util::{explore, iter_children, shape_key};
 use crate::brep_tool::BRepTool;
 use crate::shape::{Edge, Face, Shell, Solid, TopoShape, Vertex, Wire};
-use crate::shell_check::shell_is_closed;
+use crate::shell_check::{shell_closure_status, ShellClosureStatus};
 use crate::tgeometry::{EdgeGeom, GeometryRegistry};
 use crate::topo_tools::{faces_of, ShapeMapKey};
 
@@ -26,10 +26,12 @@ mod face;
 mod polygon_on_triangulation;
 mod prec;
 mod wire_closed;
+mod wire_context;
 pub use edge_tolerance::edge_tolerance;
 pub(crate) use face::face_check;
 pub use prec::{prec_curve, prec_surface};
 pub use wire_closed::wire_closed;
+pub use wire_context::{self_intersect, wire_in_context, SelfIntersectResult};
 
 /// `BRepCheck_Status` (`BRepCheck_Status.hxx:20-59`), declaration order kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,10 +292,11 @@ fn shell_check_one(sh: &Shell) -> Vec<Status> {
     }
     // `BRepCheck_Shell::Closed` (`BRepCheck_Shell.cxx:404-438`) is the single
     // control flow for shell closure; `shape_checks` delegates here too.
-    if !shell_is_closed(sh) {
-        return vec![Status::NotClosed];
+    match shell_closure_status(sh) {
+        ShellClosureStatus::Closed => vec![Status::NoError],
+        ShellClosureStatus::NotClosed => vec![Status::NotClosed],
+        ShellClosureStatus::InvalidMultiConnexity => vec![Status::InvalidMultiConnexity],
     }
-    vec![Status::NoError]
 }
 
 fn solid_check(s: &Solid) -> Vec<Status> {
@@ -302,8 +305,12 @@ fn solid_check(s: &Solid) -> Vec<Status> {
         return vec![Status::EmptyShell];
     }
     for sh in &shells {
-        if !shell_is_closed(&Shell(sh.clone())) {
-            return vec![Status::NotClosed];
+        match shell_closure_status(&Shell(sh.clone())) {
+            ShellClosureStatus::Closed => {}
+            ShellClosureStatus::NotClosed => return vec![Status::NotClosed],
+            ShellClosureStatus::InvalidMultiConnexity => {
+                return vec![Status::InvalidMultiConnexity]
+            }
         }
     }
     vec![Status::NoError]
@@ -325,6 +332,7 @@ impl Analyzer {
         };
         a.perform(&shape);
         a.perform_edge_contexts(&shape);
+        a.perform_face_contexts(&shape);
         a
     }
 
@@ -374,6 +382,66 @@ impl Analyzer {
                     .context_statuses
                     .entry(shape_key(&face_shape))
                     .or_insert(statuses);
+            }
+        }
+    }
+
+    /// `BRepCheck_Analyzer::Perform`'s wire-in-face and face verdict phase
+    /// (`BRepCheck_Analyzer.cxx:156-282`): `performwire` from the edge-in-face
+    /// statuses, then `BRepCheck_Wire::InContext(face)` for every wire, then
+    /// `OrientationOfWires` or, when either flag is down, `UnorientableShape`
+    /// on the face.
+    fn perform_face_contexts(&mut self, shape: &TopoShape) {
+        for face_shape in explore(shape, ShapeType::Face) {
+            // `cxx:157-195`: a face whose edge in this face has no usable 2D
+            // representation skips the wire orientation half.
+            let mut performwire = true;
+            for edge_shape in explore(&face_shape, ShapeType::Edge) {
+                let Some(result) = self.results.get(&shape_key(&edge_shape)) else {
+                    continue;
+                };
+                let Some(statuses) = result.status_on_shape(&face_shape) else {
+                    continue;
+                };
+                if statuses.iter().any(|s| {
+                    matches!(
+                        s,
+                        Status::NoCurveOnSurface
+                            | Status::InvalidCurveOnSurface
+                            | Status::InvalidRange
+                            | Status::InvalidCurveOnClosedSurface
+                    )
+                }) {
+                    performwire = false;
+                    break;
+                }
+            }
+
+            // `cxx:212-257`.
+            let mut orientofwires = performwire;
+            for wire_shape in explore(&face_shape, ShapeType::Wire) {
+                let statuses = wire_in_context(
+                    &Wire(wire_shape.clone()),
+                    &Face(face_shape.clone()),
+                );
+                if orientofwires && statuses.iter().any(|s| *s != Status::NoError) {
+                    orientofwires = false;
+                }
+                if let Some(result) = self.results.get_mut(&shape_key(&wire_shape)) {
+                    result
+                        .context_statuses
+                        .entry(shape_key(&face_shape))
+                        .or_insert(statuses);
+                }
+            }
+
+            // `cxx:262-282`: `OrientationOfWires` stays behind
+            // `face::ORIENTATION_OF_WIRES`; its classifier already runs inside
+            // `face_check`, so only the `SetUnorientable` arm is new here.
+            if !(performwire && orientofwires) {
+                if let Some(result) = self.results.get_mut(&shape_key(&face_shape)) {
+                    result.statuses.push(Status::UnorientableShape);
+                }
             }
         }
     }

@@ -4,7 +4,8 @@ use super::prelude::*;
 // Constants (mirror BRepGProp_Gauss.cxx)
 // ---------------------------------------------------------------------------
 
-pub(super) const GPM: usize = 64; // math::GaussPointsMax()
+// `math::GaussPointsMax()` (`math.cxx:25-28`) returns 61, not 64.
+pub(super) const GPM: usize = 61;
 pub(super) const EPS_PARAM: f64 = 1e-12;
 pub(super) const EPS_DIM: f64 = 1e-30;
 pub(super) const ERROR_ALGEBR_RATIO: f64 = 2.0 / 3.0;
@@ -282,22 +283,50 @@ pub(super) enum SurfKind {
     Sphere,
     Torus,
     Cone,
+    /// `GeomAbs_BSplineSurface` (`BRepGProp_Face.cxx:56-63`).
+    BSpline,
+    /// `GeomAbs_BezierSurface` (`BRepGProp_Face.cxx:50-54`).
+    Bezier,
     Other,
 }
 
 pub(super) fn classify_surface_kind(s: &dyn Surface) -> SurfKind {
-    match classify_surface(s) {
-        crate::brep_surface::SurfaceKind::Plane => SurfKind::Plane,
-        crate::brep_surface::SurfaceKind::Sphere => SurfKind::Sphere,
-        _ => {
-            if cylinder_frame(s).is_some() {
-                SurfKind::Cylinder
-            } else if cone_frame(s).is_some() {
-                SurfKind::Cone
-            } else {
-                SurfKind::Other
-            }
-        }
+    // `GeomAdaptor_Surface::Load` (`cxx:422-513`) peels RectangularTrimmed
+    // then matches DynamicType. BRepGProp_Face reads Degree/NbKnots from
+    // `GeomSurfaceOriginal()` for BSpline (`BRepGProp_Face.cxx:56-63`).
+    // `cylinder_frame` / `cone_frame` are local (0,0) heuristics and must not
+    // override a real BSpline/Bezier (Shape-1 FACE31: deg12 BSpline was
+    // mis-tagged Cylinder → Nu=9 → area 43.185 vs OCC 43.128).
+    if let Some(basis) = s.rectangular_trimmed_basis() {
+        return classify_surface_kind(basis.as_ref());
+    }
+    if s.gp_pln().is_some() {
+        return SurfKind::Plane;
+    }
+    if s.gp_sphere().is_some() {
+        return SurfKind::Sphere;
+    }
+    if s.gp_torus().is_some() {
+        return SurfKind::Torus;
+    }
+    if s.gp_cylinder().is_some() {
+        return SurfKind::Cylinder;
+    }
+    if s.gp_cone().is_some() {
+        return SurfKind::Cone;
+    }
+    if s.is_bezier_surface() {
+        return SurfKind::Bezier;
+    }
+    if s.is_bspline_surface() {
+        return SurfKind::BSpline;
+    }
+    if cylinder_frame(s).is_some() {
+        SurfKind::Cylinder
+    } else if cone_frame(s).is_some() {
+        SurfKind::Cone
+    } else {
+        SurfKind::Other
     }
 }
 

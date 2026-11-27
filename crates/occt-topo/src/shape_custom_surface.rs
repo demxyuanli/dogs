@@ -35,6 +35,15 @@ pub fn convert_to_periodic(surf: &Arc<dyn Surface>, preci: f64) -> Option<Arc<dy
     // ShapeAnalysis_Surface sas(mySurf); sas.IsU/VClosed(preci) (cxx:485-492).
     let u_closed = sa_is_u_closed(surf.as_ref(), preci);
     let v_closed = sa_is_v_closed(surf.as_ref(), preci);
+    if std::env::var_os("OCC_STEP_DBG").is_some() {
+        eprintln!(
+            "  C2P uclosed={u_closed} vclosed={v_closed} up={} vp={} nu={} nv={} preci={preci:e}",
+            bs.is_u_periodic(),
+            bs.is_v_periodic(),
+            bs.nb_poles_u(),
+            bs.nb_poles_v()
+        );
+    }
     if !u_closed && !v_closed {
         return None;
     }
@@ -108,6 +117,25 @@ pub fn convert_to_periodic(surf: &Arc<dyn Surface>, preci: f64) -> Option<Arc<dy
 
     if !converted {
         return None;
+    }
+    if std::env::var_os("OCC_STEP_DBG").is_some() {
+        let dv: Vec<f64> = {
+            let mut d: Vec<f64> = Vec::new();
+            for &x in bs.knots_v() {
+                if d.last().is_none_or(|p| *p != x) {
+                    d.push(x);
+                }
+            }
+            d
+        };
+        eprintln!(
+            "  C2P out@{:p} nv={} vflat={} vdistinct={} vp={}",
+            (surf.as_ref() as *const dyn Surface) as *const (),
+            bs.nb_poles_v(),
+            bs.knots_v().len(),
+            dv.len(),
+            bs.is_v_periodic()
+        );
     }
     Some(Arc::new(bs))
 }

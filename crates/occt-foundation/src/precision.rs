@@ -69,10 +69,31 @@ pub fn epsilon(value: f64) -> f64 {
 /// Format a real the way OCCT ASCII writers do: `ostream` with
 /// `precision(17)` and `defaultfloat` (same family as `printf("%.17g")`).
 ///
-/// Used by `GeomTools` / `TopLoc_LocationSet` writers so values such as
-/// `1e-30` are not flushed to fixed-point zeros (`GeomTools.cxx` precision
-/// setup; audit A-06).
+/// Used by `GeomTools` / `TopTools_LocationSet` writers so values such as
+/// `1e-30` are not flushed to fixed-point zeros (`GeomTools_CurveSet.cxx:656`
+/// sets `precision(17)`, `TopTools_LocationSet.cxx:187` sets `precision(15)`).
 pub fn format_ostream_real(v: f64) -> String {
+    format_ostream_real_precision(v, 17)
+}
+
+/// `printf("%g")` exponent digits: a sign plus at least two digits.
+fn pad_exponent(exp_txt: &str) -> String {
+    let Some(rest) = exp_txt.strip_prefix('e') else {
+        return exp_txt.to_string();
+    };
+    let (sign, digits) = match rest.strip_prefix('-') {
+        Some(d) => ('-', d),
+        None => ('+', rest.strip_prefix('+').unwrap_or(rest)),
+    };
+    if digits.len() >= 2 {
+        format!("e{sign}{digits}")
+    } else {
+        format!("e{sign}0{digits}")
+    }
+}
+
+/// `ostream::precision(thePrec)` + `defaultfloat`, i.e. `printf("%.{thePrec}g")`.
+pub fn format_ostream_real_precision(v: f64, prec: usize) -> String {
     if !v.is_finite() {
         return format!("{v}");
     }
@@ -81,11 +102,37 @@ pub fn format_ostream_real(v: f64) -> String {
     }
     let abs = v.abs();
     let exp = abs.log10().floor() as i32;
-    // `%g`: scientific when exponent < -4 or >= precision.
-    if exp < -4 || exp >= 17 {
-        format!("{v:.16e}")
+    // `%g`: scientific when the exponent is < -4 or >= the precision.
+    if exp < -4 || exp >= prec as i32 {
+        // `prec` significant digits, trailing zeros trimmed like `%g`; the
+        // port used to keep them, so `1.220884e-16` came out as
+        // `1.2208840000000000e-16`.
+        let raw = format!("{v:.*e}", prec.saturating_sub(1));
+        let (mant, exp_txt) = match raw.find('e') {
+            Some(pos) => raw.split_at(pos),
+            None => (&raw[..], ""),
+        };
+        let mut mant = mant.to_string();
+        if mant.contains('.') {
+            while mant.ends_with('0') {
+                mant.pop();
+            }
+            if mant.ends_with('.') {
+                mant.pop();
+            }
+        }
+        // `%g` prints the exponent with at least two digits (`1e-07`, `1e+20`),
+        // and Rust's `{:e}` does not (`1e-7`). OCCT reads both, but the record
+        // compares text lengths, so match the C library form exactly.
+        let exp_txt = pad_exponent(exp_txt);
+        format!("{mant}{exp_txt}")
     } else {
-        let frac = (16 - exp).clamp(0, 17) as usize;
+        // `%g` counts significant digits, so the decimal count is
+        // `prec - 1 - exp` and exceeds `prec` for values below 1:
+        // `0.0026645...` needs 19 decimals to round-trip at precision 17. The
+        // previous `.clamp(0, 17)` capped it at 17 and silently dropped the
+        // last two digits.
+        let frac = (prec as i32 - 1 - exp).max(0) as usize;
         let mut s = format!("{v:.frac$}");
         if s.contains('.') {
             while s.ends_with('0') {

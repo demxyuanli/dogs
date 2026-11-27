@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use occt_core::gp::{GpPnt2d, GpTrsf2d, TrsfForm};
 use occt_geom2d::curve::Curve2d;
-use occt_geom2d::trimmed::Geom2dTrimmedCurve;
 
 use occt_topo::builder::TopoBuilder;
 use occt_topo::meshing::edge_discret::CurveOnSurface;
@@ -99,6 +98,7 @@ pub(super) fn pcurve_edge(
 pub(super) fn reverse_curves_2d(edges: &[Edge], face: &TopoShape) -> Vec<Edge> {
     let reg = GeometryRegistry::global();
     let key = GeometryRegistry::shape_key(face);
+    let trace = std::env::var_os("DOGS_IGES_UV_TRACE").is_some();
     let mut built = Vec::with_capacity(edges.len());
     for edge in edges.iter().rev() {
         let orientation = edge.0.orientation().reversed();
@@ -111,6 +111,14 @@ pub(super) fn reverse_curves_2d(edges: &[Edge], face: &TopoShape) -> Vec<Edge> {
         let (p1, p2) = reg
             .pcurve_range(&edge.0, key)
             .unwrap_or_else(|| reg.edge_parameters(&edge.0));
+        if trace {
+            let a = pc.d0(p1);
+            let b = pc.d0(p2);
+            eprintln!(
+                "REV2D before range=[{:.9},{:.9}] vals=({:.6},{:.6})->({:.6},{:.6}) per={}",
+                p1, p2, a.x(), a.y(), b.x(), b.y(), pc.is_periodic()
+            );
+        }
         let (first, last) = if pc.is_periodic() {
             (pc.reversed_parameter(p2), pc.reversed_parameter(p1))
         } else {
@@ -120,6 +128,14 @@ pub(super) fn reverse_curves_2d(edges: &[Edge], face: &TopoShape) -> Vec<Edge> {
             )
         };
         let rev: Arc<dyn Curve2d> = Arc::from(pc.reversed());
+        if trace {
+            let a = rev.d0(first);
+            let b = rev.d0(last);
+            eprintln!(
+                "REV2D after  range=[{:.9},{:.9}] vals=({:.6},{:.6})->({:.6},{:.6})",
+                first, last, a.x(), a.y(), b.x(), b.y()
+            );
+        }
         let mut neu = pcurve_edge(face, rev, first, last);
         neu.0.set_orientation(orientation);
         built.push(neu);
@@ -136,6 +152,9 @@ pub(super) fn mapped_pcurve(
 ) -> Result<(Arc<dyn Curve2d>, f64, f64), String> {
     // `Transfer2dTopoBasicCurve` (`cxx:1217-1230`).
     let span = basic_curve_2d(session.model, index)?;
+    let sv1 = span.curve.d0(span.first);
+    let sv2 = span.curve.d0(span.last);
+    let (sf, sl) = (span.first, span.last);
     let (curve, mut first, mut last) = apply_uv_trsf(span, trans);
     let surf = GeometryRegistry::global()
         .face_surface(face)
@@ -147,27 +166,58 @@ pub(super) fn mapped_pcurve(
             .map_err(|e| e.to_string())?;
     }
     let pc = ShapeBuildEdge.transform_pcurve(&curve, &ntrsf, u_fact, &mut first, &mut last);
+    if std::env::var_os("DOGS_IGES_UV_TRACE").is_some() {
+        let m = trans.vectorial_part();
+        let loc = trans.translation_part();
+        let p1 = pc.d0(first);
+        let p2 = pc.d0(last);
+        eprintln!(
+            "UVTRACE idx={} form={:?} m=[[{:.6},{:.6}],[{:.6},{:.6}]] loc=({:.6},{:.6}) sf={:.6} ufact={:.6} span=[{:.9},{:.9}] sv=({:.6},{:.6})->({:.6},{:.6}) pc=({:.6},{:.6})->({:.6},{:.6})",
+            index,
+            trans.form(),
+            m.value(0, 0),
+            m.value(0, 1),
+            m.value(1, 0),
+            m.value(1, 1),
+            loc.x(), loc.y(),
+            trans.scale_factor(),
+            u_fact,
+            sf,
+            sl,
+            sv1.x(), sv1.y(),
+            sv2.x(), sv2.y(),
+            p1.x(), p1.y(),
+            p2.x(), p2.y()
+        );
+    }
     Ok((pc, first, last))
 }
 
+/// `Transfer2dTopoBasicCurve` (`IGESToBRep_IGESBoundary.cxx:1259-1262`).
+///
+/// The trim of the transferred 2D curve is carried by the edge range; the curve
+/// registered on the edge is the untrimmed basis, exactly as OCCT unwraps a
+/// `Geom2d_TrimmedCurve` before `ShapeBuild_Edge::MakeEdge`. Keeping the wrapper
+/// would make `curve->FirstParameter()/LastParameter()` report the trim range,
+/// which `ReverseCurves2d` (`cxx:397-426`) uses as the clamp for the reversed
+/// range: on a line OCCT clamps against `-Precision::Infinite()` and keeps
+/// `[-p2, -p1]`, while the wrapper collapsed it to `[0, 0]`.
 pub(super) fn apply_uv_trsf(span: Curve2dSpan, trans: &GpTrsf2d) -> (Arc<dyn Curve2d>, f64, f64) {
-    if trans.form() == TrsfForm::Identity {
-        return (span.curve, span.first, span.last);
-    }
-    let nf = span.curve.transformed_parameter(span.first, trans);
-    let nl = span.curve.transformed_parameter(span.last, trans);
-    let mut cloned = span.curve.clone_dyn();
-    cloned.transform(trans);
-    let basis = match cloned.trimmed_basis() {
-        Some(b) => Arc::from(b.clone_dyn()),
-        None => Arc::from(cloned),
+    let (curve, first, last) = if trans.form() == TrsfForm::Identity {
+        (span.curve, span.first, span.last)
+    } else {
+        let nf = span.curve.transformed_parameter(span.first, trans);
+        let nl = span.curve.transformed_parameter(span.last, trans);
+        let mut cloned = span.curve.clone_dyn();
+        cloned.transform(trans);
+        let (first, last) = if nf <= nl { (nf, nl) } else { (nl, nf) };
+        (Arc::from(cloned), first, last)
     };
-    let (first, last) = if nf <= nl { (nf, nl) } else { (nl, nf) };
-    (
-        Arc::new(Geom2dTrimmedCurve::new(basis, first, last)),
-        first,
-        last,
-    )
+    let basis = match curve.trimmed_basis() {
+        Some(b) => Arc::from(b.clone_dyn()),
+        None => curve,
+    };
+    (basis, first, last)
 }
 
 pub(super) fn attach_pcurve(

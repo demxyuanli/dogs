@@ -176,20 +176,23 @@ use super::*;
 
     #[test]
     fn plane_cone_circle_perpendicular_axis() {
-        // Cone apex at origin, axis +Z, semi-angle 30°; plane z=1 → circle of
-        // radius tan(30°) at (0,0,1).
+        // Cone placement plane z=-1, ref radius tan(30°), axis +Z, semi-angle
+        // 30°: `gp_Cone::Apex()` (`gp_Cone.hxx:105-111`) puts the apex at
+        // (0,0,-2), so the plane z=1 is 3 above it -> circle of radius
+        // 3*tan(30°) at (0,0,1).
         let zdir = GpDir::from_axis(DirAxis::Z);
         let h = 1.0;
         let radius = h * (PI / 6.0).tan();
         let loc = GpPnt::new(0.0, 0.0, -h);
         let ax3 = GpAx3::new(loc, zdir, &GpDir::from_axis(DirAxis::X)).unwrap();
         let cone = GpCone::new(ax3, radius, PI / 6.0).unwrap();
-        assert!(cone.apex().distance(&GpPnt::new(0., 0., 0.)) < 1e-9, "apex {:?}", cone.apex());
+        assert!(cone.apex().distance(&GpPnt::new(0., 0., -2.0)) < 1e-9, "apex {:?}", cone.apex());
         let pl = plane(GpPnt::new(0.0, 0.0, 1.0), zdir);
         match quadric_quadric_plane_cone(&pl, &cone, ANGULAR, CONFUSION) {
             QuadricIntersection::Circle(c) => {
                 assert!(c.location().distance(&GpPnt::new(0., 0., 1.)) < 1e-9, "center {:?}", c.location());
-                assert!((c.radius() - radius).abs() < 1e-9, "radius {} vs {}", c.radius(), radius);
+                let r_at_plane = 3.0 * (PI / 6.0).tan();
+                assert!((c.radius() - r_at_plane).abs() < 1e-9, "radius {} vs {}", c.radius(), r_at_plane);
                 for k in 0..8 {
                     let p = clib::circle_value(&c, 2.0 * PI * k as f64 / 8.0);
                     assert!(on_plane(&p, &pl, 1e-9));

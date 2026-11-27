@@ -275,12 +275,31 @@ int runEdgeRep(const TopoDS_Shape& theShape);
 // Per-subshape `BRepCheck_Analyzer::Status` dump (the port's `record_dump
 // --statuses` counterpart).
 int runStatusDump(const TopoDS_Shape& theShape);
+// `BRepCheck_Wire::InContext(face)` sub-checks per wire: SelfIntersect / Closed
+// / Orientation / Closed2d, so the port can be aligned check by check instead
+// of only through the aggregate `VALID` field.
+int runWireChecks(const TopoDS_Shape& theShape);
+// Per-edge pcurve dump of the face whose 3D bbox matches `theBox` (6 values),
+// for comparing two writers' output of the same face.
+int runFacePc(const TopoDS_Shape& theShape, const double* theBox, const double theTol);
 // Per-vertex census: identity, point, tolerance and edge endpoint slots.
 int runVertexRep(const TopoDS_Shape& theShape);
 int runRecordRoundTrip(const TopoDS_Shape& theShape, const char* theInput, const char* theFormat,
                        const char* theMidPath, const char* theOutPath, double theDeflection,
                        double theAngle);
+// Transfer produced no shape (`OneShape` null after a caught failure). Writes
+// the same empty RECORD the port writes, so a shared null transfer compares
+// equal instead of a missing file.
+int write_absent_record(const char* theStage, const char* theInput, const char* theOutPath,
+                        double theDeflection, double theAngle);
 int runIges(const TopoDS_Shape& theShape, const char* thePath);
 int runIgesPc(const TopoDS_Shape& theShape, const char* thePath);
+// Per-face mesh census (nodes / triangles / 3D area / node bbox), sorted so the
+// two sides' face traversal order does not matter. Counterpart of the port's
+// `MSHFACEDBG` `MSHFACE` lines.
+int runFaceMeshStats(const TopoDS_Shape& theShape, double theDeflection, double theAngle);
+// Per-face edge census over the whole model (`BRepMesh` face order), matched by
+// bbox against the record's face list.
+int runFaceEdgesAll(const TopoDS_Shape& theShape, double theDeflection, double theAngle);
 int runOffsetSurf(const TopoDS_Shape& theShape, const double theOffset);
 int runExtSS();

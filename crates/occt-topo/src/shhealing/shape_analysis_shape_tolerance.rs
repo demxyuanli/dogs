@@ -139,6 +139,13 @@ impl ShapeAnalysisShapeTolerance {
     }
 
     /// `AddTolerance(shape, type)` (`cxx:238-300`).
+    ///
+    /// `cxx:250,263,278` iterate with `TopExp_Explorer`, which yields one entry
+    /// per *occurrence* in the shape tree, not per distinct sub-shape: an edge
+    /// shared by two faces is counted twice, a vertex once per incident edge.
+    /// That multiplicity is what `GlobalTolerance(0)` averages, so it has to use
+    /// `explorer_shapes` and not the distinct-shape helpers (`faces_of` etc.),
+    /// which would change the written `UNCERTAINTY_MEASURE_WITH_UNIT`.
     pub fn add_tolerance(&mut self, shape: &TopoShape, ty: ShapeType) {
         let mut nbt = 0i32;
         let mut cmin = 0.0;
@@ -146,9 +153,9 @@ impl ShapeAnalysisShapeTolerance {
         let mut cmax = 0.0;
 
         if ty == ShapeType::Face || ty == ShapeType::Shape {
-            for f in faces_of(shape) {
+            for sh in explorer_shapes(shape, ShapeType::Face) {
                 add_tol(
-                    BRepTool::face_tolerance(&f),
+                    BRepTool::face_tolerance(&Face(sh)),
                     &mut nbt,
                     &mut cmin,
                     &mut cmoy,
@@ -157,9 +164,9 @@ impl ShapeAnalysisShapeTolerance {
             }
         }
         if ty == ShapeType::Edge || ty == ShapeType::Shape {
-            for e in edges_of(shape) {
+            for sh in explorer_shapes(shape, ShapeType::Edge) {
                 add_tol(
-                    BRepTool::edge_tolerance(&e),
+                    BRepTool::edge_tolerance(&Edge(sh)),
                     &mut nbt,
                     &mut cmin,
                     &mut cmoy,
@@ -168,9 +175,9 @@ impl ShapeAnalysisShapeTolerance {
             }
         }
         if ty == ShapeType::Vertex || ty == ShapeType::Shape {
-            for v in vertices_of(shape) {
+            for sh in explorer_shapes(shape, ShapeType::Vertex) {
                 add_tol(
-                    BRepTool::vertex_tolerance(&v),
+                    BRepTool::vertex_tolerance(&Vertex(sh)),
                     &mut nbt,
                     &mut cmin,
                     &mut cmoy,

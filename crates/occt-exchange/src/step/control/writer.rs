@@ -99,6 +99,17 @@ impl Writer {
 
     /// `Transfer` (`cxx:100+`).
     pub fn transfer(&mut self, shape: &TopoShape, mode: StepModelType) -> ReturnStatus {
+        // `STEPControl_Controller::TransferWriteShape` (`cxx:466-470`) hands the
+        // model's `write.assembly` value to the write actor before every
+        // transfer: `ActWrite->SetGroupMode(aModel->InternalParameters
+        // .WriteAssembly)`. `DESTEP_Parameters` defaults it to the
+        // `write.step.assembly` static, whose default is `Auto` (=2), so
+        // `IsAssembly` (`STEPControl_ActorWrite.cxx:698-743`) turns a compound
+        // with more than one child into a product/NAUO/CDSR structure instead
+        // of a flat representation. Without this the actor keeps the
+        // constructor's 0 (`cxx:279-284`) and every compound is written flat.
+        self.actor
+            .set_group_mode(self.actor.write_params().write_assembly);
         self.actor.set_mode(mode);
         let Ok(mut sess) = self.session.lock() else {
             return ReturnStatus::RetError;

@@ -105,13 +105,138 @@ pub fn edge_face_usage(shape: &TopoShape) -> HashMap<EdgeKey, EdgeFaces> {
     usage
 }
 
+/// `BRepCheck_Shell::NbConnectedSet` (`BRepCheck_Shell.cxx:897-1006`): the
+/// number of connected face sets the shell falls apart into once every edge
+/// used by three or more faces is left out of the propagation. `Closed` calls it
+/// for exactly those edges (`cxx:409-423`) and only rejects the shell when the
+/// answer is greater than one, so a seam edge shared twice by each of two faces
+/// (four face references) is legal.
+pub fn nb_connected_set(shape: &TopoShape) -> usize {
+    use crate::topo_tools::{explorer_shapes, AncestorMap, ShapeMapKey};
+    use std::collections::VecDeque;
+
+    // `cxx:903-905`: TopExp::MapShapesAndAncestors(shape, EDGE, FACE, parents).
+    let parents = AncestorMap::map_shapes_and_ancestors(shape, ShapeType::Edge, ShapeType::Face);
+
+    // `cxx:907-912`: every face of the shell, keyed by `IsSame`.
+    let mut face_shapes: HashMap<ShapeMapKey, TopoShape> = HashMap::new();
+    for f in explorer_shapes(shape, ShapeType::Face) {
+        face_shapes
+            .entry(crate::topo_tools::shape_map_key(&f))
+            .or_insert(f);
+    }
+    // `theFaces`, the set the walk consumes from.
+    let mut the_faces: HashSet<ShapeMapKey> = face_shapes.keys().cloned().collect();
+
+    // `cxx:913-926`: the edges with more than two face references, and the
+    // ones whose own orientation is neither FORWARD nor REVERSED.
+    let mut multi_edges: Vec<(ShapeMapKey, TopoShape)> = Vec::new();
+    let mut multi_edge_keys: HashSet<ShapeMapKey> = HashSet::new();
+    let mut unoriented_edges: HashSet<ShapeMapKey> = HashSet::new();
+    for i in 0..parents.length() {
+        let ed = parents.find_key(i);
+        let key = crate::topo_tools::shape_map_key(ed);
+        if parents.ancestors(i).len() > 2 {
+            multi_edges.push((key.clone(), ed.clone()));
+            multi_edge_keys.insert(key.clone());
+        }
+        if !(ed.orientation.is_forward() || ed.orientation.is_reversed()) {
+            unoriented_edges.insert(key);
+        }
+    }
+
+    // `cxx:928-1004`: start from each multi-connected edge and propagate over
+    // the simple (at most two references) edges.
+    let mut sets = 0usize;
+    for (key, ed) in multi_edges {
+        if unoriented_edges.contains(&key) {
+            continue;
+        }
+        let mut new_set = false;
+        let seeds: Vec<TopoShape> = parents
+            .find_from_key(&ed)
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+        for seed in seeds {
+            let seed_key = crate::topo_tools::shape_map_key(&seed);
+            if !the_faces.contains(&seed_key) {
+                continue;
+            }
+            new_set = true;
+            the_faces.remove(&seed_key);
+            let mut queue: VecDeque<ShapeMapKey> = VecDeque::new();
+            queue.push_back(seed_key);
+            while let Some(cur) = queue.pop_front() {
+                let Some(face) = face_shapes.get(&cur) else {
+                    continue;
+                };
+                for e in explorer_shapes(face, ShapeType::Edge) {
+                    if multi_edge_keys.contains(&crate::topo_tools::shape_map_key(&e)) {
+                        continue;
+                    }
+                    let Some(ancestors) = parents.find_from_key(&e) else {
+                        continue;
+                    };
+                    for anc in ancestors {
+                        let anc_key = crate::topo_tools::shape_map_key(anc);
+                        if the_faces.remove(&anc_key) {
+                            queue.push_back(anc_key);
+                        }
+                    }
+                }
+            }
+            if the_faces.is_empty() {
+                break;
+            }
+        }
+        if new_set {
+            sets += 1;
+        }
+        if the_faces.is_empty() {
+            break;
+        }
+    }
+    sets
+}
+
+/// `BRepCheck_Shell::Closed` (`BRepCheck_Shell.cxx:404-438`) as a status:
+/// every edge must be referenced by two faces; a single reference is accepted
+/// only for a degenerated edge, and a reference count of 0 or 3+ is resolved by
+/// [`nb_connected_set`], which must report a single connected set.
+pub fn shell_closure_status(shell: &Shell) -> ShellClosureStatus {
+    let usage = edge_face_usage(&shell.0);
+    for u in usage.values() {
+        match u.count {
+            2 => {}
+            1 => {
+                if !BRepTool::is_degenerated(&u.edge) {
+                    return ShellClosureStatus::NotClosed;
+                }
+            }
+            _ => {
+                if nb_connected_set(&shell.0) > 1 {
+                    return ShellClosureStatus::InvalidMultiConnexity;
+                }
+            }
+        }
+    }
+    ShellClosureStatus::Closed
+}
+
+/// Outcome of `BRepCheck_Shell::Closed` (`BRepCheck_Shell.cxx:404-438`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellClosureStatus {
+    Closed,
+    NotClosed,
+    InvalidMultiConnexity,
+}
+
 /// `BRepCheck_Shell::Closed` (`BRepCheck_Shell.cxx:404-438`): every edge of the
 /// shell must be referenced by exactly two face occurrences, except an edge with
 /// a single reference, which closes the shell when it is *degenerated* — the
-/// pole edge of a sphere or the apex edge of a cone (`cxx:425-437`). Zero or
-/// three-or-more references lead into the multi-connexity branch
-/// (`cxx:409-423`), whose `NbConnectedSet` is not ported: the shell is reported
-/// not closed instead of counting connected face sets.
+/// pole edge of a sphere or the apex edge of a cone (`cxx:425-437`). An edge
+/// with zero or three-or-more references enters the multi-connexity branch
+/// (`cxx:409-423`), which [`nb_connected_set`] resolves.
 pub fn validate_shell_closed(shell: &Shell) -> Result<(), String> {
     let usage = edge_face_usage(&shell.0);
     let mut offending: Vec<(String, usize)> = usage
@@ -119,29 +244,24 @@ pub fn validate_shell_closed(shell: &Shell) -> Result<(), String> {
         .filter(|(_, u)| match u.count {
             1 => !BRepTool::is_degenerated(&u.edge),
             2 => false,
-            _ => true,
+            _ => false,
         })
         .map(|(k, u)| (format!("{:#x}@{:?}", k.0, k.1), u.count))
         .collect();
     offending.sort();
-    if crate::debug_flags::shell_dbg() {
-        eprintln!(
-            "[shelldbg] total_edges={} offending={:?}",
-            usage.len(),
-            offending
-        );
+    if let Some((k, c)) = offending.first() {
+        return Err(format!("edge {k} used by {c} face(s)"));
     }
-    if offending.is_empty() {
-        Ok(())
-    } else {
-        let msg = offending
-            .iter()
-            .map(|(k, c)| format!("edge {k} used by {c} face(s)"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        Err(msg)
+    match shell_closure_status(shell) {
+        ShellClosureStatus::Closed => Ok(()),
+        ShellClosureStatus::NotClosed => Err("not closed".to_string()),
+        ShellClosureStatus::InvalidMultiConnexity => Err(format!(
+            "edge used by 3+ faces splits the shell into {} connected set(s)",
+            nb_connected_set(&shell.0)
+        )),
     }
 }
+
 
 /// A shell is closed when every boundary edge is shared by exactly 2 faces, a
 /// single-use edge being accepted only when it is degenerated

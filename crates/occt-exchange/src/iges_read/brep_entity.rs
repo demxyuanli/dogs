@@ -61,6 +61,10 @@ pub(in crate::iges_read) fn transfer_brep_entity(
     session: &mut Session<'_>,
     index: usize,
 ) -> Result<Option<TopoShape>, String> {
+    // `IGESToBRep_BRepEntity` ctors (`cxx:89-115`): `SetContinuity(0)`.
+    // Without this, `TransferTopoBasicCurve` would C0-split EdgeList
+    // BSplines (`GetContinuity() >= 1`) and invent edges OCC does not.
+    session.continuity = 0;
     let type_number = session.model.entity(index)?.type_number;
     match type_number {
         510 => transfer_face(session, index),
@@ -314,6 +318,21 @@ fn transfer_loop(
             }
         }
 
+        if std::env::var_os("DOGS_IGES_LOOP_TRACE").is_some() {
+            eprintln!(
+                "LOOPITEM loop={} iedge={} itype={} orientation={} n3d={} oris={:?}",
+                loop_index,
+                iedge,
+                itype,
+                orientation,
+                curve3d.len(),
+                curve3d
+                    .iter()
+                    .map(|e| e.0.orientation())
+                    .collect::<Vec<_>>()
+            );
+        }
+
         // processing of 2d curves (`cxx:394-413`). `Curves2d` stays null unless
         // the single-edge / single-param-curve / one-topo-curve test passes.
         let mut curves2d: Vec<Option<usize>> = Vec::new();
@@ -331,6 +350,21 @@ fn transfer_loop(
         if iedge == 1 {
             // `sewd = IB->WireData(); // initialization` (`cxx:423-427`).
             sewd_started = true;
+        }
+        if std::env::var_os("DOGS_IGES_LOOP_TRACE").is_some() {
+            eprintln!(
+                "LOOPSET loop={} iedge={} lsewd={} loris={:?} out={} oor={:?} same={}",
+                loop_index,
+                iedge,
+                lsewd.len(),
+                lsewd.iter().map(|e| e.0.orientation()).collect::<Vec<_>>(),
+                boundary.out.len(),
+                boundary.out.iter().map(|e| e.0.orientation()).collect::<Vec<_>>(),
+                curve3d
+                    .first()
+                    .map(|e| lsewd.first().map(|f| is_same(&f.0, &e.0)).unwrap_or(false))
+                    .unwrap_or(false)
+            );
         }
 
         // to keep sharing of edges all geometric representations should be put

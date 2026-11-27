@@ -266,6 +266,14 @@ impl DefaultRangeSplitter {
         let diff_v = self.range_v.1 - self.range_v.0;
         self.delta.0 = diff_u / (if len_u < self.tolerance.0 { 1.0 } else { len_u });
         self.delta.1 = diff_v / (if len_v < self.tolerance.1 { 1.0 } else { len_v });
+        // TEMP DOVERRIDE: `occt_probe --dcstruct` prints the splitter's own delta
+        // (`OCCTSPLIT`, `%.17e`). Compare it with the pair computed here.
+        if std::env::var_os("DOVR").is_some() {
+            eprintln!(
+                "DELTA len_u={:.17e} len_v={:.17e} delta=({:.17e},{:.17e})",
+                len_u, len_v, self.delta.0, self.delta.1
+            );
+        }
     }
 
     pub(crate) fn set_range_u(&mut self, r: (f64, f64)) {

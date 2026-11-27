@@ -65,7 +65,37 @@ fn add_edge_curve(e: &Edge, b: &mut BndBox) {
     };
     let (u1, u2) = BRepTool::edge_parameters(e);
     let tol = BRepTool::edge_tolerance(e);
-    b.add_box(&box_curve(curve.as_ref(), u1, u2, tol));
+    let eb = box_curve(curve.as_ref(), u1, u2, tol);
+    if crate::debug_flags::value("EDGEBOX").is_some() {
+        // Probe: per-edge 3D box, the `BRepBndLib::Add` plane arm's only input
+        // (`BRepBndLib.cxx:126-129`). Counterpart: `zz_edge_box.cpp`.
+        let kind = if curve.is_line() {
+            "line"
+        } else if curve.gp_circ().is_some() {
+            "circle"
+        } else if curve.bspline_poles().is_some() {
+            "bspline"
+        } else if curve.bezier_poles().is_some() {
+            "bezier"
+        } else {
+            "other"
+        };
+        let (np, py0, py1, pz0, pz1) = match curve.bspline_poles() {
+            Some(p) => (
+                p.len(),
+                p.iter().fold(f64::INFINITY, |a, q| a.min(q.y())),
+                p.iter().fold(f64::NEG_INFINITY, |a, q| a.max(q.y())),
+                p.iter().fold(f64::INFINITY, |a, q| a.min(q.z())),
+                p.iter().fold(f64::NEG_INFINITY, |a, q| a.max(q.z())),
+            ),
+            None => (0, 0.0, 0.0, 0.0, 0.0),
+        };
+        eprintln!(
+            "EDGEBOX kind={kind} poles={np} py=({py0:.17},{py1:.17}) pz=({pz0:.17},{pz1:.17}) range=({u1:.17},{u2:.17}) tol={tol:.3e} box={:?}",
+            eb.get()
+        );
+    }
+    b.add_box(&eb);
 }
 
 /// `TopExp_Explorer(S, TopAbs_EDGE, TopAbs_FACE)` (`BRepBndLib.cxx:142`):
@@ -114,6 +144,15 @@ pub fn add(shape: &TopoShape, b: &mut BndBox, use_triangulation: bool) {
         if surface_kind(gs.as_ref()) != GeomAbsSurfaceType::Plane {
             let (u1, u2, v1, v2) = uv_bounds(&f);
             let tol = BRepTool::face_tolerance(&f);
+            if crate::debug_flags::value("FACEBOX").is_some() {
+                let mut probe = BndBox::new();
+                add_surface(&gs, u1, u2, v1, v2, tol, &mut probe);
+                eprintln!(
+                    "FACEBOX type={:?} uv=({u1:.17},{u2:.17},{v1:.17},{v2:.17}) tol={tol:.3e} box={:?}",
+                    surface_kind(gs.as_ref()),
+                    probe.get()
+                );
+            }
             add_surface(&gs, u1, u2, v1, v2, tol, b);
         } else {
             // Plane: work directly on the 3d curves of the boundary edges.

@@ -69,7 +69,10 @@ impl DelaunDataStructure {
                 *e = sign * remap[e.abs() as usize];
             }
         }
-        self.links_of_domain = (1..=self.links.len() as i32).collect();
+        self.links_of_domain.clear();
+        for i in 1..=self.links.len() as i32 {
+            self.links_of_domain.add(i);
+        }
         self.del_links.clear();
         self.link_index.clear();
         for i in 0..self.links.len() { let l = self.links[i]; self.link_index.entry(Self::lkey(&l)).or_default().push((i + 1) as i32); }

@@ -3,35 +3,20 @@ use super::*;
 /// Build the boundary arc for an edge of `face`, honouring the edge's
 /// orientation.
 ///
-/// The face's stored **pcurve** wins (`BRepGProp_Face` trims on
-/// `BRep_Tool::CurveOnSurface`): it is the only representation that keeps the
-/// two sides of a seam apart (`u = 0` vs `u = 2π`) and it exists for degenerate
-/// pole edges, which have no 3D curve. Without a pcurve the previous 3D-curve +
-/// UV-inverse shortcut is used.
+/// `BRepGProp_Face::Load` (`BRepGProp_Face.cxx:164-185`) calls
+/// `BRep_Tool::CurveOnSurface(E, S, L, a, b)` (`BRep_Tool.cxx:361-407`): the
+/// stored COS wins; when none is attached, `CurveOnPlane` (`cxx:413-487`)
+/// projects a planar edge's 3D curve. The former 3D + UV-inverse shortcut
+/// skipped that plane projection and under-integrated screw's planar faces.
 pub(in crate::brep_gprop_full) fn build_arc(e: &Edge, face: &Face, map: &UVMap) -> Option<BoundaryArc> {
-    let face_key = crate::tgeometry::GeometryRegistry::shape_key(&face.0);
-    let reg = crate::tgeometry::GeometryRegistry::global();
-    // `BRep_Tool::CurveOnSurface` (`BRep_Tool.cxx:327-373`): on a *closed*
-    // surface (`IsCurveOnClosedSurface`, i.e. a seam edge carrying two pcurves)
-    // a REVERSED edge integrates `PCurve2`, any other edge `PCurve`. Picking the
-    // first pcurve for both occurrences of a seam makes their boundary terms
-    // cancel (which is what `BRepGProp` must not do).
-    let pcurves = reg.edge_pcurves(&e.0, face_key);
-    let pc = if pcurves.len() >= 2 && e.orientation().is_reversed() {
-        pcurves.into_iter().nth(1)
-    } else {
-        pcurves.into_iter().next()
-    };
-    if let Some(pc) = pc {
-        let (a0, b0) = reg
-            .pcurve_range(&e.0, face_key)
-            .unwrap_or_else(|| (pc.first_parameter(), pc.last_parameter()));
+    // Domain Init explores a FORWARD face (`BRepGProp_Domain.lxx:41`), so COS
+    // lookup must not compose a REVERSED face into the edge (`CurveOnSurface(E,F)`
+    // would reverse a copy of E when F is REVERSED, `cxx:343-347`).
+    let fwd_face = Face(face.0.oriented(crate::abs::Orientation::Forward));
+    if let Some((pc, a0, b0)) = crate::boptools_2d::curve_on_surface_range(e, &fwd_face) {
         if a0.is_finite() && b0.is_finite() && b0 > a0 {
-            // `BRepGProp_Face::Load(const TopoDS_Edge&)` (`BRepGProp_Face.cxx:173-179`):
-            // `C = C->Reversed(); a = C_old->ReversedParameter(b); b =
-            // C_old->ReversedParameter(a);` — i.e. the arc uses the *reversed*
-            // curve over the *mapped* range (per class: `-U` for a line,
-            // `2*pi - U` for a circle, `first + last - U` for a BSpline).
+            // `BRepGProp_Face::Load` (`cxx:176-182`): reverse the pcurve and map
+            // the range when the edge is REVERSED.
             let (pc, a, b) = if e.orientation().is_reversed() {
                 let (na, nb) = (pc.reversed_parameter(b0), pc.reversed_parameter(a0));
                 (Arc::from(pc.reversed()), na, nb)
@@ -44,27 +29,19 @@ pub(in crate::brep_gprop_full) fn build_arc(e: &Edge, face: &Face, map: &UVMap) 
                 a,
                 b,
                 kind,
-                // The curve itself is already reversed above.
                 reversed: false,
             });
         }
     }
+    // Non-planar face with no stored pcurve: OCCT's Load returns false and
+    // aborts the face integral. Keep the 3D + UV-inverse path so a missing
+    // COS does not zero the whole face (port recovery, not an OCCT branch).
     let curve = BRepTool::edge_curve_world(e)?;
     let (a0, b0) = BRepTool::edge_parameters(e);
     if !(a0.is_finite() && b0.is_finite() && b0 > a0) {
         return None;
     }
     let (curve, a, b) = if e.orientation().is_reversed() {
-        // `BRepGProp_Face::Load(const TopoDS_Edge&)` (`BRepGProp_Face.cxx:173-179`):
-        // `C = C->Reversed(); a = C_old->ReversedParameter(b); b =
-        // C_old->ReversedParameter(a);`. `ReversedParameter` is per-class
-        // (`-U` for `Geom_Line`, `2*pi - U` for `Geom_Circle`, curve
-        // `FirstParameter() + LastParameter() - U` for `Geom_BSplineCurve`), so
-        // the mirrored range must come from the curve itself. The former
-        // hardcoded `(-b0, -a0)` is only the line law: on a BSpline arc whose
-        // range does not straddle 0 (T0M face 416, edge `(-0.592492, 0)`) it
-        // evaluated the curve far outside the edge window and blew the face
-        // area up by three orders of magnitude.
         let (na, nb) = (curve.reversed_parameter(b0), curve.reversed_parameter(a0));
         (Arc::from(curve.reversed()), na, nb)
     } else {
@@ -76,7 +53,6 @@ pub(in crate::brep_gprop_full) fn build_arc(e: &Edge, face: &Face, map: &UVMap) 
         a,
         b,
         kind,
-        // The 3D fallback already reversed the curve and its range above.
         reversed: false,
     })
 }

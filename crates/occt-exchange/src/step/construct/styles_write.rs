@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use occt_core::quantity::Color;
 
 use crate::step::rendering_properties::RenderingProperties;
+use crate::step::step_real;
 
 /// Draft STEP entity produced by the write helpers.
 #[derive(Debug, Clone)]
@@ -247,9 +248,9 @@ impl StylesWrite {
             "COLOUR_RGB",
             vec![
                 "''".into(),
-                format!("{}", c.r as f64),
-                format!("{}", c.g as f64),
-                format!("{}", c.b as f64),
+                step_real(c.r as f64),
+                step_real(c.g as f64),
+                step_real(c.b as f64),
             ],
         )
     }
@@ -275,9 +276,9 @@ impl StylesWrite {
             "COLOUR_RGB",
             vec![
                 "''".into(),
-                format!("{}", c.r as f64),
-                format!("{}", c.g as f64),
-                format!("{}", c.b as f64),
+                step_real(c.r as f64),
+                step_real(c.g as f64),
+                step_real(c.b as f64),
             ],
         );
         self.col_rgbs.insert(key, id);

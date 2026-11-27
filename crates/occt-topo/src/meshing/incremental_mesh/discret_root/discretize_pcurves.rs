@@ -172,9 +172,37 @@ impl IncrementalMesh {
                             &topo_face,
                         );
                     }
-                    let curve = model.edge(edge_index)?.curve().ok_or_else(|| {
-                        format!("IncrementalMesh::discretize_pcurves: edge {edge_index} has no 3D curve")
-                    })?;
+                    // `BRepAdaptor_Curve::Initialize` (`BRepAdaptor_Curve.cxx:87-106`):
+                    // a null 3D curve loads `Adaptor3d_CurveOnSurface` from the
+                    // first pcurve. Degenerated edges (cone apex) are stored
+                    // that way by `BRepTools_ShapeSet`.
+                    let curve = if let Some(c) = model.edge(edge_index)?.curve() {
+                        c
+                    } else {
+                        let (face_index, oriented) = {
+                            let edge = model.edge(edge_index)?;
+                            let pc = edge.pcurve(0)?;
+                            (pc.face(), pc.occurrence().clone())
+                        };
+                        let topo_face = model.face(face_index)?.face().clone();
+                        let c2 = crate::pcurve_full::make_pcurve_full(&oriented, &topo_face)
+                            .map_err(|e| {
+                                format!(
+                                    "IncrementalMesh::discretize_pcurves: edge {edge_index} has no 3D curve ({e})"
+                                )
+                            })?;
+                        let surface = BRepTool::face_surface_world(&topo_face).ok_or_else(|| {
+                            format!(
+                                "IncrementalMesh::discretize_pcurves: edge {edge_index} has no 3D curve"
+                            )
+                        })?;
+                        let (pf, pl) =
+                            crate::boptools_2d::curve_on_surface_range(&oriented, &topo_face)
+                                .map(|(_, f, l)| (f, l))
+                                .unwrap_or((a, b));
+                        std::sync::Arc::new(CurveOnSurface::new(c2, surface, pf, pl))
+                            as std::sync::Arc<dyn occt_geom::Curve>
+                    };
                     let (mut def, ang, degenerated, is_free, same_param, same_range, ori) = {
                         let e = model.edge(edge_index)?;
                         // `BRepMesh_CurveTessellator::init`: both linear and angular
@@ -315,6 +343,14 @@ impl IncrementalMesh {
                         probe_kind.as_ref()
                     {
                         if spec == &edge_index.to_string() || spec == "*" {
+                            let mut pc_faces: Vec<usize> = Vec::new();
+                            if let Ok(em) = model.edge(edge_index) {
+                                for p in 0..em.pcurves_nb() {
+                                    if let Ok(pc) = em.pcurve(p) {
+                                        pc_faces.push(pc.face());
+                                    }
+                                }
+                            }
                             for (k, row) in evals.iter().enumerate() {
                                 eprintln!("EDEFEVAL edge={edge_index} k={k} p={:?} d1={:?} d2={:?}", &row[0..3], &row[3..6], &row[6..9]);
                             }
@@ -325,7 +361,7 @@ impl IncrementalMesh {
                             let step_min = steps.iter().copied().fold(f64::INFINITY, f64::min);
                             let step_max = steps.iter().copied().fold(0.0f64, f64::max);
                             eprintln!(
-                                "EDEFPROBE edge={edge_index} defl={def:.17e} ang={ang:.17e} min_pts={min_pts} min_size={min_size:.17e} same_param={same_param} same_range={same_range} free={is_free} cos={} range=[{tess_first:.17e},{tess_last:.17e}] line={is_line} radius={radius:?} poles={poles} period={period:.17e} d=[{:.6e},{:.6e},{:.6e},{:.6e},{:.6e}] kinds={kinds:?} own=[{:.17e},{:.17e},{:.6e}] basis={basis:?} n={} step=[{step_min:.17e},{step_max:.17e}] first_steps={:?}",
+                                "EDEFPROBE edge={edge_index} pcf={pc_faces:?} defl={def:.17e} ang={ang:.17e} min_pts={min_pts} min_size={min_size:.17e} same_param={same_param} same_range={same_range} free={is_free} cos={} range=[{tess_first:.17e},{tess_last:.17e}] line={is_line} radius={radius:?} poles={poles} period={period:.17e} d=[{:.6e},{:.6e},{:.6e},{:.6e},{:.6e}] kinds={kinds:?} own=[{:.17e},{:.17e},{:.6e}] basis={basis:?} n={} step=[{step_min:.17e},{step_max:.17e}] first_steps={:?}",
                                 cos_value.is_some(),
                                 own[0],
                                 own[1],
@@ -604,8 +640,20 @@ impl IncrementalMesh {
                     } else {
                         "other2d"
                     };
+                    let p3_tip = pts3d.first().copied();
+                    let tip_xyz = p3_tip
+                        .map(|p| format!("({:.17e},{:.17e},{:.17e})", p.x(), p.y(), p.z()))
+                        .unwrap_or_else(|| "none".into());
+                    let pc_at_pcf = pc.d0(pc.first_parameter());
+                    let pc_at_ea = pc.d0(ea);
+                    let mut ad = AdaptorCurve2dD0::new(pc.as_ref(), pf, pl);
+                    let ad_at_ea = ad.d0(ea);
+                    let occ_t = 4.1109500656779501_f64;
+                    let mut ad_occ = AdaptorCurve2dD0::new(pc.as_ref(), occ_t, pl);
+                    let ad_at_occ = ad_occ.d0(occ_t);
+                    let pc_at_occ = pc.d0(occ_t);
                     eprintln!(
-                        "EINFO f={pc_face} e={edge_index} pc={pcurve_index} ea={ea:.17e} eb={eb:.17e} c3f={c3f:.17e} c3l={c3l:.17e} pf={pf:.17e} pl={pl:.17e} pcf={:.17e} pcl={:.17e} nstored={nstored} crange={crange:?} c3={c3kind} pc2={pckind} deg={:?} skind={:?} uper={} vper={} urange={:?} vrange={:?} nparam={} t0={:.17e} t1={:.17e}",
+                        "EINFO f={pc_face} e={edge_index} pc={pcurve_index} same={same_param} ea={ea:.17e} eb={eb:.17e} c3f={c3f:.17e} c3l={c3l:.17e} pf={pf:.17e} pl={pl:.17e} pcf={:.17e} pcl={:.17e} nstored={nstored} crange={crange:?} c3={c3kind} pc2={pckind} deg={:?} skind={:?} uper={} vper={} urange={:?} vrange={:?} nparam={} t0={:.17e} t1={:.17e} p3={tip_xyz} pcatpcf=({:.17e},{:.17e}) pcatea=({:.17e},{:.17e}) adea=({:.17e},{:.17e}) adocc=({:.17e},{:.17e}) pcocc=({:.17e},{:.17e})",
                         pc.first_parameter(),
                         pc.last_parameter(),
                         pc.bspline_degree(),
@@ -617,6 +665,16 @@ impl IncrementalMesh {
                         params.len(),
                         params.first().copied().unwrap_or(f64::NAN),
                         params.last().copied().unwrap_or(f64::NAN),
+                        pc_at_pcf.x(),
+                        pc_at_pcf.y(),
+                        pc_at_ea.x(),
+                        pc_at_ea.y(),
+                        ad_at_ea.x(),
+                        ad_at_ea.y(),
+                        ad_at_occ.x(),
+                        ad_at_occ.y(),
+                        pc_at_occ.x(),
+                        pc_at_occ.y(),
                     );
                 }
             }

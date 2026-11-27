@@ -11,23 +11,27 @@ use super::super::iges_to_brep_basic_curve::{
 };
 use super::super::iges_to_brep_curve_and_surface::Session;
 
-use super::CONTINUITY;
-
 /// `TransferTopoBasicCurve` (`IGESToBRep_TopoCurve.cxx:950-1123`). One edge,
 /// except that a C0 B-spline is replaced by its C1 pieces (`cxx:1013-1038`);
 /// the result is then that single edge (`cxx:1108-1110`) or the wire of the
 /// pieces (`cxx:1099-1104`).
+///
+/// `continuity` is `GetContinuity()` (`cxx:1026`). BRepEntity forces 0
+/// (`IGESToBRep_BRepEntity.cxx:93`), so EdgeList curves stay unsplit.
 ///
 /// `TheCurves` holds exactly the one `TransferBasicCurve` result: the
 /// `GetModeApprox()` arm (`cxx:979-991`) is off because `myModeApprox` is set
 /// false by the constructor and reset false by `Init`
 /// (`IGESToBRep_CurveAndSurface.cxx:64`, `:110`), so `ApproxBSplineCurve` is
 /// unreachable and unported.
-pub(super) fn transfer_topo_basic_curve(span: &CurveSpan) -> Result<TopoShape, String> {
+pub(super) fn transfer_topo_basic_curve(
+    span: &CurveSpan,
+    continuity: i32,
+) -> Result<TopoShape, String> {
     // `cxx:1015-1018`: `IsKind(STANDARD_TYPE(Geom_BSplineCurve))` &&
     // `Continuity() < GeomAbs_C1` && `GetContinuity() >= 1`.
     let mut pieces = None;
-    if CONTINUITY >= 1
+    if continuity >= 1
         && occt_geom::convert_bspl::is_bspline(span.curve.as_ref())
         && span.curve.continuity() < occt_topo::shape_upgrade::GEOMABS_C1
     {

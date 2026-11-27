@@ -79,9 +79,11 @@ impl GpDir {
         if sq_mod <= REAL_SMALL * REAL_SMALL {
             return Err("GpDir: zero vector");
         }
-        let inv = 1.0 / sq_mod.sqrt();
+        // `gp_Dir.hxx:365-367` divides each coordinate by `sqrt(aSqMod)`;
+        // multiplying by the reciprocal shifts the last bit.
+        let d = sq_mod.sqrt();
         Ok(Self {
-            coord: GpXyz::new(x * inv, y * inv, z * inv),
+            coord: GpXyz::new(x / d, y / d, z / d),
         })
     }
 
@@ -125,42 +127,55 @@ impl GpDir {
 
     /// self = self ^ other (re-normalizes result). Err on zero cross.
     ///
-    /// OCCT counterpart: `gp_Dir::Crossed(const gp_Dir&)`
-    /// (`gp_Dir.cxx:299-302`) delegates to the `gp_Dir(gp_XYZ)` constructor,
-    /// whose guard is `aSqMod <= gp::Resolution() * gp::Resolution()`
-    /// (`gp_Dir.hxx:364`).
+    /// `gp_Dir::Cross(const gp_Dir&)` (`gp_Dir.hxx:440-457`): the raw cross
+    /// product is kept as-is when its **square modulus** already sits inside
+    /// `1.0 +- gp::Resolution()`, and the zero guard is
+    /// `aSqMod <= gp::Resolution() * gp::Resolution()`.
     pub fn cross(mut self, other: &GpDir) -> Result<Self, &'static str> {
-        let crossed = self.coord.crossed(&other.coord);
-        let m = crossed.modulus();
-        if m <= REAL_SMALL {
-            return Err("GpDir::cross: zero cross product");
-        }
-        self.coord = crossed.divided(m);
+        self.coord = Self::crossed_xyz(&self.coord, &other.coord)?;
         Ok(self)
     }
 
     /// self ^ other (re-normalizes result). Err on zero cross.
     pub fn crossed(&self, other: &GpDir) -> Result<Self, &'static str> {
-        let crossed = self.coord.crossed(&other.coord);
-        let m = crossed.modulus();
-        if m <= REAL_SMALL {
-            return Err("GpDir::crossed: zero cross product");
-        }
         Ok(Self {
-            coord: crossed.divided(m),
+            coord: Self::crossed_xyz(&self.coord, &other.coord)?,
         })
     }
 
-    /// (self ^ other) ^ self (re-normalizes result). Err on zero cross.
+    /// `gp_XYZ::Cross` followed by the `gp_Dir::Cross` normalization
+    /// (`gp_Dir.hxx:440-457`).
+    fn crossed_xyz(a: &GpXyz, b: &GpXyz) -> Result<GpXyz, &'static str> {
+        let xyz = a.crossed(b);
+        let sq_mod = xyz.square_modulus();
+        // Fast path: already normalized (`gp_Dir.hxx:446-450`).
+        if sq_mod >= 1.0 - REAL_SMALL && sq_mod <= 1.0 + REAL_SMALL {
+            return Ok(xyz);
+        }
+        if sq_mod <= REAL_SMALL * REAL_SMALL {
+            return Err("GpDir::crossed: zero cross product");
+        }
+        Ok(xyz.divided(sq_mod.sqrt()))
+    }
+
+    /// `N ^ (other ^ N)` — the triple product `gp_Ax2(P, N, Vx)` /
+    /// `gp_Ax3(P, N, Vx)` use for their "X Direction"
+    /// (`gp_Dir::CrossCross`, `gp_Dir.hxx:468-483`; `gp_XYZ::CrossCross`,
+    /// `gp_XYZ.hxx:551-566`). The intermediate `other ^ N` is **not**
+    /// normalized: only one normalization runs, on the triple product.
     pub fn cross_cross(&self, other: &GpDir) -> Result<Self, &'static str> {
-        let co = self.crossed(other)?;
-        let cc = self.coord.crossed(&co.coord);
-        let m = cc.modulus();
-        if m <= REAL_SMALL {
+        let other_cross_self = other.coord.crossed(&self.coord);
+        let xyz = self.coord.crossed(&other_cross_self);
+        let sq_mod = xyz.square_modulus();
+        // Fast path: already normalized (`gp_Dir.hxx:474-478`).
+        if sq_mod >= 1.0 - REAL_SMALL && sq_mod <= 1.0 + REAL_SMALL {
+            return Ok(Self { coord: xyz });
+        }
+        if sq_mod <= REAL_SMALL * REAL_SMALL {
             return Err("GpDir::cross_cross: zero result");
         }
         Ok(Self {
-            coord: cc.divided(m),
+            coord: xyz.divided(sq_mod.sqrt()),
         })
     }
 

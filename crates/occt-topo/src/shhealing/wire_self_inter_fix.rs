@@ -454,6 +454,7 @@ pub fn fix_self_intersection(
     face: &Face,
     preci: f64,
     intersecting_edges: bool,
+    topo_mode: bool,
 ) -> FixSelfIntersectionResult {
     // `cxx:1090-1091`.
     let mut nb = edges_of_wire(wire).len();
@@ -474,7 +475,7 @@ pub fn fix_self_intersection(
     if intersecting_edges {
         let mut num = if closed_mode { 1usize } else { 2 };
         while nb > 1 && num <= nb {
-            let st = fix_intersecting_edges(wire, face, num, preci);
+            let st = fix_intersecting_edges(wire, face, num, preci, topo_mode);
             if !st.is_done() {
                 num += 1;
                 continue;
@@ -483,7 +484,7 @@ pub fn fix_self_intersection(
             // `cxx:1154-1164`.
             if nb < 3 {
                 if st.done7 {
-                    let _ = fix_intersecting_edges(wire, face, num, preci);
+                    let _ = fix_intersecting_edges(wire, face, num, preci, topo_mode);
                 }
                 num += 1;
                 continue;
@@ -499,7 +500,7 @@ pub fn fix_self_intersection(
                 num = if closed_mode { 1 } else { 2 };
                 nb = edges_of_wire(wire).len();
             } else {
-                let _ = fix_intersecting_edges(wire, face, num, preci);
+                let _ = fix_intersecting_edges(wire, face, num, preci, topo_mode);
                 num += 1;
             }
         }

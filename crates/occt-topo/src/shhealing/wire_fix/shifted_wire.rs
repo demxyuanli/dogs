@@ -125,7 +125,7 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
     // A REVERSED wire prepends every edge (`ShapeExtend_WireData.cxx:115-118`).
     let edges: Vec<Edge> = stored_manifold_edges(wire)
         .into_iter()
-        .filter(|e| !(BRepTool::is_degenerated(e) && pcurve_at(e, face).is_none()))
+        .filter(|e| !(BRepTool::is_degenerated(e) && !has_pcurve(e, face)))
         .collect();
     let nb = edges.len();
     if nb == 0 {
@@ -134,6 +134,26 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
         return FixShiftedOutcome::default();
     }
     let mut stop = nb;
+    if std::env::var_os("DOGS_SHIFT_TRACE").is_some() {
+        eprintln!(
+            "SHIFT wire nb={} uclosed={} vclosed={} urange={:.6} vrange={:.6}",
+            nb, u_closed, v_closed,
+            if u_range.is_finite() { u_range } else { -1.0 },
+            if v_range.is_finite() { v_range } else { -1.0 }
+        );
+        for (i, e) in edges.iter().enumerate() {
+            if BRepTool::is_degenerated(e) {
+                eprintln!("SHIFT  e{} degenerate", i + 1);
+                continue;
+            }
+            if let Some((_, a, b, pa, pb)) = pcurve_at(e, face) {
+                eprintln!(
+                    "SHIFT  e{} [{:.6},{:.6}] ({:.6},{:.6})->({:.6},{:.6})",
+                    i + 1, a, b, pa.x(), pa.y(), pb.x(), pb.y()
+                );
+            }
+        }
+    }
     let mut ended = nb == 0;
     let mut degstop = false;
     let mut degn2 = 0usize;
@@ -273,6 +293,16 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
                 stop = n2;
             }
         }
+        if std::env::var_os("DOGS_SHIFT_TRACE").is_some() {
+            eprintln!(
+                "SHIFT jn n1={} n2={} nb={} deg={} p2d1=({:.6},{:.6}) p2d2=({:.6},{:.6}) dx={:.6} du={:.6} dv={:.6} urange={:.6} vrange={:.6}",
+                n1, n2, nb, is_deg,
+                p2d1.x(), p2d1.y(), p2d2.x(), p2d2.y(),
+                (p2d2.x() - p2d1.x()).abs(), du, dv,
+                if u_range.is_finite() { u_range } else { -1.0 },
+                if v_range.is_finite() { v_range } else { -1.0 }
+            );
+        }
         if du != 0.0 || dv != 0.0 {
             let mut shift = GpTrsf2d::default();
             shift.set_translation_vec(&GpVec2d::new(du, dv));
@@ -333,6 +363,13 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
         replace_pcurve(&e, face, Arc::from(c2.transformed(&shift)));
     }
     status.done2 = true; // `cxx:2106`
+    if std::env::var_os("DOGS_SHIFT_TRACE").is_some() {
+        eprintln!(
+            "SHIFT whole du={:.6} dv={:.6} nb={} uclosed={} vclosed={} urange={:.6}",
+            du, dv, nb, u_closed, v_closed,
+            if u_range.is_finite() { u_range } else { -1.0 }
+        );
+    }
     FixShiftedOutcome { ok: true, status }
 }
 

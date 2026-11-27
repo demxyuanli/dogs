@@ -448,6 +448,12 @@ impl TransferParametersProj {
                     ppar2 += preci;
                 }
             }
+            crate::shhealing::tag_rep_range_shift(
+                "proj_transfer_range",
+                &new_edge.0,
+                ppar1,
+                ppar2,
+            );
             to_geom.pcurve_ranges.insert(key, (ppar1, ppar2)); // `Proj.cxx:527`
             if ppar1 != first_par || ppar2 != last_par {
                 samerange = false; // `Proj.cxx:528-531`

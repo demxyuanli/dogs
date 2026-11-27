@@ -24,26 +24,17 @@ pub(crate) fn project_on_curve_range(
     cf: f64,
     cl: f64,
 ) -> Option<(f64, f64)> {
-    let (u_min, u_max) = if cf < cl { (cf, cl) } else { (cl, cf) };
-    let low = iso.d0(u_min);
-    let d_low = low.distance(p);
-    if d_low <= occt_core::precision::CONFUSION {
-        return Some((u_min, d_low));
-    }
-    let high = iso.d0(u_max);
-    let d_high = high.distance(p);
-    if d_high <= occt_core::precision::CONFUSION {
-        return Some((u_max, d_high));
-    }
-    let (mut a, mut b) = (u_min, u_max);
-    // `cxx:192-197`: widen only when `!C3D->IsClosed()`.
-    if !iso.is_closed() {
-        let delta = iso.resolution(preci).min((u_max - u_min) * 0.1);
-        a -= delta;
-        b += delta;
-    }
-    let (t, _pt, d) = occt_geom::extrema_pc::extrema_ext_pc_min_in_range(iso, p, a, b)?;
-    Some((t, d))
+    // `ShapeAnalysis_Surface::UVFromIso` evaluates its six iso candidates with
+    // `ShapeAnalysis_Curve().Project(iso, P3d, preci, pntres, other, Cf, Cl,
+    // false)` (`ShapeAnalysis_Surface.cxx:1617`), i.e. the full `Project` on
+    // the `Geom_Curve` overload, whose `ProjectAct` falls back to
+    // `ProjectOnSegments` + `Extrema_LocateExtPC` whenever the `Extrema_ExtPC`
+    // scan fails or stays farther than `preci` (`ShapeAnalysis_Curve.cxx:401-477`).
+    // A VIso of a B-spline surface whose closest point sits past the widened
+    // range end only reaches its minimum on that fallback, so the extrema scan
+    // alone is not the OCCT branch here.
+    let proj = crate::shhealing::shape_analysis_curve::project_range(iso, p, preci, cf, cl, false);
+    Some((proj.param, proj.distance))
 }
 
 /// `ShapeAnalysis_Curve::NextProject` (`ShapeAnalysis_Curve.cxx:504-558`, the
@@ -92,26 +83,12 @@ pub(crate) fn next_project_on_curve_range(
         return Some((t, p.distance(&q)));
     }
     // `return Project(C3D, P3D, preci, proj, param, false)` (`cxx:578`), the
-    // `Adaptor3d_Curve` overload on the already-widened `GAC` range.
-    let d_low = iso.d0(u_min).distance(p);
-    if d_low <= occt_core::precision::CONFUSION {
-        return Some((u_min, d_low));
-    }
-    let d_high = iso.d0(u_max).distance(p);
-    if d_high <= occt_core::precision::CONFUSION {
-        return Some((u_max, d_high));
-    }
-    let (t, _pt, d) = occt_geom::extrema_pc::extrema_ext_pc_min_in_range(iso, p, u_min, u_max)?;
-    if d < d_low + occt_core::precision::CONFUSION
-        && d < d_high + occt_core::precision::CONFUSION
-    {
-        return Some((t, d));
-    }
-    if d_low < d_high {
-        Some((u_min, d_low))
-    } else {
-        Some((u_max, d_high))
-    }
+    // `Adaptor3d_Curve` overload (`cxx:205-261`) on the already-widened `GAC` -
+    // including its `ProjectAct` fallback for free-form curves.
+    let proj = crate::shhealing::shape_analysis_curve::project_adaptor_bounds(
+        iso, p, preci, u_min, u_max, false,
+    );
+    Some((proj.param, proj.distance))
 }
 
 /// `ShapeAnalysis_Surface::GetBoxUF/UL/VF/VL` (`ShapeAnalysis_Surface.cxx:1924-1946`)
@@ -499,7 +476,26 @@ pub(crate) fn uv_from_iso(s: &dyn Surface, p: &GpPnt, preci: f64, u: f64, v: f64
         };
         let (mut cf, mut cl) = (iso.first_parameter(), iso.last_parameter());
         restrict_bounds(&mut cf, &mut cl);
-        if let Some((other, dist)) = project_on_curve_range(iso.as_ref(), p, preci, cf, cl) {
+        let dbg = crate::debug_flags::value("UVISO").is_some()
+            && (0.159..0.161).contains(&par);
+        let proj = project_on_curve_range(iso.as_ref(), p, preci, cf, cl);
+        if dbg {
+            match &proj {
+                Some((other, dist)) => eprintln!(
+                    "UVISO num={num} par={par:.17} cf={cf:.17} cl={cl:.17} closed={} resol={:.6e} delta={:.6e} other={other:.17} dist={dist:.9e} min={min:.9e}",
+                    iso.is_closed(),
+                    iso.resolution(preci),
+                    iso.resolution(preci).min((cl - cf) * 0.1),
+                ),
+                None => eprintln!(
+                    "UVISO num={num} par={par:.17} cf={cf:.17} cl={cl:.17} closed={} resol={:.6e} delta={:.6e} NONE min={min:.9e}",
+                    iso.is_closed(),
+                    iso.resolution(preci),
+                    iso.resolution(preci).min((cl - cf) * 0.1),
+                ),
+            }
+        }
+        if let Some((other, dist)) = proj {
             if dist < min {
                 min = dist;
                 uu = if uv { par } else { other };

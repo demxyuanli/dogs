@@ -47,7 +47,7 @@ pub struct ActorWrite {
     /// Default AXIS2_PLACEMENT_3D draft for assembly origins.
     default_axis: RwLock<Option<Arc<GeomItem>>>,
     /// Shared `GEOMETRIC_REPRESENTATION_CONTEXT` for ShapeRepresentation.
-    geom_rep_context: RwLock<Option<Arc<GeomItem>>>,
+    geom_rep_context: RwLock<Option<(u64, Arc<GeomItem>)>>,
     /// SDR entity drafts produced during Transfer (GetRootsForPart stand-in).
     part_roots: RwLock<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
     /// `myShapeProcParams` (`Transfer_ActorOfFinderProcess.hxx:105`).
@@ -238,13 +238,23 @@ impl ActorWrite {
 
     /// Geometric representation context with SI units (`WriteCtx` emit_si_units +
     /// ShapeRepresentation.ContextOfItems complex).
-    pub(crate) fn geom_rep_context(&self) -> Arc<GeomItem> {
+    ///
+    /// `STEPConstruct_UnitContext::Init(Tol, ...)` writes the tolerance handed in
+    /// by `UsedTolerance(aStepModel, mytoler, theShape)` (`ActorWrite.cxx:1110`),
+    /// so the context depends on the shape's tolerance, not on
+    /// `write.precision.val`.
+    pub(crate) fn geom_rep_context(&self, tol: f64) -> Arc<GeomItem> {
         let mut slot = self.geom_rep_context.write().unwrap();
-        if slot.is_none() {
-            let params = self.model.read().unwrap().params.clone();
-            *slot = Some(helpers::make_geom_rep_context_with_units(&params));
+        let key = tol.to_bits();
+        if let Some((k, item)) = slot.as_ref() {
+            if *k == key {
+                return item.clone();
+            }
         }
-        slot.clone().unwrap()
+        let params = self.model.read().unwrap().params.clone();
+        let item = helpers::make_geom_rep_context_with_units(&params, tol);
+        *slot = Some((key, item.clone()));
+        item
     }
 
     pub(crate) fn ensure_units(&self) {

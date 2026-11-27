@@ -17,17 +17,31 @@ pub(super) fn fill_intervals(a: f64, b: f64, knots: &[f64], _num_subs: usize) ->
 // Entry: linear properties (edges)
 // ---------------------------------------------------------------------------
 
-/// Rough barycenter of a shape: the mean of its vertices (roughBaryCenter).
+/// Rough barycenter of a shape: the mean of its vertices (`roughBaryCenter`,
+/// `BRepGProp.cxx:84-119`).
+///
+/// `TopExp_Explorer(S, TopAbs_VERTEX)` yields **every occurrence** of a vertex
+/// in the children tree (no visited set). Using distinct `vertices_of` under-
+/// counts shared vertices and shifts the Vinert reference point (Shape-1:
+/// Port n=61 vs OCC n=496 → VOLUME REAL by ~0.13).
 pub fn rough_barycenter(shape: &TopoShape) -> GpPnt {
-    let verts = vertices_of(shape);
+    let verts = crate::topo_tools::explorer_shapes(shape, crate::abs::ShapeType::Vertex);
     if verts.is_empty() {
         return GpPnt::zero();
     }
     let mut acc = GpXyz::zero();
-    for v in &verts {
-        acc = acc.added(&BRepTool::vertex_point_world(v).coord);
+    let mut n = 0usize;
+    for s in &verts {
+        let Some(v) = crate::shape::Vertex::wrap(s.clone()) else {
+            continue;
+        };
+        acc = acc.added(&BRepTool::vertex_point_world(&v).coord);
+        n += 1;
     }
-    GpPnt::from_xyz(&acc.divided(verts.len() as f64))
+    if n == 0 {
+        return GpPnt::zero();
+    }
+    GpPnt::from_xyz(&acc.divided(n as f64))
 }
 
 /// Number of Gauss points for integrating along a curve
@@ -160,6 +174,14 @@ pub fn surface_properties(shape: &TopoShape) -> Result<(GaussProperties, f64), S
         let fa = FaceGauss::new(f)?;
         let inert = compute_face(&fa, &loc, &coeff, GaussType::Sinert)?;
         let (mass, g, mat) = convert_s(&inert);
+        if crate::debug_flags::value("FG").is_some() {
+            let (a, b, c, d) = fa.bounds();
+            eprintln!(
+                "FG box=({a:.17},{b:.17},{c:.17},{d:.17}) ord=({},{}) area={mass:.17}",
+                fa.u_integration_order(),
+                fa.v_integration_order()
+            );
+        }
         props.add_here(mass, &g, &mat);
     }
     let area = props.dim;
@@ -188,15 +210,26 @@ pub fn face_volume_contribution(face: &Face) -> Result<f64, String> {
 /// integral over every face. The mass equals the (signed) volume.
 pub fn volume_properties(shape: &TopoShape) -> Result<GaussProperties, String> {
     let loc = rough_barycenter(shape);
+    volume_properties_at(shape, &loc)
+}
+
+/// Volume global properties with the Vinert reference point given explicitly —
+/// `BRepGProp_Vinert::SetLocation` (`BRepGProp_Vinert.cxx:36-40`) followed by
+/// `BRepGProp::VolumeProperties(S, Props)` (`BRepGProp.cxx:419-440`), whose
+/// reference point is `roughBaryCenter(S)`. Passing the *shape's* reference
+/// point while integrating a single face reproduces one term of the face loop
+/// in `volumePropertiesFaces` (`BRepGProp.cxx:296-408`), i.e. a per-face
+/// contribution that sums exactly to the shape's volume.
+pub fn volume_properties_at(shape: &TopoShape, loc: &GpPnt) -> Result<GaussProperties, String> {
     let coeff = [0.0, 0.0, 0.0];
-    let mut props = GaussProperties::new(loc);
+    let mut props = GaussProperties::new(*loc);
     let faces = faces_of(shape);
     if faces.is_empty() {
-        return Err("volume_properties: shape has no faces".into());
+        return Err("volume_properties_at: shape has no faces".into());
     }
     for f in &faces {
         let fa = FaceGauss::new(f)?;
-        let inert = compute_face(&fa, &loc, &coeff, GaussType::Vinert)?;
+        let inert = compute_face(&fa, loc, &coeff, GaussType::Vinert)?;
         let (mass, g, mat) = convert_v(&inert, &coeff);
         props.add_here(mass, &g, &mat);
     }

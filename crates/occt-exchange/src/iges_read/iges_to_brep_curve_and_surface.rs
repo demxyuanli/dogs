@@ -44,6 +44,12 @@ pub(in crate::iges_read) struct Session<'a> {
     pub list_count: HashMap<usize, usize>,
     /// `IGESToBRep_TopoSurface::TheULength` (`cxx:191`, `:732`).
     pub u_length: f64,
+    /// `IGESToBRep_CurveAndSurface::myContinuity` / `GetContinuity()`
+    /// (`IGESToBRep_CurveAndSurface.hxx`). Actor default follows
+    /// `read.iges.bspline.continuity` (=1). `IGESToBRep_BRepEntity` ctors
+    /// force `SetContinuity(0)` (`IGESToBRep_BRepEntity.cxx:93`, `:101`,
+    /// `:114`) so BRep EdgeList curves are not C0-split.
+    pub continuity: i32,
 }
 
 impl<'a> Session<'a> {
@@ -55,6 +61,8 @@ impl<'a> Session<'a> {
             list_cache: HashMap::new(),
             list_count: HashMap::new(),
             u_length: 1.0,
+            // `read.iges.bspline.continuity` default (`IGESData.cxx:66`).
+            continuity: 1,
         }
     }
 

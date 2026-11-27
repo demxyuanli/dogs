@@ -207,8 +207,19 @@ fn shift_displaced_line(
 /// (cxx:451-472) are applied by [`edge_from_curve3d`].
 pub(in crate::step) fn edge_params_for_curve(curve: &dyn Curve, p1: &GpPnt, p2: &GpPnt) -> (f64, f64) {
     const PRECI: f64 = 1e-3;
-    let (u1, _d1) = shape_analysis_project(curve, p1, PRECI);
-    let (u2, _d2) = shape_analysis_project(curve, p2, PRECI);
+    // `ShapeAnalysis_Curve::Project(..., AdjustToEnds=false)` via the shared
+    // TKShHealing port (`project_range`) — same control flow as
+    // `MakeFromCurve3D` (`TranslateEdge.cxx:442-444`).
+    let cf = curve.first_parameter();
+    let cl = curve.last_parameter();
+    let u1 = occt_topo::shhealing::shape_analysis_curve::project_range(
+        curve, p1, PRECI, cf, cl, false,
+    )
+    .param;
+    let u2 = occt_topo::shhealing::shape_analysis_curve::project_range(
+        curve, p2, PRECI, cf, cl, false,
+    )
+    .param;
     (u1, u2)
 }
 

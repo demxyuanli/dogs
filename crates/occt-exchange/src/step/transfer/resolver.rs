@@ -68,4 +68,10 @@ pub(in crate::step) struct Resolver<'a> {
     /// popped together with that `Apply`.
     pub(in crate::step) heal_context:
         RefCell<Vec<occt_topo::shape_fix_compose_shell::SharedReShape>>,
+    /// `nbTPitems` (`STEPControl_ActorRead.cxx:1785`, `:2106`): the
+    /// `TP->NbMapped()` count captured before a root is transferred. The
+    /// closing `MergeTransferInfo(TP, nbTPitems)` (`cxx:1943`) walks only the
+    /// items mapped *after* that point, i.e. the entities this root bound, so
+    /// the stack keeps the `shape_cache` key set of each open pass.
+    pub(in crate::step) heal_baseline: RefCell<Vec<std::collections::HashSet<usize>>>,
 }

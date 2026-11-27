@@ -35,6 +35,7 @@ impl<'a> Resolver<'a> {
             warnings: RefCell::new(Vec::new()),
             shape_fix_parameters,
             heal_context: RefCell::new(Vec::new()),
+            heal_baseline: RefCell::new(Vec::new()),
         }
     }
 
@@ -138,7 +139,13 @@ impl<'a> Resolver<'a> {
         // path (OCCT has no switch for it).
         if self.heal_context.borrow().is_empty() {
             let ctx = occt_topo::shape_fix_compose_shell::SharedReShape::new();
+            // `nbTPitems = TP->NbMapped()` is read before the root transfers
+            // (`STEPControl_ActorRead.cxx:1785`, `:2106`); the heal's items are
+            // whatever the pass adds to the binder map.
+            let baseline: std::collections::HashSet<usize> =
+                self.shape_cache.borrow().keys().copied().collect();
             self.heal_context.borrow_mut().push(ctx.clone());
+            self.heal_baseline.borrow_mut().push(baseline);
             Some(ctx)
         } else {
             None
@@ -161,9 +168,16 @@ impl<'a> Resolver<'a> {
     ) -> TopoShape {
         let modes =
             occt_topo::shhealing::ShapeFixShapeModes::from_parameters(&self.shape_fix_parameters);
+        let baseline = if owned.is_some() {
+            self.heal_baseline.borrow().last().cloned()
+        } else {
+            None
+        };
         match self.pop_heal_context(owned) {
             // cxx:257: myResult = Context()->Apply(S)
             Some(mut ctx) => {
+                let phase = std::env::var_os("RECORD_PHASE").is_some();
+                let t0 = std::time::Instant::now();
                 let mut result = ctx.apply(&shape);
                 if modes.need_fix_vertex_position() {
                     occt_topo::shhealing::fix_vertex_position(
@@ -186,6 +200,7 @@ impl<'a> Resolver<'a> {
                 }
                 // cxx:294.
                 result = ctx.apply(&result);
+                let t_tail = t0.elapsed().as_secs_f64();
                 // `ShapeProcess_OperLibrary`'s `fixshape` arm ends with
                 // `ctx->RecordModification(sfs->Context(), msg);
                 // ctx->SetResult(result);` (`ShapeProcess_OperLibrary.cxx:891-897`),
@@ -195,7 +210,17 @@ impl<'a> Resolver<'a> {
                 // heal's substitutions are replayed onto the transfer binders,
                 // i.e. onto `shape_cache`.
                 let map = occt_topo::shape_process::record_modification(&shape, &result, &mut ctx);
-                self.merge_transfer_info(&map);
+                let t_rec = t0.elapsed().as_secs_f64();
+                self.merge_transfer_info(&map, baseline.as_ref());
+                if phase && t0.elapsed().as_secs_f64() > 0.02 {
+                    eprintln!(
+                        "PHASE heal-close tail={t_tail:.3}s record={:.3}s merge={:.3}s map={} cache={}",
+                        t_rec - t_tail,
+                        t0.elapsed().as_secs_f64() - t_rec,
+                        map.len(),
+                        self.shape_cache.borrow().len()
+                    );
+                }
                 result
             }
             None => shape,
@@ -204,15 +229,30 @@ impl<'a> Resolver<'a> {
 
     /// `XSAlgo_ShapeProcessor::MergeTransferInfo` (`XSAlgo_ShapeProcessor.cxx:
     /// 200-214` -> `MergeShapeTransferInfo` `cxx:133-197`) against the port's
-    /// binders: every entity `shape_cache` holds is rebound to the shape the
+    /// binders: the entities this root bound are rebound to the shape the
     /// healing substituted for it, exactly as `aShapeBinder->SetResult(...)`
     /// does in OCCT. `step::read_colors` then resolves a styled item's
     /// `ADVANCED_FACE` to the face that is really inside the model.
-    fn merge_transfer_info(&self, map: &occt_topo::shape_process::ShapeProcessMap) {
+    ///
+    /// The walk is the `cxx:141` positional loop `nbTPitems+1 .. NbMapped()`,
+    /// i.e. only the items mapped during this transfer: [`baseline`] is that
+    /// `shape_cache` key set, so the cost is the size of one root's bindings
+    /// rather than the whole file's.
+    fn merge_transfer_info(
+        &self,
+        map: &occt_topo::shape_process::ShapeProcessMap,
+        baseline: Option<&std::collections::HashSet<usize>>,
+    ) {
         if map.is_empty() {
             return; // `cxx:140-143`.
         }
-        let ids: Vec<usize> = self.shape_cache.borrow().keys().copied().collect();
+        let ids: Vec<usize> = self
+            .shape_cache
+            .borrow()
+            .keys()
+            .copied()
+            .filter(|id| baseline.is_none_or(|b| !b.contains(id)))
+            .collect();
         for id in ids {
             let original = match self.shape_cache.borrow().get(&id) {
                 Some(s) => s.clone(),
@@ -229,6 +269,7 @@ impl<'a> Resolver<'a> {
         owned: &Option<occt_topo::shape_fix_compose_shell::SharedReShape>,
     ) -> Option<occt_topo::shape_fix_compose_shell::SharedReShape> {
         if owned.is_some() {
+            self.heal_baseline.borrow_mut().pop();
             self.heal_context.borrow_mut().pop()
         } else {
             None

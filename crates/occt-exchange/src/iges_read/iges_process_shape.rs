@@ -37,10 +37,19 @@ const MAX_PRECISION_VAL: f64 = 1.0;
 const ENCODE_REGULARITY_ANGLE: f64 = 0.01;
 
 pub(in crate::iges_read) fn process_iges_shape(shape: &TopoShape, model: &IgesModel) -> TopoShape {
+    if std::env::var_os("DOGS_IGES_SHP_TRACE").is_some() {
+        dump_pre_fix(shape);
+    }
     let theeps = used_tolerance(model);
     let parameters = occt_topo::shhealing::ShapeFixParameters::iges_reader();
-    let preci = parameters.tolerance_3d;
-    let max_tol = parameters.max_tolerance_3d;
+    // `IGESToBRep_Actor.cxx:209-214`: ShapeProcess overrides the DE bag's
+    // `Tolerance3d` / `MaxTolerance3d` with `theeps` and `CAS.GetMaxTol()`
+    // (`UpdateMinMaxTol` = `max(read.maxprecision.val, EpsGeom*UnitFactor)`).
+    // Using the DE default `1e-6` here leaves `prec_vtx = prec` after
+    // FixConnected (tol ~ 6.7e-7), so `NbSingularities(prec_vtx)` misses a
+    // V=0 singularity of preci ~ 1.13e-6 and FixLacking takes addL (+2 V).
+    let preci = theeps;
+    let max_tol = theeps.max(1.0);
     // `ShapeFix_Shape::Perform`'s stage gates: `ShapeProcess_OperLibrary.cxx:
     // 810-816` copies the `FromIGES.FixShape` keys (`IGESData.cxx:113-123`,
     // `:163-164`).
@@ -76,6 +85,55 @@ fn used_tolerance(model: &IgesModel) -> f64 {
         model.resolution * model.unit_factor
     } else {
         1.0e-4
+    }
+}
+
+fn dump_pre_fix(shape: &TopoShape) {
+    let reg = GeometryRegistry::global();
+    for (fi, face) in faces_of(shape).iter().enumerate() {
+        let key = GeometryRegistry::shape_key(&face.0);
+        eprintln!("SHPPRE FACE[{}]", fi);
+        for (wi, wire) in occt_topo::topo_tools::wires_of_face(face).iter().enumerate() {
+            let edges = edges_of_wire(wire);
+            eprintln!("SHPPRE  WIRE[{}] nb={}", wi, edges.len());
+            for (ei, e) in edges.iter().enumerate() {
+                let (ra, rb) = reg
+                    .pcurve_range(&e.0, key)
+                    .unwrap_or_else(|| reg.edge_parameters(&e.0));
+                let pcs = reg.edge_pcurves(&e.0, key);
+                // `BRep_Tool::CurveOnSurface(E, F)` answers `PCurve2` for the
+                // occurrence that is REVERSED relative to the face.
+                let pc = if (e.0.orientation() == occt_topo::abs::Orientation::Reversed)
+                    != (face.0.orientation() == occt_topo::abs::Orientation::Reversed)
+                    && pcs.len() > 1
+                {
+                    pcs.get(1).cloned()
+                } else {
+                    pcs.into_iter().next()
+                };
+                let (va, vb) = match &pc {
+                    Some(c) => {
+                        let a = c.d0(ra);
+                        let b = c.d0(rb);
+                        ((a.x(), a.y()), (b.x(), b.y()))
+                    }
+                    None => ((f64::NAN, f64::NAN), (f64::NAN, f64::NAN)),
+                };
+                eprintln!(
+                    "SHPPRE   E{} ori={:?} deg={} pc={} range=[{:.6},{:.6}] u=({:.6},{:.6})->({:.6},{:.6})",
+                    ei,
+                    e.0.orientation(),
+                    occt_topo::brep_tool::BRepTool::is_degenerated(e),
+                    pc.is_some(),
+                    ra,
+                    rb,
+                    va.0,
+                    va.1,
+                    vb.0,
+                    vb.1
+                );
+            }
+        }
     }
 }
 
@@ -480,8 +538,11 @@ fn fix_face_second_part(
         }
         sff.face = Some(face.clone());
     }
+    trace_face_wires("dbg-after-splitremoved", &face);
     let face = fix_face_wire_pairs(sff, &face);
+    trace_face_wires("dbg-after-wirepairs", &face);
     let face = fix_face_orientation(sff, &face);
+    trace_face_wires("dbg-after-orientation", &face);
     // `BRepTools::Update(myFace)` (`cxx:711`) only drops the cached
     // triangulation. None is stored at transfer time.
     let mut need_split = true;
@@ -490,6 +551,7 @@ fn fix_face_second_part(
         need_split = false;
     }
     let face = sff.face.clone().unwrap_or(face);
+    trace_face_wires("dbg-after-natural", &face);
     if sff.modes.need_fix_split_face() && need_split && sff.map_wires.len() > 1 {
         sff.face = Some(face.clone());
         if sff.fix_split_face() {
@@ -504,8 +566,10 @@ fn fix_face_second_part(
 fn fix_face_wire_pairs(sff: &mut ShapeFixFace, face: &Face) -> Face {
     sff.face = Some(face.clone());
     sff.fix_wires_two_coinc_edges();
+    trace_face_wires("dbg-pair-a", &sff.face.clone().unwrap_or_else(|| face.clone()));
     if sff.modes.need_fix_intersecting_wires() {
         sff.fix_intersecting_wires();
+        trace_face_wires("dbg-pair-b", &sff.face.clone().unwrap_or_else(|| face.clone()));
     }
     sff.face.clone().unwrap_or_else(|| face.clone())
 }

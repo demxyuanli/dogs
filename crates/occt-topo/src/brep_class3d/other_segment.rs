@@ -3,10 +3,10 @@
 //! `ClassifyUVPoint` (`cxx:221-237`), `PointInTheFace` (`cxx:241-425`) and
 //! `FindAPointInTheFace` (`cxx:74-190`).
 //!
-//! Control flow and statement order follow the OCCT functions. The edge branch
-//! of the `myMapEV` ON test is the shared `Extrema_ExtPC` predicate
-//! (`edge_accepts_point`, `brep_class3d/mod.rs`). The `BRepClass3d_BndBoxTree`
-//! pruning is replaced by a linear scan of the same `Accept` predicate.
+//! Control flow and statement order follow the OCCT functions. The `myMapEV`
+//! ON test is the shared tree select (`PointSelector`,
+//! `brep_class3d/mod.rs`) over `myTree` (`BRepClass3d_SolidExplorer.cxx:970-982`),
+//! as `ClassifyUVPoint` does (`cxx:228-231`).
 
 use occt_core::gp::{GpDir, GpDir2d, GpLin, GpLin2d, GpPnt, GpPnt2d, GpVec, GpVec2d};
 use occt_core::precision::{Precision, CONFUSION, INFINITE, PCONFUSION};
@@ -23,6 +23,8 @@ use crate::int_curves_face::FaceIntersector;
 use crate::shape::{Edge, Face};
 use crate::tgeometry::GeometryRegistry;
 use crate::topo_tools::{edges_of_wire, wires_of_face};
+
+use super::PointSelector;
 
 use super::{Segment, SolidExplorer};
 
@@ -270,6 +272,18 @@ fn grid_scan(
 }
 
 impl SolidExplorer {
+    /// `myTree.Select(BRepClass3d_BndBoxTreeSelectorPoint)` (`cxx:223-227`,
+    /// `:228-231`): true when any non-pruned `myMapEV` leaf is within tolerance
+    /// of `p`.
+    pub(crate) fn map_ev_selects_point(&self, p: &GpPnt) -> bool {
+        let mut selector = PointSelector {
+            map_ev: &self.map_ev,
+            point: p,
+            stop: false,
+        };
+        self.tree.select(&mut selector, &()) > 0
+    }
+
     /// `BRepClass3d_SolidExplorer::ClassifyUVPoint` (`cxx:221-237`).
     fn classify_uv_point(
         &self,
@@ -278,17 +292,10 @@ impl SolidExplorer {
         uv: GpPnt2d,
     ) -> FaceState {
         let p3d = surf.d0(uv.x(), uv.y());
-        if self.map_ev_selects(&p3d) {
+        if self.map_ev_selects_point(&p3d) {
             return FaceState::On;
         }
         inter.classify_uv_point(uv)
-    }
-
-    /// `myTree.Select(BRepClass3d_BndBoxTreeSelectorPoint)` (`cxx:228-231`):
-    /// the `Accept` predicate of `BRepClass3d_BndBoxTree.cxx:25-71`, see
-    /// `map_ev_accepts_point`.
-    fn map_ev_selects(&self, p: &GpPnt) -> bool {
-        super::map_ev_accepts_point(&self.map_ev, p)
     }
 
     /// `BRepClass3d_SolidExplorer::PointInTheFace` (`cxx:241-425`): grid search

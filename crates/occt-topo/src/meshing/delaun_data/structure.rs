@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use occt_core::precision::CONFUSION;
 
 use super::super::delaun_types::{DelaunLink, DelaunPairOfIndex, DelaunTriangle, DelaunVertex, VertexState};
+use super::packed_map::PackedMapOfInteger;
 use super::vertex_cells::VertexCellFilter;
 
 /// Indexed storage for the Delaunay core: vertices, links and triangles.
@@ -22,13 +23,14 @@ pub struct DelaunDataStructure {
     pub(super) link_states: Vec<VertexState>,
     pub(super) link_elements: Vec<DelaunPairOfIndex>,
     pub(super) del_links: VecDeque<i32>,
-    // Like `elements_of_domain`, `LinksOfDomain()` is an
-    // `IMeshData::MapOfInteger` = `TColStd_PackedMapOfInteger`
-    // (`NCollection_PackedMap<int>`, `BRepMesh_DataStructureOfDelaun.hxx:228-229`),
-    // traversed in ascending id order by `getEdgesByType`
-    // (`BRepMesh_MeshTool.cxx:284-300`) and `MeshAlgo` consumers. A `HashSet`
-    // here leaked a per-process random iteration order into the mesh result.
-    pub(super) links_of_domain: BTreeSet<i32>,
+    // `LinksOfDomain()` is an `IMeshData::MapOfInteger` =
+    // `TColStd_PackedMapOfInteger` (`BRepMesh_DataStructureOfDelaun.hxx:228-229`),
+    // traversed by `getEdgesByType` (`BRepMesh_MeshTool.cxx:284-300`) and the
+    // `MeshAlgo` consumers in that map's own bucket order. A `HashSet` here
+    // leaked a per-process random iteration order into the mesh result; a
+    // sorted set was wrong for the same reason once link ids passed block 101
+    // (`PackedMapOfInteger`).
+    pub(super) links_of_domain: PackedMapOfInteger,
 
     /// Node-pair -> link ids holding that pair, the port's realisation of
     /// `IndexOf` (`BRepMesh_DataStructureOfDelaun.cxx:74`): OCCT answers it with
@@ -44,15 +46,12 @@ pub struct DelaunDataStructure {
 
     pub(super) elements: Vec<DelaunTriangle>,
     pub(super) element_states: Vec<VertexState>,
-    // `BTreeSet` (ascending id) mirrors the traversal of OCCT's
-    // `ElementsOfDomain()`, an `IMeshData::MapOfInteger` =
-    // `TColStd_PackedMapOfInteger` (`NCollection_PackedMap<int>`). The packed
-    // map stores 64 consecutive ids per block and walks hash buckets in order;
-    // with `NextPrimeForMap(0) == 101` buckets there is no collision until an
-    // id block index reaches 101, i.e. element id >= 6464, so its traversal is
-    // exactly ascending id. `ElementsOfDomain` order feeds the control-node
-    // list in `BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx:102-107`.
-    pub(super) elements_of_domain: BTreeSet<i32>,
+    // `ElementsOfDomain()` traversal order comes straight from OCCT's
+    // `TColStd_PackedMapOfInteger` (`PackedMapOfInteger`): bucket order, not
+    // ascending id, once an element id passes block 101. That order drives the
+    // control-node list in
+    // `BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx:102-107`.
+    pub(super) elements_of_domain: PackedMapOfInteger,
 }
 
 impl DelaunDataStructure {
@@ -80,11 +79,11 @@ impl DelaunDataStructure {
             link_states: Vec::with_capacity(cap * 3),
             link_elements: Vec::with_capacity(cap * 3),
             del_links: VecDeque::new(),
-            links_of_domain: BTreeSet::new(),
+            links_of_domain: PackedMapOfInteger::new(),
             link_index: HashMap::new(),
             elements: Vec::with_capacity(cap * 2),
             element_states: Vec::with_capacity(cap * 2),
-            elements_of_domain: BTreeSet::new(),
+            elements_of_domain: PackedMapOfInteger::new(),
         }
     }
 }

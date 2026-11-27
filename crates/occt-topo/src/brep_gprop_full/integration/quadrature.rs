@@ -45,33 +45,32 @@ pub(in crate::brep_gprop_full) fn compute_rect(fa: &FaceGauss, loc: &GpPnt, coef
     compute_natural(fa, loc, coeff, typ)
 }
 
-/// Boundary line integral (Green's theorem) over a trimmed face's wire arcs.
-/// `BRepGProp_Face::UKnots` (`BRepGProp_Face.cxx:343-390`): the surface's U iso
-/// knots `BRepGProp_Gauss::Compute` splits the U integration at. A plane (and any
-/// type not listed) reports its own U bounds, giving a single sub-interval;
-/// cylinders, cones, spheres and tori report `{0, 2*pi/3, 4*pi/3, 2*pi}`
-/// (`SUIntSubs()` = 4, `BRepGProp_Face.cxx:273-330`). Trailing `NaN`s never
-/// compare inside `(u1, u2)`.
-fn u_iso_knots(fa: &FaceGauss) -> [f64; 4] {
-    use crate::brep_surface::SurfaceKind;
-    let (u1, u2) = fa.surface.u_range();
-    match crate::brep_surface::classify_surface(fa.surface.as_ref()) {
-        SurfaceKind::Cylinder | SurfaceKind::Cone | SurfaceKind::Sphere | SurfaceKind::Torus => [
-            0.0,
-            2.0 * std::f64::consts::PI / 3.0,
-            4.0 * std::f64::consts::PI / 3.0,
-            2.0 * std::f64::consts::PI,
-        ],
-        _ => [u1, u2, f64::NAN, f64::NAN],
+/// Non-adaptive domain integral (`BRepGProp_Gauss::Compute` with no `Eps`).
+///
+/// Sinert (`BRepGProp_Gauss.cxx:1126-1211`): `NbG = max(UOrder, VOrder)`,
+/// `NbC = max(curveOrder, NbG)`, no UV clamp, single U span `[BU1, Puv.X()]`.
+///
+/// Vinert (`BRepGProp_Gauss.cxx:1215-1302`): `NbG = max(curveOrder, VOrder)`
+/// for both the curve and U loops, OCC104 clamps `u2`/`v` into face Bounds,
+/// single U span. Iso-knot splitting belongs only to the adaptive `Eps < 1`
+/// overload (`cxx:533+` / `FillIntervalBounds`).
+pub(in crate::brep_gprop_full) fn compute_domain(fa: &FaceGauss, loc: &GpPnt, coeff: &[f64; 3], typ: GaussType) -> Result<Inertia, String> {
+    let (u1, u2_bound, v1, v2) = fa.surface_ranges();
+
+    match typ {
+        GaussType::Sinert => compute_domain_sinert(fa, loc, u1, u2_bound, v1, v2),
+        GaussType::Vinert => compute_domain_vinert(fa, loc, coeff, u1, u2_bound, v1, v2),
     }
 }
 
-pub(in crate::brep_gprop_full) fn compute_domain(fa: &FaceGauss, loc: &GpPnt, coeff: &[f64; 3], typ: GaussType) -> Result<Inertia, String> {
-    // `BRepGProp_Face::Bounds` (`BRepGProp_Face.cxx:150-156`) gives `u1 = BU1` and
-    // the `u2`/`v` clamps from the *surface* parameters (natural range for a
-    // cylinder/cone/sphere/torus, face UV bounds only for a plane), not from the
-    // face's own UV bounds.
-    let (u1, u2, v1, v2) = fa.surface_ranges();
+fn compute_domain_sinert(
+    fa: &FaceGauss,
+    loc: &GpPnt,
+    u1: f64,
+    _u2_bound: f64,
+    _v1: f64,
+    _v2: f64,
+) -> Result<Inertia, String> {
     let nb_u = fa.u_integration_order().min(GPM);
     let nb_v = fa.v_integration_order().min(GPM);
     let nb_g = nb_u.max(nb_v);
@@ -92,50 +91,151 @@ pub(in crate::brep_gprop_full) fn compute_domain(fa: &FaceGauss, loc: &GpPnt, co
         for i in 0..nb_c {
             let l = lm + lr * cp[i];
             let (puv, vuv) = arc.d12d(fa.surface.as_ref(), l);
-            let vv = puv.y().clamp(v1, v2);
-            let u2v = puv.x().clamp(u1, u2);
+            // Sinert non-adaptive: no clamp on Puv (`cxx:1182-1187`).
+            let vv = puv.y();
+            let u2v = puv.x();
             let dul = vuv.y() * cw[i];
-            if dul.abs() < EPS_PARAM {
-                continue;
+            let um = 0.5 * (u2v + u1);
+            let ur = 0.5 * (u2v - u1);
+            let mut local = Inertia::default();
+            for j in 0..nb_g {
+                let u = um + ur * gp_u[j];
+                let w = dul * gw_u[j];
+                let (p, n) = fa.normal(u, vv);
+                compute_s_inertia_elem(&p, &n, loc, w, &mut local);
             }
-            // `BRepGProp_Gauss::Compute` splits the U direction at the surface's
-            // iso knots — `FillIntervalBounds(u1, u2, UKnots, NumSubs, anInertiaU,
-            // U1, U2, ErrU, aDummy)` (`BRepGProp_Gauss.cxx:772-773`) with `UKnots`
-            // from `BRepGProp_Face::UKnots` (`BRepGProp_Face.cxx:343-390`) — and
-            // integrates each sub-interval with its own Gauss rule (`:829-871`
-            // accumulates `anUI.Mass = mult(aLocal[0].Mass, ur)` per sub-interval).
-            let mut pieces: Vec<(f64, f64)> = Vec::new();
-            let mut run = u1;
-            for k in u_iso_knots(fa) {
-                if k > u1 + EPS_PARAM && k < u2v - EPS_PARAM {
-                    pieces.push((run, k));
-                    run = k;
-                }
-            }
-            pieces.push((run, u2v));
-            for (su1, su2) in pieces {
-                let um = 0.5 * (su2 + su1);
-                let ur = 0.5 * (su2 - su1);
-                if ur.abs() < EPS_PARAM {
-                    continue;
-                }
-                let mut local = Inertia::default();
-                for j in 0..nb_g {
-                    let u = um + ur * gp_u[j];
-                    let w = dul * gw_u[j];
-                    let (p, n) = fa.normal(u, vv);
-                    match typ {
-                        GaussType::Sinert => compute_s_inertia_elem(&p, &n, loc, w, &mut local),
-                        GaussType::Vinert => compute_v_inertia_elem(&p, &n, loc, w, coeff, true, &mut local),
-                    }
-                }
-                local.mul(ur);
-                c_inertia.add(&local);
-            }
+            local.mul(ur);
+            c_inertia.add(&local);
         }
         c_inertia.mul(lr);
-
         total.add(&c_inertia);
+        if std::env::var_os("OCC_GPROP_DBG") == Some("2".into()) {
+            for k in 0..=4 {
+                let t = l1 + (l2 - l1) * (k as f64) / 4.0;
+                let (puv, vuv) = arc.d12d(fa.surface.as_ref(), t);
+                let (_, n) = fa.normal(puv.x(), puv.y());
+                eprintln!(
+                    "    S{k} t={t:.17} uv=({:.17},{:.17}) d1=({:.17},{:.17}) |N|={:.17}",
+                    puv.x(),
+                    puv.y(),
+                    vuv.x(),
+                    vuv.y(),
+                    n.magnitude()
+                );
+            }
+            match &arc.geom {
+                ArcGeom::Pcurve(pc) => {
+                    let kind = if pc.gp_lin2d().is_some() {
+                        "Line2d"
+                    } else if pc.gp_circ2d().is_some() {
+                        "Circ2d"
+                    } else if pc.gp_elips2d().is_some() {
+                        "Elips2d"
+                    } else if pc.bspline_degree().is_some() {
+                        "BSpline2d"
+                    } else {
+                        "Other2d"
+                    };
+                    eprintln!(
+                        "    PC kind={kind} deg={:?} poles={:?} pcrng=[{:.17},{:.17}] rev={}",
+                        pc.bspline_degree(),
+                        pc.bspline_copy2d().map(|c| c.nb_poles()),
+                        pc.first_parameter(),
+                        pc.last_parameter(),
+                        arc.reversed
+                    );
+                    if let Some(bs) = pc.bspline_copy2d() {
+                        eprintln!("    PCBS knots={}", bs.knots.len());
+                        eprintln!("    KNOTS {:?}", bs.knots);
+                        for k in 0..bs.nb_poles().min(64) {
+                            eprintln!("    P{} {:.17} {:.17}", k + 1, bs.xs[k], bs.ys[k]);
+                        }
+                    }
+                    for k in 0..25 {
+                        let t = l1 + (l2 - l1) * (k as f64) / 24.0;
+                        let tt = if arc.reversed { l1 + l2 - t } else { t };
+                        let q = pc.d0(tt);
+                        eprintln!("    SM{k} t={t:.17} uv=({:.17},{:.17})", q.x(), q.y());
+                    }
+                }
+                ArcGeom::Curve3d(..) => eprintln!("    PC kind=Curve3d"),
+            }
+        }
+        if std::env::var_os("OCC_GPROP_DBG").is_some() {
+            eprintln!(
+                "  ARC a={:.12} b={:.12} nbc={} nbG={} mass={:.17e}",
+                l1, l2, nb_c, nb_g, c_inertia.mass * lr
+            );
+        }
+    }
+    if std::env::var_os("OCC_GPROP_DBG").is_some() {
+        let b = fa.bounds();
+        eprintln!(
+            "SINERT bounds=({:.12},{:.12},{:.12},{:.12}) narcs={} mass={:.17e}",
+            b.0, b.1, b.2, b.3, fa.arcs.len(), total.mass
+        );
+    }
+    Ok(total)
+}
+
+fn compute_domain_vinert(
+    fa: &FaceGauss,
+    loc: &GpPnt,
+    coeff: &[f64; 3],
+    u1: f64,
+    u2_bound: f64,
+    v1: f64,
+    v2: f64,
+) -> Result<Inertia, String> {
+    let nb_v = fa.v_integration_order().min(GPM);
+
+    let mut total = Inertia::default();
+    for arc in &fa.arcs {
+        let l1 = arc.a;
+        let l2 = arc.b;
+        if !(l1.is_finite() && l2.is_finite() && l2 > l1) {
+            continue;
+        }
+        // Vinert: one point count for both loops
+        // (`cxx:1240-1243`: max(IntegrationOrder, VIntegrationOrder)).
+        let nb_g = fa.arc_integration_order(arc).min(GPM).max(nb_v);
+        let (gp, gw) = gauss_legendre(-1.0, 1.0, nb_g);
+        let lm = 0.5 * (l2 + l1);
+        let lr = 0.5 * (l2 - l1);
+        let mut c_inertia = Inertia::default();
+        for i in 0..nb_g {
+            let l = lm + lr * gp[i];
+            let (puv, vuv) = arc.d12d(fa.surface.as_ref(), l);
+            // OCC104 clamp (`cxx:1265-1267`).
+            let u2v = puv.x().clamp(u1, u2_bound);
+            let vv = puv.y().clamp(v1, v2);
+            let dul = vuv.y() * gw[i];
+            let um = 0.5 * (u2v + u1);
+            let ur = 0.5 * (u2v - u1);
+            let mut local = Inertia::default();
+            for j in 0..nb_g {
+                let u = um + ur * gp[j];
+                let w = dul * gw[j];
+                let (p, n) = fa.normal(u, vv);
+                compute_v_inertia_elem(&p, &n, loc, w, coeff, true, &mut local);
+            }
+            local.mul(ur);
+            c_inertia.add(&local);
+        }
+        c_inertia.mul(lr);
+        total.add(&c_inertia);
+    }
+    if std::env::var_os("OCC_GPROP_DBG").is_some() {
+        let b = fa.bounds();
+        eprintln!(
+            "VINERT bounds=({:.12},{:.12},{:.12},{:.12}) narcs={} mass={:.17e}",
+            b.0,
+            b.1,
+            b.2,
+            b.3,
+            fa.arcs.len(),
+            total.mass
+        );
     }
     Ok(total)
 }

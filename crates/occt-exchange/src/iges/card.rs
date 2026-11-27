@@ -184,7 +184,7 @@ pub(super) fn float_zero_suppress(text: &str) -> String {
     while i < 16 && i < chars.len() {
         if chars[i] == 'e' || chars[i] == 'E' {
             let mut e = String::from("E");
-            e.extend(chars[i + 1..(i + 5).min(chars.len())].iter());
+            e.extend(chars[i + 1..].iter());
             // `cxx:159-162`: only the exponent 0 loses its marker
             // (`lxp[1] == '+' && lxp[2] == '0' && lxp[3] == '0' && lxp[4] == '\0'`).
             if e != "E+00" {

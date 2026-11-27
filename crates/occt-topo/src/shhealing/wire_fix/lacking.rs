@@ -39,12 +39,20 @@ pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, 
     // `BRepTools::Compare`.
     let (v1, v2) = (last_vertex(&e1)?, first_vertex(&e2)?);
     if !vertices_coincide(&v1, &v2) {
+        if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+            eprintln!("LACKING none reason=vertices num={num} nb={nb} n1={n1} n2={n2}");
+        }
         return None;
     }
     // `cxx:1746-1767`: `sae.PCurve(..., orient=true)` orders the range as
     // FirstVertex -> LastVertex, so `b` is the junction parameter of E1 and `a`
     // the junction parameter of E2 (`ShapeAnalysis_Edge.cxx:218-227`).
-    let (c2d1, _a1, b1) = curve_on_surface_oriented(&e1, face, true)?;
+    let Some((c2d1, _a1, b1)) = curve_on_surface_oriented(&e1, face, true) else {
+        if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+            eprintln!("LACKING none reason=pcurve1 num={num} nb={nb} n1={n1} n2={n2}");
+        }
+        return None;
+    };
     let (p2d1, mut v1t) = c2d1.d1(b1);
     if e1.0.orientation().is_reversed() {
         v1t.reverse();
@@ -64,6 +72,15 @@ pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, 
     let tol2d = 2.0
         * occt_geom::approx_same_parameter::u_resolution(surf.as_ref(), tol)
             .max(occt_geom::approx_same_parameter::v_resolution(surf.as_ref(), tol));
+    if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+        eprintln!(
+            "LACKING check num={num} nb={nb} n1={n1} n2={n2} max2d={:.6e} tol2d={:.6e} tol={:.6e} tol2d2={:.6e}",
+            max2d.sqrt(),
+            tol2d,
+            tol,
+            tol2d * tol2d
+        );
+    }
     if max2d < tol2d * tol2d {
         return None;
     }
@@ -280,6 +297,7 @@ pub(in crate::shhealing) fn fix_lacking_one(
     force: bool,
     preci: f64,
     max_tol: f64,
+    topo_mode: bool,
 ) -> bool {
     // `ShapeAnalysis_Wire::IsReady()`: `!myWire.IsNull() && NbEdges() > 0`
     // (`ShapeAnalysis_Wire.hxx`), checked at `cxx:3620-3623`. `NbEdges` is
@@ -373,13 +391,10 @@ pub(in crate::shhealing) fn fix_lacking_one(
     } else if inctol < preci {
         do_increase = true; // `cxx:3735-3738`
     } else if !reg.is_degenerated_edge(&e2.0) && !reg.is_degenerated_edge(&e1.0) {
-        // `cxx:3745` / `cxx:3806`: `myTopoMode` is false — `ShapeFix_Wire::
-        // ClearModes` (`ShapeFix_Wire.cxx:169`) sets it, and no OCCT caller of
-        // `FixLacking` ever turns it on (`SetTopoMode` has no call site in
-        // TKShHealing). So the 3D "long edge" analysis stays off and the
-        // `doAddLong` arm is dead; the selector falls through to the
-        // `dist <= MaxTolerance()` test at `cxx:3810-3814`.
-        let topo_mode = false;
+        // `cxx:3745` / `cxx:3806`: `myTopoMode`. Face-path callers set it true
+        // (`ShapeFix_Shape.cxx:199-200`, `WireFixModes::iges_face` /
+        // `step_face`, `iges_process_shape::perform_face`); ClearModes leaves
+        // it false for free wires.
         if topo_mode {
             // `cxx:3748-3762`: `sae.Curve3d(E1, c3d, a, b, true)` gives `b` at
             // LastVertex and `a` at FirstVertex.
@@ -447,6 +462,49 @@ pub(in crate::shhealing) fn fix_lacking_one(
                 inctol = dist;
             }
         }
+    }
+
+    if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+        let deg2d = is_degenerated_2d(surf.as_ref(), p2d1, p2d2, 2.0 * tol, 10.0);
+        let pa = surf.d0(p2d1.x(), p2d1.y());
+        let pb = surf.d0(p2d2.x(), p2d2.y());
+        let pm = surf.d0(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()));
+        let chord = pa
+            .distance(&pb)
+            .max(pm.distance(&pa))
+            .max(pm.distance(&pb));
+        let ru = occt_geom::approx_same_parameter::u_resolution(surf.as_ref(), 1.0);
+        let rv = occt_geom::approx_same_parameter::v_resolution(surf.as_ref(), 1.0);
+        let (d3, t0) = match (p3d1.as_ref(), p3d2.as_ref()) {
+            (Some(a), Some(b)) => (a.distance(b), tol1 + tol2),
+            _ => (f64::NAN, f64::NAN),
+        };
+        eprintln!(
+            "LACKING select face={face_key:#x} num={num} nb={nb} dist2d={dist2d:.6e} inctol={inctol:.6e} preci={preci:.6e} max_tol={max_tol:.6e} tol={tol:.6e} deg2d={} done2={} chord={chord:.6e} d3={d3:.6e} t0={t0:.6e} ru={ru:.6e} rv={rv:.6e} bend_ready={} bt1={bendtol1:.6e} bt2={bendtol2:.6e} te1={tol_e1:.6e} te2={tol_e2:.6e} pv1={pv1:p} pv2={pv2:p} topo={} bend={} inc={} addL={} addD={} addC={} p2d1=({:.6},{:.6}) p2d2=({:.6},{:.6}) pa=({:.9},{:.9},{:.9}) pb=({:.9},{:.9},{:.9}) pe1={pe1:p} pe2={pe2:p}",
+            deg2d as u8,
+            check.done2 as u8,
+            bend_ready as u8,
+            topo_mode as u8,
+            do_bend as u8,
+            do_increase as u8,
+            do_add_long as u8,
+            do_add_degen as u8,
+            do_add_closed as u8,
+            p2d1.x(),
+            p2d1.y(),
+            p2d2.x(),
+            p2d2.y(),
+            pa.x(),
+            pa.y(),
+            pa.z(),
+            pb.x(),
+            pb.y(),
+            pb.z(),
+            pv1 = std::sync::Arc::as_ptr(&v1.0.tshape) as *const (),
+            pv2 = std::sync::Arc::as_ptr(&v2.0.tshape) as *const (),
+            pe1 = std::sync::Arc::as_ptr(&e1.0.tshape) as *const (),
+            pe2 = std::sync::Arc::as_ptr(&e2.0.tshape) as *const (),
+        );
     }
 
     // `cxx:3830-3921`: add the new edge. `DONE2` is set at `cxx:3920` on all
@@ -621,9 +679,10 @@ pub(in crate::shhealing) fn fix_lacking_one(
             }
         }
         // `cxx:3948-3951`: re-check the bent edges for self-intersections.
+        // `myTopoMode` is false here, see the `cxx:3745` / `cxx:3806` note above.
         let _ = fix_self_intersecting_edge(wire, face, n1, preci);
         let _ = fix_self_intersecting_edge(wire, face, n2, preci);
-        let _ = fix_intersecting_edges(wire, face, n2, preci);
+        let _ = fix_intersecting_edges(wire, face, n2, preci, false);
         done = true;
     }
 
@@ -658,16 +717,25 @@ pub(in crate::shhealing) fn fix_lacking_one(
 /// every junction of the cylinder's lateral loop is gap-free and this pass is a
 /// no-op there.
 
-pub(in crate::shhealing) fn fix_lacking_all(wire: &mut Wire, face: &Face, force: bool, preci: f64, max_tol: f64) -> bool {
+pub(in crate::shhealing) fn fix_lacking_all(
+    wire: &mut Wire,
+    face: &Face,
+    force: bool,
+    preci: f64,
+    max_tol: f64,
+    topo_mode: bool,
+) -> bool {
     let mut done = false;
     // `cxx:1291-1295`: `myClosedMode` is true (`ShapeFix_Wire.cxx:171`), so
     // `start = 1`; `NbEdges()` is re-read every iteration, so an inserted edge
     // extends the loop.
     let mut i = 1usize;
     while i <= wire_edges_nb(wire) {
-        done |= fix_lacking_one(wire, face, i, force, preci, max_tol);
+        done |= fix_lacking_one(wire, face, i, force, preci, max_tol, topo_mode);
         i += 1;
     }
     done
 }
+
+
 

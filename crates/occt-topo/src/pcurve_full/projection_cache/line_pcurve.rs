@@ -153,10 +153,6 @@ pub(crate) fn line_pcurve_from_points(
             tol2 = cur_dist;
         }
     }
-    // `cxx:1020-1021`: `thePoints2d` is written before any failure return.
-    out.first2d = p2d[0];
-    out.last2d = p2d[3];
-
     // `cxx:982-1013`: on a periodic surface the second and last-but-one points
     // seed the period-jump fix, which is anchored on the cached point when the
     // first probe came from a cache (`cxx:957-961`).
@@ -218,6 +214,14 @@ pub(crate) fn line_pcurve_from_points(
     if is_recompute && s.gp_sphere().is_some() {
         return None;
     }
+
+    // `cxx:1020-1021`: `thePoints2d` is written AFTER `fixPeriodicityTroubles`
+    // and after the sphere guard, so the endpoints this returns (and that the
+    // caller stores into `myCache`) are the period-folded values. Reading them
+    // before the fold hands the next pcurve on the surface a raw `2*PI-eps`
+    // anchor instead of the folded `0.`.
+    out.first2d = p2d[0];
+    out.last2d = p2d[3];
 
     tol2 = an_old_tol2;
 

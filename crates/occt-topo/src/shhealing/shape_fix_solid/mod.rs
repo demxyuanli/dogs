@@ -85,6 +85,21 @@ impl ShapeFixSolid {
         s.fix_shell.fix_face.max_tol = parameters.max_tolerance_3d;
         s.fix_shell.fix_face.modes =
             crate::shhealing::shape_fix_face::ShapeFixFaceModes::from_parameters(parameters);
+        // `sfs->FixWireTool()` is the *same* `ShapeFix_Wire` the face tool uses:
+        // `ShapeFix_Shape.lxx:45-48` walks
+        // `myFixSolid->FixShellTool()->FixFaceTool()->FixWireTool()`, and
+        // `ShapeFix_Face::FixWireTool()` returns `myFixWire`
+        // (`ShapeFix_Face.lxx:116-119`), which `ShapeFix_Face::Perform` adopts as
+        // `theAdvFixWire` (`ShapeFix_Face.cxx:349`). So
+        // `ShapeProcess_OperLibrary.cxx:858` (`sfw->FixSameParameterMode() =
+        // ctx->IntegerVal("FixEdgeSameParameterMode", -1)`) does reach the face's
+        // wire rounds: with the `DE_ShapeFixParameters` default
+        // `FixEdgeSameParameterMode = FixMode::NotFix` (`hxx:76`) the STEP/IGES
+        // readers keep `FixEdgeCurves`' pcurve re-projection off, and the STEP
+        // transfer's pcurve endpoints stay exactly coincident
+        // (`ShapeAnalysis_Wire::CheckLacking` then finds no 2D gap). Leaving the
+        // naked `ClearModes()` default `-1` here re-projects the pcurves and makes
+        // `FixLacking` insert degenerated edges on BSpline faces.
         s.fix_shell.fix_face.wire_modes =
             crate::shhealing::WireFixModes::from_parameters(parameters);
         s
@@ -177,10 +192,18 @@ impl ShapeFixSolid {
         if self.modes.need_fix_shell() {
             // `cxx:488-501`.
             for sh in explorer_shapes(&s, ShapeType::Shell) {
+                let t_sh = std::time::Instant::now();
                 self.fix_shell.init(&sh);
                 if self.fix_shell.perform() {
                     status = true;
                     self.status |= SHAPEEXTEND_DONE1;
+                }
+                if std::env::var_os("RECORD_PHASE").is_some() {
+                    eprintln!(
+                        "PHASE solid-shellfix faces={} {:.3}s",
+                        explorer_shapes(&sh, ShapeType::Face).len(),
+                        t_sh.elapsed().as_secs_f64()
+                    );
                 }
                 nb_shells += self.fix_shell.nb_shells();
             }
@@ -196,6 +219,9 @@ impl ShapeFixSolid {
         }
 
         if nb_shells == 1 {
+            if std::env::var_os("RECORD_PHASE").is_some() {
+                eprintln!("PHASE solid-arm one-shell");
+            }
             // `cxx:520-575` via [`fix_solid_from_one_shell`].
             let tmp_shape = self.context.apply(&my_shape);
             let shells = explorer_shapes(&tmp_shape, ShapeType::Shell);
@@ -219,6 +245,9 @@ impl ShapeFixSolid {
             self.solid = Some(self.context.apply(&tmp_shape));
         } else {
             // `cxx:577-640`: only set mySolid when CreateSolids succeeds.
+            if std::env::var_os("RECORD_PHASE").is_some() {
+                eprintln!("PHASE solid-arm multi-shell nb={nb_shells}");
+            }
             let a_res_shape = self.context.apply(&my_shape);
             if replace_multi_shell(
                 &a_res_shape,
