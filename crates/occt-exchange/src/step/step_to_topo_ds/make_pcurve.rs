@@ -25,6 +25,12 @@ pub fn make_pcurve(
 }
 
 /// Same as [`make_pcurve`] keyed by STEP entity id (PCURVE record).
+///
+/// Compatibility entry point for callers that only hold the record table. The
+/// STEP read path must use [`make_pcurve_by_id_in`] with its existing
+/// [`Resolver`]: a fresh resolver here re-runs `step_precision` (three full
+/// passes over the record table), which dominated the round-trip re-read of a
+/// 1.16M-record file at ~31ms per pcurve.
 pub fn make_pcurve_by_id(
     pcurve_id: usize,
     conv_surf: &Arc<dyn Surface>,
@@ -38,7 +44,18 @@ pub fn make_pcurve_by_id(
     if factors.plane_angle_factor > 0.0 {
         resolver.plane_angle_factor = factors.plane_angle_factor;
     }
+    make_pcurve_by_id_in(&resolver, pcurve_id, conv_surf)
+}
 
+/// `MakePCurve` against the caller's transfer resolver: `resolve_curve_2d` /
+/// `degree_to_radian` use that resolver's caches and unit factors, matching
+/// `StepToTopoDS_TranslateEdge::MakePCurve(PCU, ConvSurf, factors)`
+/// (`cxx:557-587`), which never rescans the model.
+pub(in crate::step) fn make_pcurve_by_id_in(
+    resolver: &Resolver<'_>,
+    pcurve_id: usize,
+    conv_surf: &Arc<dyn Surface>,
+) -> Option<Arc<dyn Curve2d>> {
     let rec = resolver.record(pcurve_id).ok()?;
     if !rec.type_name.eq_ignore_ascii_case("PCURVE") {
         return None;

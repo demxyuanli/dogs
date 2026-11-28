@@ -1,9 +1,33 @@
 //! `StepToTopoDS_GeometricTool` (`IsSeamCurve` / `IsLikeSeam` / `PCurve`) with `TranslateEdge::MakePCurve` and the `TranslateEdgeLoop` seam-pcurve ordering (`cxx:699-734`).
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Diagnostic only (`DOGS_STEP_PCURVE_TIME`, implies `DOGS_STEP_FACE_TIME`): how
+// the `associate_edge_pcurve` budget splits, so the per-edge cost recorded by
+// `translate_face.rs` can be attributed instead of guessed.
+pub(super) static PC_N: AtomicU64 = AtomicU64::new(0);
+pub(super) static PC_T_LIES: AtomicU64 = AtomicU64::new(0);
+pub(super) static PC_T_MAKE: AtomicU64 = AtomicU64::new(0);
+pub(super) static PC_T_SEAM: AtomicU64 = AtomicU64::new(0);
+pub(super) static PC_T_STORE: AtomicU64 = AtomicU64::new(0);
+
+fn pc_time_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DOGS_STEP_PCURVE_TIME").is_some())
+}
+
+pub(super) fn pc_add(counter: &AtomicU64, start: Option<std::time::Instant>) {
+    if let Some(t) = start {
+        counter.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+pub(super) fn pc_secs(c: &AtomicU64) -> f64 {
+    c.load(Ordering::Relaxed) as f64 / 1e9
+}
 
 use crate::if_select::interface::Static;
-use crate::step::control::write_params::StepDataFactors;
-use crate::step::step_to_topo_ds::make_pcurve_by_id;
+use crate::step::step_to_topo_ds::make_pcurve_by_id_in;
 use occt_geom::surface_kind::is_plane_type;
 
 impl<'a> Resolver<'a> {
@@ -204,12 +228,10 @@ impl<'a> Resolver<'a> {
         let Some(pcurves) = self.surface_curve_pcurves.borrow().get(&curve_ref).cloned() else {
             return Ok(());
         };
-        let factors = StepDataFactors {
-            length_factor: self.length_factor_of(),
-            plane_angle_factor: self.plane_angle_factor_of(),
-            solid_angle_factor: 1.0,
-            cascade_unit: 1.0,
-        };
+        let pto = pc_time_on();
+        if pto {
+            PC_N.fetch_add(1, Ordering::Relaxed);
+        }
         // `cxx:261-267`: RectangularTrimmedSurface -> BasisSurface for MakePCurve.
         let conv_surf = geom_surf
             .rectangular_trimmed_basis()
@@ -220,16 +242,24 @@ impl<'a> Resolver<'a> {
         // pcurve; a SURFACE entry fails to resolve and is skipped.
         let mut matched: Vec<Arc<dyn Curve2d>> = Vec::new();
         for pc in pcurves {
-            if !self.pcurve_lies_on(pc, surf_ref) {
+            let t_lies = if pto { Some(std::time::Instant::now()) } else { None };
+            let lies = self.pcurve_lies_on(pc, surf_ref);
+            pc_add(&PC_T_LIES, t_lies);
+            if !lies {
                 continue;
             }
             // `TranslateEdge::MakePCurve` (`cxx:576`) on ConvSurf.
-            if let Some(c2d) = make_pcurve_by_id(pc, &conv_surf, &factors, self.records) {
+            let t_make = if pto { Some(std::time::Instant::now()) } else { None };
+            let made = make_pcurve_by_id_in(self, pc, &conv_surf);
+            pc_add(&PC_T_MAKE, t_make);
+            if let Some(c2d) = made {
                 matched.push(c2d);
             }
         }
+        let t_seam = if pto { Some(std::time::Instant::now()) } else { None };
         let is_seam = self.is_seam_curve(curve_ref, surf_ref, nb_oe);
         let is_like_seam = !is_seam && self.is_like_seam(curve_ref, surf_ref, nb_oe);
+        pc_add(&PC_T_SEAM, t_seam);
         let stored: Vec<Arc<dyn Curve2d>> = if is_seam {
             // `cxx:736-767`: a seam edge carries two pcurves on the same face
             // (one per side of the seam, e.g. the cone's `u = 0` and `u = 2pi`),
@@ -248,7 +278,9 @@ impl<'a> Resolver<'a> {
             matched.pop().into_iter().collect()
         };
         if !stored.is_empty() {
+            let t_store = if pto { Some(std::time::Instant::now()) } else { None };
             GeometryRegistry::global().set_edge_pcurves(&edge.0, face_key, stored);
+            pc_add(&PC_T_STORE, t_store);
         }
         Ok(())
     }

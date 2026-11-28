@@ -24,6 +24,7 @@ pub use decode::{
     TranslateEdgeLoopError, TranslateFaceError, TranslatePolyLoopError, TranslateShellError,
     TranslateSolidError, TranslateVertexError, TranslateVertexLoopError,
 };
+pub(in crate::step) use make_pcurve::make_pcurve_by_id_in;
 pub use make_pcurve::{make_pcurve, make_pcurve_by_id};
 pub use make_transformed::MakeTransformed;
 pub use nm_tool::NmTool;
