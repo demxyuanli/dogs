@@ -164,7 +164,17 @@ fn process_node(
         ShapeType::Face => {
             // `cxx:193-207`. `NeedFix(myFixFaceMode)` is true (`IGESData.cxx:122`).
             if modes.need_fix_face() {
-                perform_face(&Face(applied), ctx, preci, max_tol, parameters);
+                // `ShapeFix_Shape.cxx:87-97`: a `Perform` call whose own shape is
+                // a face promotes the face tool's still-default
+                // `FixSmallAreaWireMode` (`-1`) to `true`; `cxx:297-301` puts it
+                // back afterwards. The IGES roots are compounds of faces
+                // (`IGESToBRep_CurveAndSurface` shell transfer), so every face
+                // reaches this arm as its own `Perform` and gets the promotion.
+                let mut face_parameters = parameters.clone();
+                if face_parameters.fix_small_area_wire_mode == -1 {
+                    face_parameters.fix_small_area_wire_mode = 1;
+                }
+                perform_face(&Face(applied), ctx, preci, max_tol, &face_parameters);
             }
         }
         ShapeType::Shell => {
@@ -359,6 +369,18 @@ fn perform_face(
     }
     trace_face_wires("face-post-first", &face);
     let mut sff = ShapeFixFace::with_face_and_context(&face, ctx.clone());
+    // `ShapeFix_Shape.cxx:196-199` hands the face tool the `ShapeFix_Shape`
+    // mode set, which `ShapeProcess_OperLibrary::fixshape` filled from the
+    // `FixShape.*` keys (`cxx:829-836`). Without this the tool keeps
+    // `ClearModes`, and the `FixSmallAreaWire` tail (`cxx:731`, default `-1`
+    // resolves to false) would never run.
+    sff.modes = ShapeFixFaceModes::from_parameters(parameters);
+    // `ShapeFix_Shape::SetPrecision` -> `ShapeFix_Solid::SetPrecision`
+    // (`ShapeFix_Solid.cxx:729-732`) -> `ShapeFix_Shell::SetPrecision`
+    // (`ShapeFix_Shell.cxx`) -> `ShapeFix_Face::SetPrecision`, so the face
+    // tool's `ShapeFix_Root::Precision()` is `preci`, the value
+    // `ShapeAnalysis_Wire::CheckSmallArea` uses in the tail.
+    sff.precision = preci;
     sff.max_tol = max_tol;
     sff.result = Some(face.0.clone());
     // `cxx:482-498`: `NeedFix(myFixPeriodicDegenerated)` then

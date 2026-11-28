@@ -164,7 +164,7 @@ impl IgesWriter {
     pub(super) fn emit_face_surface(&mut self, f: &Face, reversal: Option<&FaceReversal>) -> Option<usize> {
         let surf = match reversal {
             Some(r) => r.surf.clone(),
-            None => BRepTool::face_surface(f)?,
+            None => BRepTool::face_surface_world(f)?,
         };
         let (u0, u1, v0, v1) = face_uv_bounds_finite(f);
         let (u0, u1) = match reversal {

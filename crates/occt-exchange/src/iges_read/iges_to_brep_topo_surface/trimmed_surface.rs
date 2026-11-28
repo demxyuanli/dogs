@@ -34,6 +34,7 @@ pub(super) fn transfer_trimmed_surface(session: &mut Session<'_>, index: usize) 
     // `EmptyCopy` then `TransferCurveOnFace` (`cxx:1304-1319`).
     let mut face = make_face(surf, &[]);
     let mut added = false;
+    let mut n_inners = 0usize;
     if let Some(outer) = outer {
         let wire = transfer_curve_on_face(session, outer, &face.0, &trans, u_fact, true)?;
         TopoBuilder::new().add_wire(&mut face, &wire);
@@ -43,9 +44,26 @@ pub(super) fn transfer_trimmed_surface(session: &mut Session<'_>, index: usize) 
         let wire = transfer_curve_on_face(session, inner, &face.0, &trans, u_fact, true)?;
         TopoBuilder::new().add_wire(&mut face, &wire);
         added = true;
+        n_inners += 1;
     }
     if !added {
         return Ok(basis);
+    }
+    if occt_topo::debug_flags::iges_trace() {
+        // Diagnostics: which 144 produced which face, and how many contours it
+        // carries (`IGESGeom_TrimmedSurface::NbInnerContours`).
+        let fb = occt_topo::brep_bnd_lib::shape_bnd_box(&face.0);
+        eprintln!(
+            "TRIM index={index} basis={surface} outer={} inners={} bbox={:.9} {:.9} {:.9} {:.9} {:.9} {:.9}",
+            outer.is_some(),
+            n_inners,
+            fb.corner_min().x(),
+            fb.corner_min().y(),
+            fb.corner_min().z(),
+            fb.corner_max().x(),
+            fb.corner_max().y(),
+            fb.corner_max().z()
+        );
     }
     apply_trimmed_transform(session, index, &mut face.0)?;
     Ok(face.0)

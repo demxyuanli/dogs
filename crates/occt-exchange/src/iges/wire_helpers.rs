@@ -160,7 +160,9 @@ pub(super) fn face_reversal(f: &Face) -> Option<FaceReversal> {
     if f.0.orientation() != occt_topo::abs::Orientation::Reversed {
         return None;
     }
-    let surf = BRepTool::face_surface(f)?;
+    // `cxx:135`: `aSurf = BRep_Tool::Surface(aFace)` — the placed surface, which
+    // is also what `TransferFace` hands to `GeomToIGES_GeomSurface` afterwards.
+    let surf = BRepTool::face_surface_world(f)?;
     // `cxx:135-141`: peel the rectangular trims first, "because pcurves will be
     // transformed, so trim will be shifted, accorded to new face bounds".
     let mut base: Arc<dyn Surface> = surf.clone();

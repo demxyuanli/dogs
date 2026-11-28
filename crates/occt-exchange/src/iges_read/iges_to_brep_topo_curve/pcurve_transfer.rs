@@ -86,6 +86,88 @@ pub(in crate::iges_read) fn transfer_pcurve(
     result
 }
 
+/// Diagnostic only: `DOGS_IGES_MERGE_TRACE` dumps the pcurve a merged edge
+/// carries at each step of `IGESToBRep_IGESBoundary::Transfer`'s both-sides arm
+/// (`cxx:369-434`), with the 3D value at the same parameters, so a range that a
+/// later step rewrites can be pinned to that step.
+pub(in crate::iges_read) fn trace_merge(
+    tag: &str,
+    k: usize,
+    edge: &Edge,
+    face: &TopoShape,
+) {
+    if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_none() {
+        return;
+    }
+    let reg = GeometryRegistry::global();
+    let key = GeometryRegistry::shape_key(face);
+    let (a, b) = reg
+        .pcurve_range(&edge.0, key)
+        .unwrap_or_else(|| reg.edge_parameters(&edge.0));
+    let (f3, l3) = reg.edge_parameters(&edge.0);
+    let pcs = reg.edge_pcurves(&edge.0, key);
+    let mut text = String::new();
+    for (i, pc) in pcs.iter().enumerate() {
+        let p = pc.d0(a);
+        let q = pc.d0(b);
+        text.push_str(&format!(
+            " pc{i}({})[{:.9},{:.9}]=({:.9},{:.9})->({:.9},{:.9})",
+            curve2d_kind(pc.as_ref()),
+            a,
+            b,
+            p.x(),
+            p.y(),
+            q.x(),
+            q.y()
+        ));
+    }
+    let (c3a, c3b) = match reg.edge_curve(&edge.0) {
+        Some(c) => {
+            let p = c.d0(a);
+            let q = c.d0(b);
+            (
+                format!("({:.6},{:.6},{:.6})", p.x(), p.y(), p.z()),
+                format!("({:.6},{:.6},{:.6})", q.x(), q.y(), q.z()),
+            )
+        }
+        None => ("null".into(), "null".into()),
+    };
+    eprintln!(
+        "MERGE {tag} k={k} edge={:#x} ori={:?} npc={} pcrange=[{a:.9},{b:.9}] 3drange=[{f3:.9},{l3:.9}] c3d {c3a}->{c3b}{text}",
+        std::sync::Arc::as_ptr(&edge.0.tshape) as usize,
+        edge.0.orientation(),
+        pcs.len()
+    );
+}
+
+/// Diagnostic only: one line per edge with the shape address, orientation,
+/// 3D endpoints and tolerances, so the same edge can be followed across
+/// `connect_next_wire`, `boundary_after_check` and `rebuild_disconnected`.
+pub(in crate::iges_read) fn trace_edges_addr(tag: &str, edges: &[Edge]) {
+    if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_none() {
+        return;
+    }
+    let list = edges
+        .iter()
+        .map(|e| format!("{:x}/{:?}", std::sync::Arc::as_ptr(&e.0.tshape) as usize, e.0.orientation()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    eprintln!("MERGE edges {tag} n={} [{list}]", edges.len());
+}
+
+fn curve2d_kind(pc: &dyn Curve2d) -> &'static str {    if pc.gp_lin2d().is_some() {
+        "line"
+    } else if pc.gp_circ2d().is_some() {
+        "circ"
+    } else if pc.bspline_poles2d().is_some() {
+        "bspl"
+    } else if pc.trimmed_basis().is_some() {
+        "trim"
+    } else {
+        "other"
+    }
+}
+
 pub(in crate::iges_read) fn curve_sequence(
     model: &super::super::iges_data_iges_model::IgesModel,
     index: usize,

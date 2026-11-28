@@ -235,7 +235,9 @@ impl IgesWriter {
         if BRepTool::is_degenerated(e) {
             return None;
         }
-        let curve = BRepTool::edge_curve(e)?;
+        // `BRWire.cxx:282-302`: `BRep_Tool::Curve(theEdge, L, First, Last)` then
+        // `Curve3d->Transformed(L.Transformation())`.
+        let curve = BRepTool::edge_curve_world(e)?;
         let (first, last) = BRepTool::edge_parameters(e);
         // `BRepToIGES_BRWire::TransferEdge` (`cxx:302-314`): every call from the
         // face path passes `theIsBRepMode = false`, so a REVERSED edge is written

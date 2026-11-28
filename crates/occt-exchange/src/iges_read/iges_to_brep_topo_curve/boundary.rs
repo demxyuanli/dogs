@@ -82,6 +82,27 @@ pub(in crate::iges_read) fn boundary_both(
             edges3 = super::super::iges_boundary::reverse_curves_3d(&edges3, precision, maxtol);
         }
         let mut edges2 = edges_from_2d(session, child2, face, trans, u_fact).unwrap_or_default();
+        if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+            let bb = occt_topo::brep_bnd_lib::shape_bnd_box(face);
+            eprintln!(
+                "MERGE group child3={child3} child2={child2} face={:#x} n3={} n2={} bbox={:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
+                GeometryRegistry::shape_key(face),
+                edges3.len(),
+                edges2.len(),
+                bb.corner_min().x(),
+                bb.corner_min().y(),
+                bb.corner_min().z(),
+                bb.corner_max().x(),
+                bb.corner_max().y(),
+                bb.corner_max().z()
+            );
+            for (i, e) in edges3.iter().enumerate() {
+                super::pcurve_transfer::trace_merge("in3d", i, e, face);
+            }
+            for (i, e) in edges2.iter().enumerate() {
+                super::pcurve_transfer::trace_merge("in2d", i, e, face);
+            }
+        }
         // `cxx:315` and `cxx:333`: connect before the edge-count test, so a
         // segment that meets the previous one tail-to-tail is reversed first.
         // 142 passes `toreverse3d`/`toreverse2d` false (`IGESToBRep_IGESBoundary.cxx:87`).
@@ -121,9 +142,17 @@ pub(in crate::iges_read) fn boundary_both(
                 if !transfer_pcurve(edge2, &chosen[k], face) {
                     continue;
                 }
+                super::pcurve_transfer::trace_merge("after_transfer", k, &chosen[k], face);
                 let _ = ShapeFixEdge::new().fix_reversed_2d(&chosen[k], face);
+                super::pcurve_transfer::trace_merge("after_reversed2d", k, &chosen[k], face);
                 fix_same_parameter(&chosen[k], &face_fix);
+                super::pcurve_transfer::trace_merge("after_sameparam", k, &chosen[k], face);
                 let maxdev = reg.edge_tolerance(&chosen[k].0);
+                if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+                    eprintln!(
+                        "MERGE branch k={k} maxdev={maxdev:e} maxtol={maxtol:e} pref3d={pref3d} pref2d={pref2d}"
+                    );
+                }
                 if maxdev > maxtol {
                     reg.set_edge_tolerance(&chosen[k].0, CONFUSION);
                     if let Some(v) = first_vertex(&chosen[k]) {
@@ -148,7 +177,22 @@ pub(in crate::iges_read) fn boundary_both(
         // `ShapeFix_Wire::Perform` on each wire, and appends the one whose
         // max tolerance is smaller. `Gsewd2d` is then filled with the 3D
         // wire (`cxx:496`), and `okCurve` is set true so the loop continues.
+        if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+            eprintln!(
+                "MERGE select i={i} child3={child3} child2={child2} n={} acc_before={}",
+                chosen.len(),
+                out.len()
+            );
+            super::pcurve_transfer::trace_edges_addr("selected", &chosen);
+        }
         if !connect_next_wire(&mut out, &mut chosen, precision, maxtol) {
+            if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+                eprintln!(
+                    "MERGE connect_failed i={i} child3={child3} acc={} n={}",
+                    out.len(),
+                    chosen.len()
+                );
+            }
             let (healed3, keep) = rebuild_disconnected(
                 session, face, trans, u_fact, seq3d, seq2d, precision,
             );
@@ -262,8 +306,23 @@ pub(in crate::iges_read) fn boundary_after_check(
             ok2 = false;
         }
         ok = false;
+        if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+            eprintln!(
+                "MERGE check closure_failed n={} ok3={} ok2={} n3={} n2={}",
+                out.len(),
+                ok3 as i32,
+                ok2 as i32,
+                wire3.len(),
+                wire2.len()
+            );
+        }
     }
     if !ok {
+        if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+            eprintln!("MERGE check return wire3_ok={} n={}", ok3 as i32, wire3.len());
+            super::pcurve_transfer::trace_edges_addr("check_wire3", &wire3);
+            super::pcurve_transfer::trace_edges_addr("check_wire2", &wire2);
+        }
         if ok3 && !wire3.is_empty() {
             return wire3;
         }
@@ -310,11 +369,25 @@ fn rebuild_disconnected(
     let healed2 = occt_topo::topo_tools::edges_of_wire(&wire2);
     // `ShapeAnalysis_ShapeTolerance::Tolerance(wire, 1)` (`cxx:491-492`):
     // mode > 0 is the maximum of every edge and vertex tolerance.
-    let keep = if wire_max_tolerance(&healed3) < wire_max_tolerance(&healed2) {
+    let keep3 = wire_max_tolerance(&healed3) < wire_max_tolerance(&healed2);
+    let keep = if keep3 {
         healed3.clone()
     } else {
-        healed2
+        healed2.clone()
     };
+    if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+        eprintln!(
+            "MERGE rebuild n3={} n2={} tol3={:.9e} tol2={:.9e} keep3={}",
+            healed3.len(),
+            healed2.len(),
+            wire_max_tolerance(&healed3),
+            wire_max_tolerance(&healed2),
+            keep3 as i32
+        );
+        super::pcurve_transfer::trace_edges_addr("rebuild3", &healed3);
+        super::pcurve_transfer::trace_edges_addr("rebuild2", &healed2);
+        super::pcurve_transfer::trace_edges_addr("rebuild_keep", &keep);
+    }
     (healed3, keep)
 }
 

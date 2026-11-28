@@ -15,13 +15,17 @@ use occt_topo::abs::Orientation;
 use occt_topo::brep_tools_wire_explorer::WireExplorer;
 use occt_topo::shape::Wire;
 use occt_topo::shape_analysis::outer_wire;
+use occt_topo::topo_tools::{shape_map_key, ShapeMapKey};
 
 /// Shared VertexList / EdgeList maps for one `TransferShape` call
-/// (`BRepToIGESBRep_Entity.hxx` myVertices / myEdges / myCurves).
+/// (`BRepToIGESBRep_Entity.hxx` myVertices / myEdges / myCurves). The keys are
+/// `TopTools_ShapeMapHasher` keys: `myVertices` / `myEdges` are
+/// `TopTools_IndexedMapOfShape` (`BRepToIGESBRep_Entity.hxx`), whose index is
+/// `TopoDS_Shape::IsSame` — the `TShape` plus its `TopLoc_Location`.
 struct BRepIgesMaps {
-    vertices: HashMap<usize, i32>,
+    vertices: HashMap<ShapeMapKey, i32>,
     vertex_points: Vec<[f64; 3]>,
-    edges: HashMap<usize, i32>,
+    edges: HashMap<ShapeMapKey, i32>,
     edge_curves: Vec<usize>,
     edge_starts: Vec<i32>,
     edge_ends: Vec<i32>,
@@ -41,11 +45,12 @@ impl BRepIgesMaps {
 
     /// `AddVertex` (`cxx:146-161`). `GetUnit` default is 1.0.
     fn add_vertex(&mut self, v: &Vertex) -> i32 {
-        let key = Arc::as_ptr(&v.0.tshape) as usize;
+        let key = shape_map_key(&v.0);
         if let Some(&i) = self.vertices.get(&key) {
             return i;
         }
-        let p = BRepTool::vertex_point(v);
+        // `BRep_Tool::Pnt(myvertex)` (`cxx:124`): the placed point.
+        let p = BRepTool::vertex_point_world(v);
         self.vertex_points.push([p.x(), p.y(), p.z()]);
         let idx = self.vertex_points.len() as i32;
         self.vertices.insert(key, idx);
@@ -53,13 +58,13 @@ impl BRepIgesMaps {
     }
 
     fn index_edge(&self, e: &Edge) -> i32 {
-        let key = Arc::as_ptr(&e.0.tshape) as usize;
+        let key = shape_map_key(&e.0);
         self.edges.get(&key).copied().unwrap_or(0)
     }
 
     /// `AddEdge` (`cxx:227-245`).
     fn add_edge(&mut self, e: &Edge, curve_de: usize) -> i32 {
-        let key = Arc::as_ptr(&e.0.tshape) as usize;
+        let key = shape_map_key(&e.0);
         if let Some(&i) = self.edges.get(&key) {
             return i;
         }
@@ -198,7 +203,9 @@ impl IgesWriter {
         if BRepTool::is_degenerated(e) {
             return None;
         }
-        let curve = BRepTool::edge_curve(e)?;
+        // `BRWire.cxx:282-302`: `BRep_Tool::Curve(theEdge, L, First, Last)` then
+        // `Curve3d->Transformed(L.Transformation())`.
+        let curve = BRepTool::edge_curve_world(e)?;
         let (first, last) = BRepTool::edge_parameters(e);
         match self.emit_curve_range(curve.as_ref(), first, last) {
             Some(idx) => Some(idx),
@@ -243,7 +250,7 @@ impl IgesWriter {
                 let idx = v1
                     .as_ref()
                     .and_then(|v| {
-                        let key = Arc::as_ptr(&v.0.tshape) as usize;
+                        let key = shape_map_key(&v.0);
                         maps.vertices.get(&key).copied()
                     })
                     .unwrap_or(0);

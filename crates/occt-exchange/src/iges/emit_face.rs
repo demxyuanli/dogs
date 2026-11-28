@@ -57,7 +57,7 @@ impl IgesWriter {
         // REVERSED face is `TransferFace`'s U-reversed copy (`cxx:135-146`).
         let surf = match reversal {
             Some(r) => r.surf.clone(),
-            None => BRepTool::face_surface(f)?,
+            None => BRepTool::face_surface_world(f)?,
         };
         // 'cxx:374-377': only a bare 'Geom_Plane' returns here. A
         // 'Geom_RectangularTrimmedSurface' over a plane is *not* a plane for
