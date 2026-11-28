@@ -408,14 +408,14 @@ pub fn edges_of_wire(wire: &Wire) -> Vec<Edge> {
 
 /// The two endpoint vertices of an edge (`TopExp::FirstVertex` / `LastVertex`,
 /// `CumOri = false`). First is the child stored `FORWARD`; last is `REVERSED`.
+///
+/// `TopExp::Vertices` walks the edge with `TopoDS_Iterator(E, CumOri)` whose
+/// `theCumLoc` defaults to `Standard_True` (`TopoDS_Iterator.hxx:33-38`), so the
+/// edge location is folded into each child before the orientation is read. An
+/// edge under a located face therefore answers placed vertices, not the stored
+/// ones.
 pub fn edge_vertices(edge: &Edge) -> (Option<Vertex>, Option<Vertex>) {
-    let stored = edge
-        .0
-        .tshape
-        .read()
-        .expect("poisoned TShape lock")
-        .children
-        .clone();
+    let stored = children_keep_orientation(&edge.0);
     let verts: Vec<TopoShape> = stored
         .into_iter()
         .filter(|s| s.shape_type() == ShapeType::Vertex)

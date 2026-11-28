@@ -15,11 +15,10 @@
 //! (`EdgeDiscret` boundary UV → `Triangulator::triangulate`) → assembled
 //! `ShapeMesh`.
 //!
-//! # Fallback
-//! If any pipeline stage fails for a shape (unusual/degenerate geometry), the
-//! pre-pipeline wireframe UV-grid tessellator
-//! ([`IncrementalMesh::build_shape_mesh_wireframe`]) is used so `perform` never
-//! panics.
+//! # Failure behavior
+//! A failed face remains without triangles and carries the corresponding
+//! failure status, matching `BRepMesh_BaseMeshAlgo`. There is no alternate
+//! wireframe UV-grid tessellator in the production `perform` path.
 mod prelude {
 
 pub(crate) use std::collections::HashMap;

@@ -278,6 +278,19 @@ impl ShapeFixEdge {
         if !(crossed < direct) {
             return false; // status stays OK, so Status(DONE) is false (cxx:760)
         }
+        if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+            eprintln!(
+                "REV2D edge={:#x} f3d={f3d:.9} l3d={l3d:.9} f2d={f2d:.9} l2d={l2d:.9} preci1={preci1:e} preci2={preci2:e} \
+                 p1a=({:.6},{:.6},{:.6}) p1b=({:.6},{:.6},{:.6}) p2a=({:.6},{:.6},{:.6}) p2b=({:.6},{:.6},{:.6}) \
+                 direct={direct:e} crossed={crossed:e} p2d1=({:.9},{:.9}) p2d2=({:.9},{:.9})",
+                std::sync::Arc::as_ptr(&edge.0.tshape) as usize,
+                p1a.x(), p1a.y(), p1a.z(),
+                p1b.x(), p1b.y(), p1b.z(),
+                p2a.x(), p2a.y(), p2a.z(),
+                p2b.x(), p2b.y(), p2b.z(),
+                p2d1.x(), p2d1.y(), p2d2.x(), p2d2.y()
+            );
+        }
         let newf = c2d.reversed_parameter(l2d); // cxx:769
         let newl = c2d.reversed_parameter(f2d);
         let mut reversed = c2d.clone_dyn();

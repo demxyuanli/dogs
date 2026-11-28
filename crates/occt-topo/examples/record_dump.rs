@@ -95,6 +95,9 @@ fn render(
     statuses: bool,
     facemesh: bool,
     facevol: bool,
+    face_edges: Option<usize>,
+    face_edges_all: &[usize],
+    lack_rep: bool,
 ) -> std::io::Result<()> {
     let mut s = String::new();
     s.push_str("RECORD v1\n");
@@ -104,7 +107,14 @@ fn render(
 
     // `TopExp::MapShapes` counts the root when its type matches, and the port's
     // own census (`all_subshapes`) already includes it.
+    let rt0 = std::time::Instant::now();
+    let rmark = |tag: &str| {
+        if std::env::var_os("RECORD_TIME").is_some() {
+            eprintln!("RECORD_TIME render/{tag} {:.3}s", rt0.elapsed().as_secs_f64());
+        }
+    };
     let counts = shape_counts(shape);
+    rmark("counts");
     let c = |t: ShapeType| counts.get(&t).copied().unwrap_or(0);
     s.push_str(&format!(
         "COUNTS V={} E={} W={} F={} SH={} SO={} CS={} C={}\n",
@@ -120,6 +130,7 @@ fn render(
 
     let analyzer = Analyzer::new(shape.clone());
     s.push_str(&format!("VALID {}\n", if analyzer.is_valid() { 1 } else { 0 }));
+    rmark("analyzer");
     if statuses {
         // Diagnostic only (stdout, not the record): which sub-shape OCCT would
         // have accepted and the port rejects, and with which `BRepCheck_Status`.
@@ -134,6 +145,21 @@ fn render(
                 continue;
             }
             let mut extra = String::new();
+            if r.shape.shape_type() == ShapeType::Face {
+                // Same six-number box the record prints for `FACE[...] bbox`,
+                // so the rejected face can be found in the record.
+                let f = occt_topo::shape::Face(r.shape.clone());
+                let bb = shape_bnd_box(&f.0);
+                extra = format!(
+                    " bbox={} {} {} {} {} {}",
+                    g17(bb.corner_min().x()),
+                    g17(bb.corner_min().y()),
+                    g17(bb.corner_min().z()),
+                    g17(bb.corner_max().x()),
+                    g17(bb.corner_max().y()),
+                    g17(bb.corner_max().z())
+                );
+            }
             if r.shape.shape_type() == ShapeType::Edge {
                 let e = occt_topo::shape::Edge(r.shape.clone());
                 let geom = reg.edge_geom(&e);
@@ -229,6 +255,7 @@ fn render(
         Ok((props, _)) => s.push_str(&format!("AREA {}\n", g17(props.mass()))),
         Err(err) => s.push_str(&format!("AREA nan # {err}\n")),
     }
+    rmark("gprop_total");
 
     let b = bbox_text(shape);
     s.push_str(&format!(
@@ -244,6 +271,7 @@ fn render(
     // Face rows are compared as a multiset, so render then sort: traversal
     // order is not part of the record.
     let mut rows: Vec<String> = Vec::new();
+    let mut row_faces: Vec<Face> = Vec::new();
     for face in faces_of(shape) {
         let ty = BRepTool::face_surface(&face)
             .as_ref()
@@ -265,8 +293,162 @@ fn render(
             g17(fb[4]),
             g17(fb[5])
         ));
+        row_faces.push(face);
     }
-    rows.sort();
+    rmark("face_rows");
+    // Sort rows together with their faces so `--facedges <n>` uses the same
+    // index the parity diff prints (`FACE[n]`).
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|a, b| rows[*a].cmp(&rows[*b]));
+    rows = order.iter().map(|i| rows[*i].clone()).collect();
+    row_faces = order.iter().map(|i| row_faces[*i].clone()).collect();
+
+    if let Some(idx) = face_edges {
+        // Per-wire edge dump of `FACE[idx]` (stdout, not the record): the
+        // wire/edge structure behind a `FACE[n] edges` STRUCT cell. `eid` is
+        // `TShape::id`, so two occurrences with the same id are one edge
+        // (a seam or a shared boundary); the `use` column is how many faces
+        // of the shape carry that edge. `--facedges a,b,c` dumps several.
+        let _ = idx;
+        let mut use_count: std::collections::HashMap<u64, usize> =
+            std::collections::HashMap::new();
+        for f in faces_of(shape) {
+            for w in wires_of_face(&f) {
+                for e in edges_of_wire(&w) {
+                    *use_count.entry(e.shape_id()).or_insert(0) += 1;
+                }
+            }
+        }
+        for &idx in face_edges_all {
+            if idx >= row_faces.len() {
+                println!("FACEDGES idx={idx} missing (n={})", row_faces.len());
+                continue;
+            }
+            let face = &row_faces[idx];
+            println!("FACEDGES idx={idx} {}", rows[idx]);
+            let wires = wires_of_face(face);
+            for (wi, w) in wires.iter().enumerate() {
+                let we = edges_of_wire(w);
+                println!(
+                    "  WIRE wi={wi} closed={} edges={}",
+                    w.is_closed() as u8,
+                    we.len()
+                );
+                for (ei, e) in we.iter().enumerate() {
+                    let curve = BRepTool::edge_curve_world(e);
+                    let kind = match curve.as_ref() {
+                        None => "none".to_string(),
+                        Some(c) => {
+                            if c.is_line() {
+                                "line".to_string()
+                            } else if c.gp_circ().is_some() {
+                                "circle".to_string()
+                            } else if c.bspline_poles().is_some() {
+                                format!("bspline(np={})", c.bspline_poles().unwrap().len())
+                            } else {
+                                "other".to_string()
+                            }
+                        }
+                    };
+                    let (u0, u1) = BRepTool::edge_parameters(e);
+                    let verts = occt_topo::topo_tools::vertices_of(&e.0);
+                    let mut vend = String::new();
+                    for v in &verts {
+                        let p = BRepTool::vertex_point_world(v).coord;
+                        vend.push_str(&format!(
+                            " ({:.9},{:.9},{:.9}) vt={:.3e}",
+                            p.x(),
+                            p.y(),
+                            p.z(),
+                            BRepTool::vertex_tolerance(v)
+                        ));
+                    }
+                    println!(
+                        "    E ei={ei} eid={} use={} ori={:?} closed={} deg={} tol={:.3e} kind={kind} range=({:.12},{:.12}) verts={}",
+                        e.shape_id(),
+                        use_count.get(&e.shape_id()).copied().unwrap_or(0),
+                        e.orientation(),
+                        e.is_closed() as u8,
+                        BRepTool::is_degenerated(e) as u8,
+                        BRepTool::edge_tolerance(e),
+                        u0,
+                        u1,
+                        verts.len()
+                    );
+                    if !vend.is_empty() {
+                        println!("      v{vend}");
+                    }
+                    match occt_topo::boptools_2d::curve_on_surface_oriented(e, face, true) {
+                        Some((c2d, f2d, l2d)) => {
+                            let p1 = c2d.d0(f2d);
+                            let p2 = c2d.d0(l2d);
+                            let kind = if c2d.is_line() {
+                                "line".to_string()
+                            } else if let Some(bs) = c2d.bspline2d() {
+                                format!(
+                                    "bspline(deg={} np={} nk={})",
+                                    bs.degree(),
+                                    bs.nb_poles(),
+                                    bs.distinct_knots_and_mults().1.len()
+                                )
+                            } else {
+                                "other".to_string()
+                            };
+                            println!(
+                                "      PC type={kind} range=({f2d:.12},{l2d:.12}) d0a=({:.9},{:.9}) d0b=({:.9},{:.9})",
+                                p1.x(),
+                                p1.y(),
+                                p2.x(),
+                                p2.y()
+                            );
+                            if std::env::var_os("PC_POLES").is_some() {
+                                if let Some(poles) = c2d.poles2d() {
+                                    for (pi, q) in poles.iter().enumerate() {
+                                        println!(
+                                            "        P{} ({:.17},{:.17})",
+                                            pi + 1,
+                                            q.x(),
+                                            q.y()
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        None => println!("      PC null"),
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if lack_rep {
+        // Per-face `ShapeAnalysis_Wire::CheckLacking` census (stdout, not the
+        // record): the OCCT half is `occt_probe <input> --lackrep`. A junction
+        // printed here is one `FixLacking` would try to fix, so the two files
+        // show directly whether the check (not the fixer) already disagrees.
+        for (idx, face) in row_faces.iter().enumerate() {
+            let wires = wires_of_face(face);
+            for (wi, w) in wires.iter().enumerate() {
+                let nb = edges_of_wire(w).len();
+                for i in 1..=nb {
+                    let mut saw = occt_topo::shhealing::ShapeAnalysisWire::new();
+                    saw.load(w);
+                    saw.set_face(face);
+                    saw.set_precision(0.0);
+                    if saw.check_lacking_num(i, 0.0) {
+                        println!(
+                            "LACK face={idx} wi={wi} i={i} nb={nb} max2d={:.6e} max3d={:.6e}",
+                            saw.max2d(),
+                            saw.max3d()
+                        );
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+
     for r in &rows {
         s.push_str(r);
         s.push('\n');
@@ -353,6 +535,7 @@ fn render(
     }
 
     let inc = IncrementalMesh::from_deflection(shape, defl, false, ang);
+    rmark("mesh_built");
     if facemesh {
         // Diagnostic only (stdout, not the record): per-face node/triangle
         // counts + mesh-node bbox, the port half of the probe's `--mesh` list.
@@ -471,9 +654,20 @@ fn render(
         g17(defl),
         g17(ang)
     ));
+    rmark("mesh_totals");
+    drop(inc);
+    rmark("dropped_mesh");
+    drop(analyzer);
+    rmark("dropped_analyzer");
     s.push_str("END\n");
+    rmark("write_begin");
     fs::write(out, s)?;
+    rmark("write_end");
     println!("RECORD {stage} faces={} out={}", rows.len(), out.display());
+    drop(rows);
+    drop(row_faces);
+    drop(order);
+    rmark("dropped_rows");
     Ok(())
 }
 
@@ -836,6 +1030,15 @@ fn inf_solid_census(shape: &TopoShape) {
         if sh.shape_type() != ShapeType::Shell {
             continue;
         }
+        // Same columns as the probe's `--infsolid`, so the two sides can be
+        // diffed on one file: `closed` is `TopoDS_Shape::Closed()`,
+        // `isclosed` is `BRep_Tool::IsClosed(S)` (`BRep_Tool.cxx:1746-1770`)
+        // - the gate `CollectSolids` (`ShapeFix_Solid.cxx:135`, `:167`) reads -
+        // and `free` counts `ShapeAnalysis_Shell::FreeEdges`.
+        let faces = occt_topo::topo_tools::explorer_shapes(&sh, ShapeType::Face).len();
+        let edges = occt_topo::topo_tools::explorer_shapes(&sh, ShapeType::Edge).len();
+        let free = occt_topo::shhealing::free_edges(&sh, occt_core::precision::CONFUSION).len();
+        let isclosed = BRepTool::is_closed(&sh) as u8;
         for reversed in [false, true] {
             let mut s = sh.clone();
             if reversed {
@@ -846,14 +1049,50 @@ fn inf_solid_census(shape: &TopoShape) {
             sc.load(solid);
             sc.perform_infinite_point(occt_core::precision::CONFUSION);
             println!(
-                "INFSOLID shell={i} ori={} rev={} state={}",
+                "INFSOLID shell={i} orient={} closed={} isclosed={} faces={} edges={} free={} state={} rev={}",
                 s.orientation() as i32,
-                reversed as u8,
-                sc.state() as i32
+                s.is_closed() as u8,
+                isclosed,
+                faces,
+                edges,
+                free,
+                sc.state() as i32,
+                reversed as u8
             );
         }
         i += 1;
     }
+}
+
+/// Diagnostic only (stdout, not the record): one line per solid occurrence with
+/// its shell/face counts, `BRepGProp::VolumeProperties` mass and bbox. The
+/// probe's `--solidrep` prints the same five columns, so a shape whose shells
+/// are grouped into a different number of solids shows up as a row that only
+/// one side has.
+fn solid_rep_census(shape: &TopoShape) {
+    let mut i = 0usize;
+    for s in occt_topo::topo_tools::all_subshapes(shape) {
+        if s.shape_type() != ShapeType::Solid {
+            continue;
+        }
+        let shells = occt_topo::topo_tools::explorer_shapes(&s, ShapeType::Shell).len();
+        let faces = occt_topo::topo_tools::explorer_shapes(&s, ShapeType::Face).len();
+        let volume = volume_properties(&s).map(|p| p.mass()).unwrap_or(f64::NAN);
+        let b = bbox_text(&s);
+        println!(
+            "SOLIDREP i={i} orient={} shells={shells} faces={faces} volume={} bbox=[{} {} {} {} {} {}]",
+            s.orientation() as i32,
+            g17(volume),
+            g17(b[0]),
+            g17(b[1]),
+            g17(b[2]),
+            g17(b[3]),
+            g17(b[4]),
+            g17(b[5])
+        );
+        i += 1;
+    }
+    println!("SOLIDREP total={i}");
 }
 
 /// Empty RECORD for a transfer that produced no shape.
@@ -876,6 +1115,12 @@ fn write_absent(out: &std::path::Path, stage: &str, input: &str, defl: f64, ang:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let t0 = std::time::Instant::now();
+    let stamp = |tag: &str| {
+        if std::env::var_os("RECORD_TIME").is_some() {
+            eprintln!("RECORD_TIME {tag} {:.3}s", t0.elapsed().as_secs_f64());
+        }
+    };
     let get = |flag: &str| -> Option<String> {
         args.iter()
             .position(|a| a == flag)
@@ -895,6 +1140,24 @@ fn main() -> ExitCode {
     let raw_orient = args.iter().any(|a| a == "--orientraw");
     let orient = orient || raw_orient;
     let infsolid = args.iter().any(|a| a == "--infsolid");
+    let solidrep = args.iter().any(|a| a == "--solidrep");
+    let cs_fix = args.iter().any(|a| a == "--csfix");
+    let ptin: Option<[f64; 3]> = args
+        .iter()
+        .position(|a| a == "--ptin")
+        .and_then(|i| {
+            let v = args.get(i + 1..i + 4)?;
+            Some([v[0].parse().ok()?, v[1].parse().ok()?, v[2].parse().ok()?])
+        });
+    let ptin_shell: Option<usize> = args
+        .iter()
+        .position(|a| a == "--shell")
+        .and_then(|i| args.get(i + 1)?.parse().ok());
+    let ptin_solid: usize = args
+        .iter()
+        .position(|a| a == "--solid")
+        .and_then(|i| args.get(i + 1)?.parse().ok())
+        .unwrap_or(0);
     let face_uv: Option<[f64; 6]> = args
         .iter()
         .position(|a| a == "--faceuv")
@@ -905,6 +1168,17 @@ fn main() -> ExitCode {
             }
             Some(v)
         });
+    let face_edges: Option<usize> = args
+        .iter()
+        .position(|a| a == "--facedges")
+        .and_then(|i| args.get(i + 1)?.split(',').next()?.parse().ok());
+    let lack_rep = args.iter().any(|a| a == "--lackrep");
+    let face_edges_all: Vec<usize> = args
+        .iter()
+        .position(|a| a == "--facedges")
+        .and_then(|i| args.get(i + 1))
+        .map(|v| v.split(',').filter_map(|s| s.parse().ok()).collect())
+        .unwrap_or_default();
     let mut skip = vec![
         "--defl".to_string(),
         "--angle".to_string(),
@@ -918,13 +1192,42 @@ fn main() -> ExitCode {
         "--orient".to_string(),
         "--orientraw".to_string(),
         "--infsolid".to_string(),
+        "--solidrep".to_string(),
+        "--csfix".to_string(),
+        "--ptin".to_string(),
+        "--solid".to_string(),
+        "--shell".to_string(),
         "--faceuv".to_string(),
+        "--facedges".to_string(),
+        "--lackrep".to_string(),
     ];
+    if let Some(i) = args.iter().position(|a| a == "--ptin") {
+        for k in 0..3 {
+            if let Some(v) = args.get(i + 1 + k) {
+                skip.push(v.clone());
+            }
+        }
+    }
     if let (Some(i), Some(v)) = (args.iter().position(|a| a == "--faceuv"), face_uv) {
         for k in 0..6 {
             skip.push(args[i + 1 + k].clone());
         }
         let _ = v;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--shell") {
+        if let Some(v) = args.get(i + 1) {
+            skip.push(v.clone());
+        }
+    }
+    if let Some(i) = args.iter().position(|a| a == "--solid") {
+        if let Some(v) = args.get(i + 1) {
+            skip.push(v.clone());
+        }
+    }
+    if let Some(i) = args.iter().position(|a| a == "--facedges") {
+        if let Some(v) = args.get(i + 1) {
+            skip.push(v.clone());
+        }
     }
     for f in ["--defl", "--angle", "--rt", "--mid"] {
         if let Some(v) = get(f) {
@@ -933,7 +1236,7 @@ fn main() -> ExitCode {
     }
     let pos: Vec<&String> = args.iter().filter(|a| !skip.iter().any(|s| s == *a)).collect();
     if pos.len() != 2
-        && !((edge_dump || orient || infsolid || vertex_dump || face_uv.is_some())
+        && !((edge_dump || orient || infsolid || solidrep || cs_fix || ptin.is_some() || vertex_dump || face_uv.is_some() || face_edges.is_some() || lack_rep)
             && pos.len() == 1)
     {
         eprintln!(
@@ -951,7 +1254,10 @@ fn main() -> ExitCode {
     let (shape, model) = if is_step {
         match read_step_file(&input) {
             Ok(m) => match document_shape(&m) {
-                Some(s) => (s, Some(m)),
+                Some(s) => {
+                    stamp("step_read");
+                    (s, Some(m))
+                }
                 None => {
                     eprintln!("record_dump: no root shapes in {input}");
                     return ExitCode::from(1);
@@ -964,7 +1270,10 @@ fn main() -> ExitCode {
         }
     } else if is_brep {
         match read_brep_file(std::path::Path::new(&input)) {
-            Ok(s) => (s, None),
+            Ok(s) => {
+                stamp("brep_read");
+                (s, None)
+            }
             Err(err) => {
                 eprintln!("record_dump: {err}");
                 return ExitCode::from(1);
@@ -972,7 +1281,10 @@ fn main() -> ExitCode {
         }
     } else if is_iges {
         match read_iges_shape(&input) {
-            Ok(s) => (s, None),
+            Ok(s) => {
+                stamp("iges_read");
+                (s, None)
+            }
             Err(err) => {
                 eprintln!("record_dump: {err}");
                 let Some(out) = out.as_ref() else {
@@ -999,8 +1311,12 @@ fn main() -> ExitCode {
                 eprintln!("record_dump: write {}: {err}", mid.display());
                 return ExitCode::from(1);
             }
+            stamp("iges_write");
             match read_iges_shape(&mid.to_string_lossy()) {
-                Ok(s) => ("rt-iges", s),
+                Ok(s) => {
+                    stamp("iges_reread");
+                    ("rt-iges", s)
+                }
                 Err(err) => {
                     eprintln!("record_dump: re-read {}: {err}", mid.display());
                     let Some(out) = out.as_ref() else {
@@ -1062,14 +1378,19 @@ fn main() -> ExitCode {
                 eprintln!("record_dump: --rt step transfer failed: {tr:?}");
                 return ExitCode::from(1);
             }
+            stamp("step_transfer");
             let wr = writer.write(&mid);
             if wr != occt_exchange::if_select::enums::ReturnStatus::RetDone {
                 eprintln!("record_dump: write {} failed: {wr:?}", mid.display());
                 return ExitCode::from(1);
             }
+            stamp("step_write");
             match read_step_file(&mid.to_string_lossy()) {
                 Ok(m) => match document_shape(&m) {
-                    Some(s) => ("rt-step", s),
+                    Some(s) => {
+                        stamp("step_reread");
+                        ("rt-step", s)
+                    }
                     None => {
                         eprintln!("record_dump: re-read {} produced no shapes", mid.display());
                         return ExitCode::from(1);
@@ -1107,8 +1428,8 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Some(want) = face_uv {
-        face_uv_census(&read_back, &want, 1.0e-6);
+    stamp("roundtrip_ready");
+    if let Some(want) = face_uv {        face_uv_census(&read_back, &want, 1.0e-6);
     }
     if edge_dump {
         edge_rep_census(&read_back);
@@ -1134,15 +1455,151 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     }
+    if solidrep {
+        solid_rep_census(&read_back);
+        if out.is_none() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    if let Some(p) = ptin {
+        // Diagnostic: classify one point against one solid of the loaded shape
+        // with the port's `BRepClass3d_SClassifier::Perform`, so a single
+        // vertex verdict can be compared with the probe's `--collect` line that
+        // reports the same point.
+        let mut solids = Vec::new();
+        fn walk_solids(shape: &TopoShape, out: &mut Vec<TopoShape>) {
+            if shape.shape_type() == ShapeType::Solid {
+                out.push(shape.clone());
+                return;
+            }
+            for child in shape.tshape.read().expect("lock").children.clone() {
+                walk_solids(&child, out);
+            }
+        }
+        walk_solids(&read_back, &mut solids);
+        match solids.get(ptin_solid) {
+            Some(solid) => {
+                // `CollectSolids` classifies against a solid built from shell1
+                // alone (`ShapeFix_Solid.cxx:158-170`), not the whole solid, so
+                // `--shell n` rebuilds that same one-shell solid.
+                let target = match ptin_shell {
+                    Some(n) => {
+                        let shells = occt_topo::topo_tools::explorer_shapes(
+                            solid,
+                            ShapeType::Shell,
+                        );
+                        match shells.get(n) {
+                            Some(shell) => {
+                                let mut body = shell.clone();
+                                if !body.free() {
+                                    body.set_free(true);
+                                }
+                                occt_topo::builder::TopoBuilder::new()
+                                    .make_solid(&[occt_topo::shape::Shell(body)])
+                                    .0
+                            }
+                            None => {
+                                println!("PTIN solid={ptin_solid} shell={n} missing");
+                                return ExitCode::SUCCESS;
+                            }
+                        }
+                    }
+                    None => solid.clone(),
+                };
+                let mut sc = occt_topo::brep_class3d::SolidClassifier::new();
+                sc.load(target);
+                sc.perform(&occt_core::gp::GpPnt::new(p[0], p[1], p[2]), 1e-7);
+                println!(
+                    "PTIN solid={ptin_solid} shell={} p={:.17},{:.17},{:.17} state={}",
+                    ptin_shell
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "all".to_string()),
+                    p[0],
+                    p[1],
+                    p[2],
+                    sc.state() as i32
+                );
+            }
+            None => println!("PTIN solid={ptin_solid} missing"),
+        }
+        if out.is_none() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    if cs_fix {
+        // Diagnostic only: replay `ShapeFix_Solid::CreateSolids` on every
+        // multi-shell solid of the loaded shape and print the grouping it
+        // produces, so `ShapeFix_Solid.cxx:115-456` can be diffed against the
+        // probe's `--collect` on the same file. The probe also walks solids
+        // (`modes_classify.cpp:433-443`): `CollectSolids` is fed one solid's
+        // shells, never the shells of a whole compound.
+        let mut solids_src = Vec::new();
+        fn walk_solids(shape: &TopoShape, out: &mut Vec<TopoShape>) {
+            if shape.shape_type() == ShapeType::Solid {
+                out.push(shape.clone());
+                return;
+            }
+            for child in shape.tshape.read().expect("lock").children.clone() {
+                walk_solids(&child, out);
+            }
+        }
+        walk_solids(&read_back, &mut solids_src);
+        let mut multi = 0;
+        for (si, solid) in solids_src.iter().enumerate() {
+            let shells = occt_topo::topo_tools::explorer_shapes(solid, ShapeType::Shell);
+            if shells.len() < 2 {
+                continue;
+            }
+            multi += 1;
+            println!("CSFIX solid={si} shells={}", shells.len());
+            match occt_topo::shhealing::create_solids(solid) {
+                Some(parts) => {
+                    for (i, part) in parts.iter().enumerate() {
+                        let sh = occt_topo::topo_tools::explorer_shapes(part, ShapeType::Shell).len();
+                        let fa = occt_topo::topo_tools::explorer_shapes(part, ShapeType::Face).len();
+                        let b = bbox_text(part);
+                        println!(
+                            "CSFIX solid={si} i={i} type={} shells={sh} faces={fa} bbox=[{} {} {} {} {} {}]",
+                            type_name(part.shape_type()),
+                            g17(b[0]),
+                            g17(b[1]),
+                            g17(b[2]),
+                            g17(b[3]),
+                            g17(b[4]),
+                            g17(b[5])
+                        );
+                    }
+                }
+                None => println!("CSFIX solid={si} parts=0"),
+            }
+        }
+        println!("CSFIX solids={} multi={multi}", solids_src.len());
+        if out.is_none() {
+            return ExitCode::SUCCESS;
+        }
+    }
     if face_uv.is_some() && out.is_none() {
         return ExitCode::SUCCESS;
+    }
+    if (face_edges.is_some() || lack_rep) && out.is_none() {
+        // `--facedges` prints to stdout and needs no output path.
+        match render(&read_back, stage, &input, &PathBuf::new(), defl, ang, statuses, facemesh, facevol, face_edges, &face_edges_all, lack_rep) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("record_dump: facedges {}: {err}", input);
+                return ExitCode::from(1);
+            }
+        }
     }
     let out = match out {
         Some(o) => o,
         None => unreachable!("guarded by the argument count check above"),
     };
-    match render(&read_back, stage, &input, &out, defl, ang, statuses, facemesh, facevol) {
-        Ok(()) => ExitCode::SUCCESS,
+    match render(&read_back, stage, &input, &out, defl, ang, statuses, facemesh, facevol, face_edges, &face_edges_all, lack_rep) {
+        Ok(()) => {
+            stamp("record_written");
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             eprintln!("record_dump: write {}: {err}", out.display());
             ExitCode::from(1)

@@ -38,6 +38,41 @@ pub(super) fn ptr(s: &TopoShape) -> usize {
     Arc::as_ptr(&s.tshape) as usize
 }
 
+/// Debug trace for one junction's vertex tolerances.
+///
+/// `DOGS_VTOL_PT=x,y,z` makes every vertex-tolerance write within `1e-3` of
+/// that point echo `tag old new` on stderr. It exists to line a single
+/// `ShapeFix_Wire::FixLacking` junction up against the OCCT run that produced
+/// the baseline record; the variable is read once and nothing is printed when
+/// it is unset.
+pub(super) fn trace_vtol(tag: &str, v: &Vertex, old: f64, new: f64) {
+    use std::sync::OnceLock;
+    static PT: OnceLock<Option<[f64; 3]>> = OnceLock::new();
+    let Some(pt) = PT.get_or_init(|| {
+        let text = std::env::var("DOGS_VTOL_PT").ok()?;
+        let mut it = text.split(',');
+        let x = it.next()?.trim().parse().ok()?;
+        let y = it.next()?.trim().parse().ok()?;
+        let z = it.next()?.trim().parse().ok()?;
+        Some([x, y, z])
+    }) else {
+        return;
+    };
+    let p = crate::brep_tool::BRepTool::vertex_point(v);
+    if (p.x() - pt[0]).abs() > 1.0e-3
+        || (p.y() - pt[1]).abs() > 1.0e-3
+        || (p.z() - pt[2]).abs() > 1.0e-3
+    {
+        return;
+    }
+    eprintln!(
+        "VTOL {tag} v=({:.9},{:.9},{:.9}) old={old:.17e} new={new:.17e}",
+        p.x(),
+        p.y(),
+        p.z()
+    );
+}
+
 /// Direct child `TopoShape`s of `s` (the `TShape::children` list).
 pub(super) fn children(s: &TopoShape) -> Vec<TopoShape> {
     s.tshape.read().unwrap().children.clone()

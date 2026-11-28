@@ -251,6 +251,7 @@ impl SClassifier {
         // `isFaultyLine` and `anIndFace` (`cxx:254-255`).
         let mut faulty = true;
         let mut ind_face: i32 = 0;
+        let trace = std::env::var_os("CLS_TRACE").is_some();
         while faulty {
             // `Segment` on the first pass, `OtherSegment` afterwards (`cxx:259-266`).
             let Some(seg) = (if ind_face == 0 {
@@ -284,8 +285,22 @@ impl SClassifier {
             faulty = false;
             let mut parmin = f64::MAX; // `RealLast()` (`cxx:300`)
             let mut near_fault_par = f64::MAX; // (`cxx:302`)
+            if trace {
+                let o = seg.lin.location();
+                let d = seg.lin.direction();
+                eprintln!(
+                    "CLS seg pid={} flag={} par={:.17} origin={:.9},{:.9},{:.9} dir={:.9},{:.9},{:.9}",
+                    p.x(), seg.flag, seg.par, o.x(), o.y(), o.z(), d.x(), d.y(), d.z()
+                );
+            }
             self.line_interference(expl, &seg, &mut parmin, &mut near_fault_par);
             self.scan_faces(expl, p, tol, &seg, &mut parmin, &mut faulty);
+            if trace {
+                eprintln!(
+                    "CLS after parmin={:.17} near={:.17} state={} faulty={}",
+                    parmin, near_fault_par, self.state as i32, faulty as u8
+                );
+            }
 
             // `cxx:511-515`.
             if near_fault_par != f64::MAX
@@ -417,8 +432,25 @@ impl SClassifier {
             }
 
             // Intersection points (`cxx:444-488`).
+            let trace = std::env::var_os("CLS_TRACE").is_some();
+            if trace && inter.nb_pnt() > 0 {
+                eprintln!(
+                    "CLS face fi={fi} nbpnt={} par={:.17}",
+                    inter.nb_pnt(),
+                    seg.par
+                );
+            }
             for i in 1..=inter.nb_pnt() {
                 let w = inter.w_parameter(i);
+                if trace {
+                    eprintln!(
+                        "CLS hit fi={fi} i={i} w={:.17} state={} tran={:?} parmin={:.17}",
+                        w,
+                        inter.state(i) as i32,
+                        inter.transition(i),
+                        parmin
+                    );
+                }
                 if w.abs() >= parmin.abs() - PCONFUSION {
                     continue;
                 }

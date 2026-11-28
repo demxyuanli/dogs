@@ -479,8 +479,17 @@ pub(in crate::shhealing) fn fix_lacking_one(
             (Some(a), Some(b)) => (a.distance(b), tol1 + tol2),
             _ => (f64::NAN, f64::NAN),
         };
+        // `ShapeFix_Edge::FixVertexTolerance(edge, face)` as `ShapeFix_Wire`
+        // would compute it at this instant; shows whether round 1 already had
+        // the tolerance that gates `CheckLacking`.
+        let gv1 = grown_vertex_tolerances_on_face(&e1, face);
+        let gv2 = grown_vertex_tolerances_on_face(&e2, face);
+        let (g1, g2) = match (gv1, gv2) {
+            (Some(a), Some(b)) => (a.toler1.max(a.toler2), b.toler1.max(b.toler2)),
+            _ => (f64::NAN, f64::NAN),
+        };
         eprintln!(
-            "LACKING select face={face_key:#x} num={num} nb={nb} dist2d={dist2d:.6e} inctol={inctol:.6e} preci={preci:.6e} max_tol={max_tol:.6e} tol={tol:.6e} deg2d={} done2={} chord={chord:.6e} d3={d3:.6e} t0={t0:.6e} ru={ru:.6e} rv={rv:.6e} bend_ready={} bt1={bendtol1:.6e} bt2={bendtol2:.6e} te1={tol_e1:.6e} te2={tol_e2:.6e} pv1={pv1:p} pv2={pv2:p} topo={} bend={} inc={} addL={} addD={} addC={} p2d1=({:.6},{:.6}) p2d2=({:.6},{:.6}) pa=({:.9},{:.9},{:.9}) pb=({:.9},{:.9},{:.9}) pe1={pe1:p} pe2={pe2:p}",
+            "LACKING select face={face_key:#x} num={num} nb={nb} dist2d={dist2d:.6e} inctol={inctol:.6e} preci={preci:.6e} max_tol={max_tol:.6e} tol={tol:.6e} deg2d={} done2={} chord={chord:.6e} d3={d3:.6e} t0={t0:.6e} ru={ru:.6e} rv={rv:.6e} bend_ready={} bt1={bendtol1:.6e} bt2={bendtol2:.6e} te1={tol_e1:.6e} te2={tol_e2:.6e} gv1={g1:.6e} gv2={g2:.6e} pv1={pv1:p} pv2={pv2:p} topo={} bend={} inc={} addL={} addD={} addC={} p2d1=({:.6},{:.6}) p2d2=({:.6},{:.6}) pa=({:.9},{:.9},{:.9}) pb=({:.9},{:.9},{:.9}) pe1={pe1:p} pe2={pe2:p}",
             deg2d as u8,
             check.done2 as u8,
             bend_ready as u8,
@@ -688,8 +697,12 @@ pub(in crate::shhealing) fn fix_lacking_one(
 
     // `cxx:3959-3963`.
     if do_increase {
+        let old1 = BRepTool::vertex_tolerance(&v1);
+        let old2 = BRepTool::vertex_tolerance(&v2);
         v1.set_tolerance(1.001 * inctol);
         v2.set_tolerance(1.001 * inctol);
+        super::common::trace_vtol("INC", &v1, old1, 1.001 * inctol);
+        super::common::trace_vtol("INC", &v2, old2, 1.001 * inctol);
         done = true;
     }
 

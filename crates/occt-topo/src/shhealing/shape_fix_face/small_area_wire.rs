@@ -50,8 +50,11 @@ impl ShapeFixFace {
         let mut nb_removed = 0usize;
         let mut nb_wires = 0usize;
         let mut kept: Vec<Wire> = Vec::with_capacity(stored.len());
+        // `ShapeAnalysis_Wire(aWire, myFace, aTolerance3d)` (`cxx:2356-2357`)
+        // with `aTolerance3d = ShapeFix_Root::Precision()`.
+        let precision = self.precision;
         for wire in stored {
-            if crate::shhealing::check_small_area(&wire, &face) {
+            if crate::shhealing::check_small_area_with_precision(&wire, &face, precision) {
                 nb_removed += 1; // cxx:2362-2365: null area, wire skipped
             } else {
                 kept.push(wire);

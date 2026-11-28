@@ -28,7 +28,8 @@ use crate::abs::Orientation;
 use crate::boptools_2d::curve_on_surface_oriented;
 use crate::brep_tool::BRepTool;
 use crate::shhealing::wire_fix::{
-    first_vertex, fix_same_parameter, last_vertex, vertices_coincide, SHAPE_FIX_MAX_TOLERANCE,
+    first_vertex, fix_same_parameter, last_vertex, stored_manifold_edges, vertices_coincide,
+    SHAPE_FIX_MAX_TOLERANCE,
 };
 use super::split_tool::cut_edge;
 
@@ -92,7 +93,11 @@ pub fn check_self_intersecting_edge(
     num: usize,
 ) -> SelfIntersectingEdgeCheck {
     let mut out = SelfIntersectingEdgeCheck::default();
-    let edges = edges_of_wire(wire);
+    // `ShapeAnalysis_Wire::Edge(n)` indexes `WireData()` (`ShapeExtend_WireData`
+    // built by `Init`, which prepends the edges when the wire itself is
+    // `REVERSED`, `ShapeExtend_WireData.cxx:92-124`), i.e.
+    // [`stored_manifold_edges`], not `TopoDS_Iterator` child order.
+    let edges = stored_manifold_edges(wire);
     let nb = edges.len();
     if nb == 0 || num > nb {
         return out;
@@ -218,15 +223,18 @@ pub fn check_intersecting_edges(
     preci: f64,
 ) -> IntersectingEdgesCheck {
     let mut out = IntersectingEdgesCheck::default();
-    let edges = edges_of_wire(wire);
+    // `ShapeAnalysis_Wire::myWire` is a `ShapeExtend_WireData`
+    // (`ShapeAnalysis_Wire.hxx:577`), so `Edge(n)` is WireData order: the wire's
+    // manifold edges in child order, prepended when the wire itself is
+    // `REVERSED` (`ShapeExtend_WireData.cxx:92-124`).
+    let edges = stored_manifold_edges(wire);
     let nb = edges.len();
     // `cxx:1370-1373`: `!IsReady() || NbEdges() < 2`.
     if nb < 2 || num > nb {
         return out;
     }
 
-    // `cxx:1375-1379`. `myWire->Edge(n)` is the stored order, not the
-    // `WireData` order (`ShapeAnalysis_Wire.cxx:1377-1378`).
+    // `cxx:1375-1379`: `myWire->Edge(n1)` / `myWire->Edge(n2)`.
     let n2 = if num > 0 { num } else { nb };
     let n1 = if n2 > 1 { n2 - 1 } else { nb };
     let e1 = edges[n1 - 1].clone();
@@ -238,13 +246,58 @@ pub fn check_intersecting_edges(
         return out;
     };
     if !vertices_coincide(&v1, &v2) {
+        if zz_ie() {
+            let a = vertex_position(&v1);
+            let b = vertex_position(&v2);
+            eprintln!(
+                "ZZ_IECHK fail2 num={num} v1=({:.9},{:.9},{:.9}) v2=({:.9},{:.9},{:.9})",
+                a.x(),
+                a.y(),
+                a.z(),
+                b.x(),
+                b.y(),
+                b.z()
+            );
+        }
         out.fail2 = true;
         return out;
     }
-
     // `cxx:1394-1395`.
     let vp = first_vertex(&e1);
     let vn = last_vertex(&e2);
+
+    let trace = zz_ie();
+    if trace {
+        let pv = vertex_position(&v1);
+        let mut mn = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut mx = (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for e in edges_of_wire(wire) {
+            for v in [first_vertex(&e), last_vertex(&e)].into_iter().flatten() {
+                let p = vertex_position(&v);
+                mn.0 = mn.0.min(p.x());
+                mn.1 = mn.1.min(p.y());
+                mn.2 = mn.2.min(p.z());
+                mx.0 = mx.0.max(p.x());
+                mx.1 = mx.1.max(p.y());
+                mx.2 = mx.2.max(p.z());
+            }
+        }
+        eprintln!(
+            "ZZ_IECHK begin num={num} nb={nb} jv=({:.9},{:.9},{:.9}) v1tol={:.9e} v2tol={:.9e} samevtx={} wbox=({:.6},{:.6},{:.6})-({:.6},{:.6},{:.6})",
+            pv.x(),
+            pv.y(),
+            pv.z(),
+            BRepTool::vertex_tolerance(&v1),
+            BRepTool::vertex_tolerance(&v2),
+            if is_same(&v1.0, &v2.0) { 1 } else { 0 },
+            mn.0,
+            mn.1,
+            mn.2,
+            mx.0,
+            mx.1,
+            mx.2
+        );
+    }
 
     // `cxx:1399-1408`.
     let Some((crv1, a1, b1)) = curve_on_surface_oriented(&e1, face, false) else {
@@ -278,6 +331,30 @@ pub fn check_intersecting_edges(
         inter.perform(crv2.as_ref(), &d2, crv1.as_ref(), &d1, TOLINT, TOLINT);
     } else {
         inter.perform(crv1.as_ref(), &d1, crv2.as_ref(), &d2, TOLINT, TOLINT);
+    }
+    if trace {
+        let p1a = crv1.d0(a1);
+        let p1b = crv1.d0(b1);
+        let p2a = crv2.d0(a2);
+        let p2b = crv2.d0(b2);
+        eprintln!(
+            "ZZ_IEDOM num={num} r1=({:.12e},{:.12e}) r2=({:.12e},{:.12e}) d0a1=({:.12},{:.12}) d0b1=({:.12},{:.12}) d0a2=({:.12},{:.12}) d0b2=({:.12},{:.12}) done={} nbp={} nbs={}",
+            a1,
+            b1,
+            a2,
+            b2,
+            p1a.x(),
+            p1a.y(),
+            p1b.x(),
+            p1b.y(),
+            p2a.x(),
+            p2a.y(),
+            p2b.x(),
+            p2b.y(),
+            inter.is_done() as i32,
+            inter.nb_points(),
+            inter.nb_segments()
+        );
     }
     if !inter.is_done() {
         return out;
@@ -380,12 +457,29 @@ pub fn check_intersecting_edges(
                 // because `vp`/`vn` come from the same edges as `v1`/`v2`.
                 _ => true,
             };
+        if trace {
+            eprintln!(
+                "ZZ_IEPT num={num} param1={param1:.12e} param2={param2:.12e} pint=({:.9},{:.9},{:.9}) dist2={dist2:.6e} tolt2={:.6e} lacking={} accept={}",
+                pint.x(),
+                pint.y(),
+                pint.z(),
+                tolt * tolt,
+                is_lacking as i32,
+                accept as i32
+            );
+        }
         if accept {
             out.points2d.push(ip);
             out.points3d.push(pint);
             out.errors.push(0.5 * pi1.distance(&pi2));
             out.done1 = true;
         }
+    }
+    if trace {
+        eprintln!(
+            "ZZ_IECHK end num={num} nbp={nb_points} nbs={nb_segments} accepted={} tolt={tolt:.9e} tole={tole:.9e} tol0={tol0:.9e}",
+            out.points3d.len()
+        );
     }
     out
 }
@@ -536,7 +630,10 @@ pub fn fix_intersecting_edges(
     topo_mode: bool,
 ) -> FixIntersectingEdgesStatus {
     let mut st = FixIntersectingEdgesStatus::default();
-    let edges = edges_of_wire(wire);
+    // `cxx:2997-3001`: `sbwd->Edge(n1)` / `sbwd->Edge(n2)`, i.e. WireData
+    // order ([`stored_manifold_edges`]), the same list
+    // `CheckIntersectingEdges` used.
+    let edges = stored_manifold_edges(wire);
     let nb_edges = edges.len();
     // `cxx:2966-2971`.
     if nb_edges < 2 || num > nb_edges {
@@ -636,12 +733,15 @@ pub fn fix_intersecting_edges(
             let maxte = te1.max(te2);
             if zz_ie() {
                 eprintln!(
-                    "ZZ_IE num={num} i={} nb={nb} v1tol={tol:.9} dist={:.9} rad={:.9} newtol={newtol:.9} e1tol={:.9} e2tol={:.9}",
+                    "ZZ_IE num={num} i={} nb={nb} v1tol={tol:.9} dist={:.9} rad={:.9} newtol={newtol:.9} e1tol={:.9} e2tol={:.9} pint=({:.9},{:.9},{:.9})",
                     i + 1,
                     pnt.distance(&pint),
                     rad,
                     BRepTool::edge_tolerance(&e1),
-                    BRepTool::edge_tolerance(&e2)
+                    BRepTool::edge_tolerance(&e2),
+                    pint.x(),
+                    pint.y(),
+                    pint.z()
                 );
             }
             // `cxx:3062-3121`.

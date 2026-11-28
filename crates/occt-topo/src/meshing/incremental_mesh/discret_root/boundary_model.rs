@@ -31,8 +31,8 @@ impl IncrementalMesh {
         // catch `Standard_Failure` per face. OCCT has **no** failure-ratio rule:
         // the "abort the shape when more than 10% of faces need the wireframe
         // fallback" threshold that used to sit here was invented and is gone
-        // (audit A19). The per-face UV-grid rescue below is still UNPORTED
-        // (see its comment).
+        // (audit A19). No per-face rescue tessellator follows: OCCT leaves a
+        // failed face without triangles, and this port follows that behavior.
         use std::panic::{catch_unwind, AssertUnwindSafe};
 
         struct PendingFace {

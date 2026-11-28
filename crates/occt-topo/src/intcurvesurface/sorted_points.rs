@@ -306,12 +306,23 @@ pub fn compute_transitions(
 ) -> State {
     let (_, d1u, d1v) = surface.d1(u, v);
     let n_surf = d1u.crossed(&d1v);
-    let (_, _d1w) = curve.d1(w);
+    // `CurveTool::D1(curve, w, Psurf, D1U)` (`InterUtils.pxx:869`) reuses `D1U`
+    // and overwrites the surface's U derivative with the curve tangent, so both
+    // the magnitude gate and the dot product below are on the curve tangent.
+    let (_, d1w) = curve.d1(w);
 
     let norm = n_surf.magnitude();
-    if norm > THE_TOLERANCE_ANGULAIRE && d1u.square_magnitude() > THE_TOLERANCE_ANGULAIRE {
+    if norm > THE_TOLERANCE_ANGULAIRE && d1w.square_magnitude() > THE_TOLERANCE_ANGULAIRE {
         // `D1U.Normalize(); CosDir = NSurf.Dot(D1U); CosDir /= Norm;`
-        let cos_dir = n_surf.normalized().dot(&d1u.normalized());
+        let cos_dir = n_surf.normalized().dot(&d1w.normalized());
+        if std::env::var("ICF_TRACE").is_ok() {
+            println!(
+                "ICF trans w={w:.12} u={u:.9} v={v:.9} n={:.6},{:.6},{:.6} cos={cos_dir:.12}",
+                n_surf.x(),
+                n_surf.y(),
+                n_surf.z()
+            );
+        }
         if -cos_dir > THE_TOLERANCE_ANGULAIRE {
             //  --Curve-->    <----Surface----
             State::In

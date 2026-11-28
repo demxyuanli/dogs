@@ -39,6 +39,18 @@ const TOLINT: f64 = 1.0e-10;
 /// line-coincidence probe.
 const PAR_T: f64 = 0.43213918;
 
+/// `ZZ_WIRECHK` diagnostic: the failing branch plus the two edge identities,
+/// printed to stderr only. The record keeps its format; this is for tracing a
+/// port/OCCT verdict split back to a `.cxx` branch.
+fn dbg_fail(code: &str, e1: &Edge, e2: Option<&Edge>, extra: &str) {
+    if std::env::var_os("ZZ_WIRECHK").is_none() {
+        return;
+    }
+    let a = e1.0.shape_addr();
+    let b = e2.map(|e| e.0.shape_addr()).unwrap_or(0);
+    eprintln!("WIRECHK {code} e1={a} e2={b} {extra}");
+}
+
 /// Outcome of `BRepCheck_Wire::SelfIntersect`.
 #[derive(Debug, Clone)]
 pub struct SelfIntersectResult {
@@ -159,6 +171,7 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
         if i == 1 {
             // `cxx:1131-1167`.
             let Some((pc, mut f1, mut l1)) = curve_on_face(&e1, f) else {
+                dbg_fail("cxx1134-null-pcurve-e1", &e1, None, "");
                 return SelfIntersectResult::pair(
                     Status::SelfIntersectingWire,
                     &e1.0,
@@ -222,6 +235,12 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                 }
                 if !localok {
                     // `cxx:1221-1237`.
+                    dbg_fail(
+                        "cxx1221-selfpoint",
+                        &e1,
+                        None,
+                        &format!("p={} npoints={}", p, inter.nb_points()),
+                    );
                     return SelfIntersectResult::pair(Status::SelfIntersectingWire, &e1.0, None);
                 }
             }
@@ -366,11 +385,24 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                         let du1 = 0.1 * (p1 - vpar1);
                         let du2 = 0.1 * (p2 - vpar2);
                         let tole1 = BRepTool::edge_tolerance(&e1);
+                        let trace = std::env::var_os("ZZ_WIRECHK").is_some();
+                        if trace {
+                            eprintln!(
+                                "YAWN nearest=({:.9},{:.9},{:.9}) vpar1={vpar1:.17e} vpar2={vpar2:.17e} p1={p1:.17e} p2={p2:.17e} du1={du1:.9e} du2={du2:.9e}",
+                                nearest.x(),
+                                nearest.y(),
+                                nearest.z()
+                            );
+                        }
                         localok = true;
                         for k in 2..9 {
                             let u = vpar1 + k as f64 * du1;
                             let p1s = point_on_pcurve(&e1, surf.as_deref(), c1.as_ref(), u);
-                            if lig.distance(&p1s) > tole1 * 2.0 {
+                            let d = lig.distance(&p1s);
+                            if trace {
+                                eprintln!("YAWN e1 k={k} u={u:.17e} d={d:.9e} lim={:.9e}", tole1 * 2.0);
+                            }
+                            if d > tole1 * 2.0 {
                                 localok = false;
                             }
                         }
@@ -388,14 +420,49 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                         for k in 2..9 {
                             let u = vpar2 + k as f64 * du2;
                             let p2s = point_on_pcurve(&e2, surf.as_deref(), c2.as_ref(), u);
-                            if lig.distance(&p2s) > tole2 * 2.0 {
+                            let d = lig.distance(&p2s);
+                            if trace {
+                                eprintln!("YAWN e2 k={k} u={u:.17e} d={d:.9e} lim={:.9e}", tole2 * 2.0);
+                            }
+                            if d > tole2 * 2.0 {
                                 localok = false;
                             }
+                        }
+                        if trace {
+                            eprintln!("YAWN localok={localok} tole1={tole1:.9e} tole2={tole2:.9e}");
                         }
                     }
                 }
                 if !localok {
                     // `cxx:1563-1578`.
+                    let mut vtxt = String::new();
+                    for v in &common {
+                        let vtx = crate::shape::Vertex(v.clone());
+                        let pv = BRepTool::vertex_point(&vtx);
+                        let tv = BRepTool::vertex_tolerance(&vtx);
+                        vtxt.push_str(&format!(
+                            " v=({:.9},{:.9},{:.9},tol={tv:.12e},d3d={:.6e},d3d2={:.6e})",
+                            pv.x(),
+                            pv.y(),
+                            pv.z(),
+                            pv.square_distance(&p3d).sqrt(),
+                            pv.square_distance(&p3d2).sqrt(),
+                        ));
+                    }
+                    let (ef1, el1) = BRepTool::edge_parameters(&e1);
+                    let (ef2, el2) = BRepTool::edge_parameters(&e2);
+                    dbg_fail(
+                        "cxx1563-pairpoint",
+                        &e1,
+                        Some(&e2),
+                        &format!(
+                            "p={} p1={p1:.17e} p2={p2:.17e} common={} range1=[{ef1:.9e},{el1:.9e}] range2=[{ef2:.9e},{el2:.9e}] p3d=({:.9},{:.9},{:.9}) p3d2=({:.9},{:.9},{:.9}){vtxt}",
+                            p,
+                            common.len(),
+                            p3d.x(), p3d.y(), p3d.z(),
+                            p3d2.x(), p3d2.y(), p3d2.z()
+                        ),
+                    );
                     return SelfIntersectResult::pair(
                         Status::SelfIntersectingWire,
                         &e1.0,
@@ -463,6 +530,7 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                 }
                 if !localok {
                     // `cxx:1712-1727`.
+                    dbg_fail("cxx1712-segment", &e1, Some(&e2), &format!("s={s}"));
                     return SelfIntersectResult::pair(
                         Status::SelfIntersectingWire,
                         &e1.0,

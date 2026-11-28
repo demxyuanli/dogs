@@ -29,7 +29,8 @@ use crate::shhealing::intersection_tool::{
 };
 use crate::shhealing::transfer_params::TransferParametersProj;
 use crate::shhealing::wire_fix::{
-    first_vertex, fix_same_parameter, last_vertex, wire_remove_edge, SHAPE_FIX_MAX_TOLERANCE,
+    first_vertex, fix_same_parameter, last_vertex, stored_manifold_edges, wire_remove_edge,
+    SHAPE_FIX_MAX_TOLERANCE,
 };
 use crate::shhealing::wire_self_inter::{check_self_intersecting_edge, fix_intersecting_edges};
 
@@ -320,8 +321,9 @@ pub fn fix_self_intersecting_edge(wire: &mut Wire, face: &Face, num: usize, prec
         return false;
     }
 
-    // `cxx:2735-2744`.
-    let edges = edges_of_wire(wire);
+    // `cxx:2735-2744`: `WireData()->Edge(num)`, i.e. [`stored_manifold_edges`]
+    // order (the analyzer used the same list).
+    let edges = stored_manifold_edges(wire);
     let nb = edges.len();
     if nb == 0 || num > nb {
         return false;

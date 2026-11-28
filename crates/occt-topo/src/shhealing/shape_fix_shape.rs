@@ -457,5 +457,17 @@ fn fix_vertex_tolerance_in_context(edge: &Edge, ctx: &mut SharedReShape) -> bool
     };
     ctx.copy_vertex(&grown.v1.0, grown.toler1);
     ctx.copy_vertex(&grown.v2.0, grown.toler2);
+    super::common::trace_vtol(
+        "FVT",
+        &grown.v1,
+        crate::brep_tool::BRepTool::vertex_tolerance(&grown.v1),
+        grown.toler1,
+    );
+    super::common::trace_vtol(
+        "FVT",
+        &grown.v2,
+        crate::brep_tool::BRepTool::vertex_tolerance(&grown.v2),
+        grown.toler2,
+    );
     true
 }

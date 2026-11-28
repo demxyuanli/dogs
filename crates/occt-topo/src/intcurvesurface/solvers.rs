@@ -224,7 +224,14 @@ pub fn perform_curve_surface(
     for p in points {
         if let Some(last) = deduped.last_mut() {
             if (p.param - last.param).abs() < MERGE_TOL && last.pnt.distance(&p.pnt) <= 1e-6 {
-                last.state = State::On;
+                // A near-double solver root is one crossing, and OCCT reports the
+                // transition it computes for that crossing
+                // (`ComputeTransitions`, `IntCurveSurface_InterUtils.pxx:856-894`),
+                // not tangency: forcing `On` here turned a real In/Out crossing
+                // into `Tangent` for the classifier.
+                last.state = crate::intcurvesurface::sorted_points::compute_transitions(
+                    curve, last.param, surface, last.u, last.v,
+                );
                 continue;
             }
         }

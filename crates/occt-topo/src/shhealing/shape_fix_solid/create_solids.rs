@@ -1,5 +1,6 @@
 //! `CreateSolids` / `CollectSolids` (`ShapeFix_Solid.cxx:115-456`, `:577-640`).
 
+use occt_core::gp::GpPnt;
 use occt_core::precision::CONFUSION;
 
 use crate::abs::ShapeType;
@@ -55,7 +56,25 @@ fn state_of(status: i32) -> FaceState {
 }
 
 /// `CollectSolids` (`cxx:115-302`). The status map is `theMapStatus`.
+///
+/// `RECORD_PHASE=1` prints the same `COLLECT` lines as the probe's `--collect`
+/// replay of `CollectSolids`, so the two sides can be diffed pair by pair.
 fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32)>) {
+    let trace = std::env::var_os("RECORD_PHASE").is_some();
+    let signature = |shell: &TopoShape| {
+        let b = crate::brep_bnd_lib::shape_bnd_box(shell);
+        // Occurrences, not distinct shapes: the probe's `--collect` counts with
+        // `TopExp_Explorer`, which yields a seam/shared edge once per face.
+        let faces = crate::topo_tools::explorer_shapes(shell, ShapeType::Face).len();
+        let edges = crate::topo_tools::explorer_shapes(shell, ShapeType::Edge).len();
+        let text = match b.get() {
+            Some((x0, x1, y0, y1, z0, z1)) => {
+                format!("{faces} edges={edges} bbox=[{x0:.6} {y0:.6} {z0:.6} {x1:.6} {y1:.6} {z1:.6}]")
+            }
+            None => format!("{faces} edges={edges} bbox=[none]"),
+        };
+        text
+    };
     let mut map: Vec<ShellHoles> = shells
         .iter()
         .map(|shell| ShellHoles {
@@ -65,6 +84,9 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
         .collect();
     let mut holes = Vec::new();
     let mut status: Vec<(TopoShape, i32)> = Vec::new();
+    if trace {
+        eprintln!("COLLECT group shells={}", shells.len());
+    }
     for (i, shell1) in shells.iter().enumerate() {
         // cxx:135 `BRep_Tool::IsClosed(aShell1)` — edge-fold, not Closed flag.
         if !BRepTool::is_closed(shell1) || edges_of(shell1).is_empty() {
@@ -86,7 +108,13 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
             st
         };
         if st == 0 {
+            if trace {
+                eprintln!("COLLECT i={i} {} st=0", signature(shell1));
+            }
             continue;
+        }
+        if trace {
+            eprintln!("COLLECT i={i} {} st={st}", signature(shell1));
         }
         let infin = state_of(st);
         let solid = {
@@ -110,12 +138,19 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
                 }
             }
             let mut point = FaceState::Unknown;
+            let mut decided = GpPnt::zero();
             let mut numon = 0;
+            let mut tested = 0usize;
+            let mut nvert = 0usize;
             for vertex in vertices_of(shell2).into_iter().take(10) {
+                nvert += 1;
                 if point != FaceState::Unknown && !(point == FaceState::On && numon < 3) {
                     break;
                 }
+                let world = BRepTool::vertex_point_world(&vertex);
+                decided = world;
                 sc.perform(&vertex_position(&vertex), CONFUSION);
+                tested += 1;
                 point = sc.state();
                 if point == FaceState::On {
                     numon += 1;
@@ -123,6 +158,29 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
             }
             if numon == 3 && point == FaceState::On {
                 point = FaceState::Out;
+            }
+            if trace {
+                let b2 = crate::brep_bnd_lib::shape_bnd_box(shell2);
+                let box_text = match b2.get() {
+                    Some((x0, x1, y0, y1, z0, z1)) => format!(
+                        "b2=[{x0:.6} {y0:.6} {z0:.6} {x1:.6} {y1:.6} {z1:.6}]"
+                    ),
+                    None => "b2=[none]".to_string(),
+                };
+                // Frame provenance: the classifier's solid is built from the raw
+                // shell occurrence, while the query points come from the
+                // cumulated walk. If these two flags differ, the pair line mixes
+                // frames and its verdict is not comparable with the probe's.
+                eprintln!(
+                    "COLLECT pair i={i} j={j} nvert={nvert} tested={tested} pt={} on={numon} hole={} p={:.17},{:.17},{:.17} l1={} l2={} {box_text}",
+                    point as i32,
+                    (point != infin) as u8,
+                    decided.x(),
+                    decided.y(),
+                    decided.z(),
+                    !shell1.location().is_identity(),
+                    !shell2.location().is_identity()
+                );
             }
             if point != infin {
                 if let Some(idx) = find_holes(&map, shell1) {

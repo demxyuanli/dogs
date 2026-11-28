@@ -305,9 +305,20 @@ fn solid_check(s: &Solid) -> Vec<Status> {
         return vec![Status::EmptyShell];
     }
     for sh in &shells {
+        // `BRepCheck_Shell::InContext` (`BRepCheck_Shell.cxx:225-238`), the
+        // only caller of `Closed()` from the analyzer (`BRepCheck_Analyzer.cxx:308-333`
+        // runs it for every shell of a SOLID):
+        //   `if ((fst == NotClosed && S.Closed()) || (fst != NoError)) add(fst);`
+        // A solid that is not itself flagged closed therefore absorbs a shell
+        // that is merely not closed; only InvalidMultiConnexity is unconditional.
+        // The `else if (!IsUnorientable()) Orientation()` arm is not ported.
         match shell_closure_status(&Shell(sh.clone())) {
             ShellClosureStatus::Closed => {}
-            ShellClosureStatus::NotClosed => return vec![Status::NotClosed],
+            ShellClosureStatus::NotClosed => {
+                if s.0.is_closed() {
+                    return vec![Status::NotClosed];
+                }
+            }
             ShellClosureStatus::InvalidMultiConnexity => {
                 return vec![Status::InvalidMultiConnexity]
             }
@@ -353,7 +364,20 @@ impl Analyzer {
             ShapeType::Edge => edge_check(&Edge(s.clone())),
             ShapeType::Wire => wire_check(&Wire(s.clone())),
             ShapeType::Face => face_check(&Face(s.clone())),
-            ShapeType::Shell => shell_check_one(&Shell(s.clone())),
+            ShapeType::Shell => {
+                // `BRepCheck_Analyzer.cxx:305-307`: `case TopAbs_SHELL: break;`
+                // - the analyzer's own pass adds nothing for a shell. Its
+                // closure verdict exists only in a SOLID context
+                // (`BRepCheck_Shell.cxx:225-238`, see `solid_check`), so a
+                // free shell (a SHELL_BASED_SURFACE_MODEL / an open shell under
+                // a COMPOUND) is valid however open it is. The closure status is
+                // still reachable through `check_shell` (`BRepCheck_Shell::Closed`).
+                if faces_of(s).is_empty() {
+                    vec![Status::EmptyShell]
+                } else {
+                    vec![Status::NoError]
+                }
+            }
             ShapeType::Solid | ShapeType::CompSolid => solid_check(&Solid(s.clone())),
             _ => vec![Status::NoError],
         };

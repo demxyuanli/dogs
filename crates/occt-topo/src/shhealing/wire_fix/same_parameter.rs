@@ -540,7 +540,21 @@ fn fix_same_parameter_opt(edge: &Edge, face: Option<&Face>) {
         }
     }
     if maxdev > tol {
+        if zz_sp() {
+            let (fp, lp) = BRepTool::edge_parameters(edge);
+            eprintln!(
+                "ZZ_SP raise tol={tol:.9e} maxdev={maxdev:.9e} was_sp={} face={} range=[{fp:.9e},{lp:.9e}]",
+                was_sp as i32,
+                face.is_some() as i32
+            );
+        }
         reg.set_edge_tolerance(&edge.0, maxdev);
         fix_vertex_tolerance_edge(edge);
     }
+}
+
+/// `ZZ_SP` traces every edge tolerance raised by `FixSameParameter`.
+fn zz_sp() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("ZZ_SP").is_some())
 }

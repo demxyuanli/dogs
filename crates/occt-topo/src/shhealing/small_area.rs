@@ -17,8 +17,14 @@ use crate::topo_tools::edges_of_wire;
 /// carrying only this wire is below `0.5 * LinearProperties.Mass() * Precision`.
 ///
 /// `myPrecision` is `ShapeFix_Root::Precision()` = `Precision::Confusion()`
-/// (`ShapeFix_Root.cxx`); the port uses `CONFUSION` for it.
+/// (`ShapeFix_Root.cxx`) for the default tool; [`check_small_area_with_precision`]
+/// is the same body with the tool's own precision.
 pub fn check_small_area(wire: &Wire, face: &Face) -> bool {
+    check_small_area_with_precision(wire, face, CONFUSION)
+}
+
+/// [`check_small_area`] with an explicit `myPrecision`.
+pub fn check_small_area_with_precision(wire: &Wire, face: &Face, precision: f64) -> bool {
     let Some(surf) = BRepTool::face_surface(face) else {
         return false;
     };
@@ -83,7 +89,7 @@ pub fn check_small_area(wire: &Wire, face: &Face) -> bool {
     }
 
     // cxx:2079-2096: exact check when the estimator says the area is small.
-    let tolerance = length * CONFUSION;
+    let tolerance = length * precision;
     if cross.magnitude() < tolerance {
         let builder = TopoBuilder::new();
         let face_val = builder.make_face(surf, &[wire.clone()]); // cxx:2085-2086
@@ -91,7 +97,7 @@ pub fn check_small_area(wire: &Wire, face: &Face) -> bool {
             crate::brep_gprop_full::surface_properties(&face_val.0),
             crate::brep_gprop_full::linear_properties(&face_val.0),
         ) {
-            let new_tolerance = lp.mass() * CONFUSION;
+            let new_tolerance = lp.mass() * precision;
             if sp.mass().abs() < 0.5 * new_tolerance {
                 return true; // cxx:2091-2095 DONE1
             }
