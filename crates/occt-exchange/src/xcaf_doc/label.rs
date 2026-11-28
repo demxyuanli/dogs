@@ -12,6 +12,7 @@ use super::attrs::dim_tol::DgtAttr;
 use super::attrs::material::MaterialData;
 use super::attrs::note::NoteData;
 use super::attrs::shape_map::ShapeMapTool;
+use crate::xcaf_doc_vis_material::XcafDocVisMaterial;
 use super::color_type::ColorType;
 use super::graph_node::GraphNodeLinks;
 
@@ -61,6 +62,11 @@ pub struct LabelData {
     /// Material TreeNode father.
     pub material_link: LabelId,
     pub material_users: Vec<usize>,
+    /// XCAF visual material table reference (`XCAFDoc_VisMaterialTool`).
+    pub vis_material_link: LabelId,
+    pub vis_material_users: Vec<usize>,
+    /// `XCAFDoc_VisMaterial` payload on a VisMaterials table label.
+    pub vis_material_attr: Option<XcafDocVisMaterial>,
     /// `XCAFDoc_Material` attribute.
     pub material_attr: Option<MaterialData>,
     /// DimTol / Dimension / Datum / GeomTolerance attribute payloads.

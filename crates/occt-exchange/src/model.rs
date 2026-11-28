@@ -18,6 +18,9 @@ pub struct ModelShape {
     /// the OBJ writer receives as `aDocNode.Style`.
     pub color: Option<occt_core::quantity::Color>,
     pub layer: String,
+    /// All XCAF layer memberships for STEP CAF writing. `layer` remains the
+    /// primary layer name used by the lightweight BRepModel readers.
+    pub layers: Vec<String>,
     /// Index into [`BRepModel::materials`], i.e. the `VisMaterialRefGUID` tree
     /// node link `XCAFDoc_VisMaterialTool::SetShapeMaterial` creates
     /// (`XCAFDoc_VisMaterialTool.cxx:131-147`). `None` means no link.
@@ -135,6 +138,7 @@ impl BRepModel {
             shape,
             color: None,
             layer: String::new(),
+            layers: Vec::new(),
             material: None,
             style_settings: Vec::new(),
             named_data: None,

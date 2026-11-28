@@ -25,6 +25,7 @@ pub mod material_tool;
 pub mod notes;
 pub mod shape_tool;
 pub mod view_tool;
+pub mod vis_material_tool;
 
 pub use assembly_item::{AssemblyGraph, AssemblyItemId, AssemblyItemRef, AssemblyIterator};
 pub use attribute_info::attribute_info;
@@ -40,6 +41,7 @@ pub use material_tool::MaterialTool;
 pub use notes::NotesTool;
 pub use shape_tool::ShapeTool;
 pub use view_tool::{ViewData, ViewTool};
+pub use vis_material_tool::VisMaterialTool;
 
 /// Convenience: create a document and attach all standard tools
 /// (`XCAFDoc_DocumentTool::Set` side effects).

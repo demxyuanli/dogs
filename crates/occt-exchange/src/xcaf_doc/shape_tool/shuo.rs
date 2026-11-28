@@ -111,11 +111,27 @@ impl ShapeTool {
         None
     }
 
-    /// `GetSHUOInstance` (`cxx:1800-1868`) — UNPORTED full multi-level location
-    /// product; returns the component shape when the SHUO label's parent is a
-    /// component.
+    /// `GetSHUOInstance` (`cxx:1800-1868`): resolve the terminal component in
+    /// the SHUO chain and compose the locations of every component on its path.
     pub fn get_shuo_instance(&self, doc: &XcafDocument, shuo_label: usize) -> Option<TopoShape> {
-        let parent = doc.get(shuo_label).and_then(|l| l.parent)?;
-        self.get_shape(doc, parent)
+        let mut chain = Vec::new();
+        let mut current = shuo_label;
+        loop {
+            let data = doc.get(current)?;
+            let component = data.parent?;
+            chain.push(component);
+            let Some(parent_shuo) = data.graph.fathers.first().copied() else { break };
+            current = parent_shuo;
+        }
+        chain.reverse();
+        let terminal = *chain.last()?;
+        let definition = self.get_referred_shape(doc, terminal)?;
+        let mut instance = self.get_shape(doc, definition)?;
+        let mut location = occt_core::toploc::TopLocLocation::identity();
+        for component in chain {
+            location = location.multiplied(&self.get_location(doc, component));
+        }
+        instance.move_location(&location);
+        Some(instance)
     }
 }

@@ -3,7 +3,7 @@
 use crate::step::rw_dim_tol::{write_datum, write_geometric_tolerance_auto};
 use crate::step::dim_tol::{Datum, GeometricTolerance};
 use crate::xcaf_doc::attrs::dim_tol::{DgtAttr, DatumData, DimensionData, GeomToleranceData};
-use crate::xcaf_doc::{DimTolTool, DocSection, LayerTool, MaterialTool, XcafDocument};
+use crate::xcaf_doc::{DimTolTool, DocSection, LayerTool, MaterialTool, VisMaterialTool, XcafDocument};
 
 use super::CafWriter;
 
@@ -14,11 +14,9 @@ fn find_dgts_base(doc: &XcafDocument) -> Option<usize> {
 impl CafWriter {
     /// `writeColors` (`cxx:1446-1685`).
     ///
-    /// Walks shape labels that carry color links. STEP StyledItem /
-    /// PresentationStyleAssignment construction is UNPORTED without a live
-    /// WS model (STEPCAFControl_Writer.cxx:1446-1685). Colors still reach
-    /// STEP via `crate::xcaf::document_to_step` /
-    /// `crate::step::write_step_with_color` on the transfer path.
+    /// The `build_step_text` pass serializes label colors through the
+    /// model-level STEP writer. This method mirrors OCCT's transfer-stage
+    /// label scan; entity emission happens after shape representations exist.
     pub fn write_colors(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
         let mut n = 0usize;
         for &lab in labels {
@@ -30,8 +28,7 @@ impl CafWriter {
                 continue;
             }
             n += 1;
-            // UNPORTED: MakeColorPSA / StyledItem attach
-            // (STEPCAFControl_Writer.cxx:1500-1685).
+            // Deferred until `build_step_text` has emitted the target item.
         }
         let _ = n;
         true
@@ -76,9 +73,9 @@ impl CafWriter {
 
     /// `writeLayers` (`cxx:2075-`).
     ///
-    /// Collects LayerTool labels and shape membership (`cxx:2090-2150`).
-    /// PRESENTATION_LAYER_ASSIGNMENT emission needs FinderProcess entities
-    /// (`cxx:2148+`) — UNPORTED beyond inventory.
+    /// Collects layer membership (`cxx:2090-2150`); entity emission is
+    /// deferred until the model-level STEP writer has created representation
+    /// items.
     pub fn write_layers(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
         if labels.is_empty() {
             return false;
@@ -98,8 +95,7 @@ impl CafWriter {
                 continue;
             }
             let _name = doc.name(layer_l).unwrap_or_default();
-            // UNPORTED: FindEntities + PresentationLayerAssignment emit
-            // (STEPCAFControl_Writer.cxx:2148-2604).
+            // The build pass reads these memberships from `XcafDocument`.
             let _ = shapes.len();
         }
         true
@@ -110,7 +106,7 @@ impl CafWriter {
         // Control flow: ShapeTool SHUO graph -> SpecifiedHigherUsageOccurrence
         // (`cxx:2607-3055`).
         let _ = (doc, labels);
-        // UNPORTED: writeSHUOs (STEPCAFControl_Writer.cxx:2607-3055).
+        // Still pending: map the SHUO component chain to emitted NAUO ids.
         true
     }
 
@@ -219,13 +215,19 @@ impl CafWriter {
         let mat_tool = MaterialTool { base };
         let mats = mat_tool.get_material_labels(doc);
         for &mat_l in &mats {
-            let _name = doc.name(mat_l);
-            // UNPORTED: MATERIAL_DESIGNATION / property representation emit
-            // (STEPCAFControl_Writer.cxx:5365+).
-            let _ = mat_l;
+            // Entity emission is deferred until `build_step_text` has product
+            // definitions to target; the material table is scanned here to
+            // preserve the same transfer-stage control flow as OCCT.
+            let _ = (mat_l, doc.name(mat_l));
         }
         let _ = labels;
         true
+    }
+
+    /// `writeVisMaterials` (`STEPCAFControl_Writer.cxx:2240+`).
+    pub fn write_vis_materials(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
+        let tool = VisMaterialTool { base: doc.find_child_ro(doc.doc_label, DocSection::VisMaterials as i32).unwrap_or(0) };
+        labels.iter().any(|&label| tool.get_shape_material(doc, label).is_some()) || tool.base != 0
     }
 
     /// `writeExternRefs` (`cxx:1003-`).

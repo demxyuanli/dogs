@@ -69,27 +69,81 @@ impl CafReader {
         absr_ids.sort_unstable();
         msb_ids.sort_unstable();
 
-        // Pair top-level representation entities with transferred root labels
-        // in file order (`getShapeLabel` + binder path).
-        for (i, &lab) in root_shapes.iter().map(|(l, _)| l).enumerate() {
-            if let Some(&absr) = absr_ids.get(i) {
-                self.entity_labels.insert(absr, lab);
-                if let Some((_, sh)) = root_shapes.get(i) {
-                    set_shape_result(tp.as_ref(), absr as EntityId, sh.clone());
-                    // Also bind first MSB under this ABSR.
-                    for &shared in idx.shareds_of(absr) {
-                        let u = idx.type_name(shared).map(type_upper).unwrap_or_default();
-                        if u.contains("MANIFOLD_SOLID_BREP") || u.contains("BREP_WITH_VOIDS") {
-                            self.entity_labels.insert(shared, lab);
-                            set_shape_result(tp.as_ref(), shared as EntityId, sh.clone());
-                        }
-                    }
+        // Pair by representation name first. Assembly roots can have empty
+        // axis-only representations, so positional pairing shifts every later
+        // product and can attach metadata to the wrong component.
+        let mut bound_labels = std::collections::HashSet::new();
+        let geometry_absr_ids: Vec<usize> = absr_ids.iter().copied().filter(|&absr| {
+            idx.shareds_of(absr).iter().any(|&shared| {
+                let ty = idx.type_name(shared).map(type_upper).unwrap_or_default();
+                ty.contains("BREP") || ty.contains("SHELL_BASED_SURFACE_MODEL")
+            })
+        }).collect();
+        let mut fallback_cursor = 0usize;
+        for &absr in &geometry_absr_ids {
+            let rep_name = idx.records.get(&absr)
+                .and_then(|r| crate::step::dim_tol::parse_util::opt_str(r.args.first().map(String::as_str)))
+                .unwrap_or_default();
+            let matched_index = root_shapes.iter().position(|(lab, _)| {
+                !bound_labels.contains(lab)
+                    && !rep_name.is_empty()
+                    && doc.name(*lab) == Some(rep_name.as_str())
+            }).or_else(|| (fallback_cursor..root_shapes.len()).find(|&i| {
+                !bound_labels.contains(&root_shapes[i].0)
+            }));
+            let Some(i) = matched_index else { continue };
+            let (lab, sh) = &root_shapes[i];
+            fallback_cursor = i + 1;
+            bound_labels.insert(*lab);
+            self.entity_labels.insert(absr, *lab);
+            set_shape_result(tp.as_ref(), absr as EntityId, sh.clone());
+            for &shared in idx.shareds_of(absr) {
+                let u = idx.type_name(shared).map(type_upper).unwrap_or_default();
+                if u.contains("MANIFOLD_SOLID_BREP") || u.contains("BREP_WITH_VOIDS") {
+                    self.entity_labels.insert(shared, *lab);
+                    set_shape_result(tp.as_ref(), shared as EntityId, sh.clone());
                 }
-            } else if let Some(&msb) = msb_ids.get(i) {
-                self.entity_labels.insert(msb, lab);
-                if let Some((_, sh)) = root_shapes.get(i) {
-                    set_shape_result(tp.as_ref(), msb as EntityId, sh.clone());
-                }
+            }
+        }
+        for &msb in &msb_ids {
+            let msb_name = idx.records.get(&msb)
+                .and_then(|r| crate::step::dim_tol::parse_util::opt_str(r.args.first().map(String::as_str)))
+                .unwrap_or_default();
+            let Some((lab, sh)) = root_shapes.iter().find(|(lab, _)| {
+                !bound_labels.contains(lab)
+                    && !msb_name.is_empty()
+                    && doc.name(*lab) == Some(msb_name.as_str())
+            }) else { continue };
+            bound_labels.insert(*lab);
+            self.entity_labels.insert(msb, *lab);
+            set_shape_result(tp.as_ref(), msb as EntityId, sh.clone());
+        }
+
+        // STEPCAF ReadMaterials and the NAUO attribute passes begin from
+        // PRODUCT_DEFINITION labels. The geometry roots above are paired by
+        // representation, so expose that same target for each SDR's PD/PDS.
+        let sdr_records: Vec<(usize, usize)> = idx.records.iter().filter_map(|(_, rec)| {
+            let (pds, rep) = match rec.type_name.to_ascii_uppercase().as_str() {
+                "SHAPE_DEFINITION_REPRESENTATION" => (
+                    crate::step::dim_tol::parse_util::opt_ref(rec.args.first().map(String::as_str)),
+                    crate::step::dim_tol::parse_util::opt_ref(rec.args.get(1).map(String::as_str)),
+                ),
+                "PRODUCT_DEFINITION_SHAPE_REPRESENTATION" => (
+                    crate::step::dim_tol::parse_util::opt_ref(rec.args.get(1).map(String::as_str)),
+                    crate::step::dim_tol::parse_util::opt_ref(rec.args.get(2).map(String::as_str)),
+                ),
+                _ => (None, None),
+            };
+            Some((pds?, rep?))
+        }).collect();
+        for (pds, rep) in sdr_records {
+            let Some(&label) = self.entity_labels.get(&rep) else { continue };
+            self.entity_labels.insert(pds, label);
+            if let Some(pd) = idx.records.get(&pds)
+                .filter(|r| r.type_name.eq_ignore_ascii_case("PRODUCT_DEFINITION_SHAPE"))
+                .and_then(|r| crate::step::dim_tol::parse_util::opt_ref(r.args.get(2).map(String::as_str)))
+            {
+                self.entity_labels.insert(pd, label);
             }
         }
 

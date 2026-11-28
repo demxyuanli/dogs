@@ -36,7 +36,15 @@ impl CafReader {
         let layer_tool = LayerTool::set(doc, doc.root);
 
         for ms in &model.shapes {
-            let Some(lab) = s_tool.search(doc, &ms.shape, true, true, true) else {
+            let lab = s_tool.search(doc, &ms.shape, true, true, true).or_else(|| {
+                doc.labels.iter().enumerate().find_map(|(i, label)| {
+                    (label.shape.is_some()
+                        && !s_tool.is_reference(doc, i)
+                        && doc.name(i) == Some(ms.name.as_str()))
+                    .then_some(i)
+                })
+            });
+            let Some(lab) = lab else {
                 continue;
             };
             if self.name_mode && !ms.name.is_empty() {
@@ -58,16 +66,30 @@ impl CafReader {
                 }
                 for (sub, style) in &ms.style_settings {
                     if let Some(sub_lab) = s_tool.search(doc, sub, true, true, true) {
+                        let style_lab = if s_tool.is_component(doc, sub_lab) {
+                            s_tool.get_all_component_shuo(doc, sub_lab).into_iter().next().unwrap_or(sub_lab)
+                        } else {
+                            sub_lab
+                        };
                         if style.is_set_color_surf() {
                             color_tool.set_color_value(
                                 doc,
-                                sub_lab,
+                                style_lab,
                                 style.color_surf_rgba(),
                                 ColorType::Surf,
                             );
                         }
+                        if style.is_set_color_curv() {
+                            let color = style.color_curv();
+                            color_tool.set_color_value(
+                                doc,
+                                style_lab,
+                                ColorRGBA { r: color.r, g: color.g, b: color.b, a: 1.0 },
+                                ColorType::Curv,
+                            );
+                        }
                         if !style.is_visible() {
-                            color_tool.set_visibility(doc, s_tool, sub_lab, false);
+                            color_tool.set_visibility(doc, s_tool, style_lab, false);
                         }
                     }
                 }
@@ -137,10 +159,9 @@ impl CafReader {
 
     /// `ReadLayers` (`cxx:2011-2101`).
     ///
-    /// Creates layer labels from `PRESENTATION_LAYER_ASSIGNMENT` names
-    /// (`cxx:2046-2090`). AssignedItems -> shape label bind needs TP
-    /// (`cxx:2068-2092`) — UNPORTED; model layers already applied in
-    /// apply_model_attrs.
+    /// Creates layer labels and binds resolvable `AssignedItems` to shape
+    /// labels (`cxx:2046-2092`). Items with no geometry binder remain
+    /// represented by the layer label but cannot be attached to a shape.
     pub fn read_layers(&self, doc: &mut XcafDocument) -> bool {
         let layer_tool = LayerTool::set(doc, doc.root);
         let scan = self.attr_scan();
@@ -148,22 +169,36 @@ impl CafReader {
             if layer.name.is_empty() {
                 continue;
             }
-            let _layer_l = layer_tool.add_layer(doc, &layer.name);
-            // UNPORTED: AssignedItems binder -> SetLayer(shL, aLayerLabel)
-            // (STEPCAFControl_Reader.cxx:2068-2092).
-            let _ = layer.assigned_items.len();
+            let layer_l = layer_tool.add_layer(doc, &layer.name);
+            for item_id in &layer.assigned_items {
+                if let Some(&shape_l) = self.entity_labels.get(item_id) {
+                    layer_tool.set_layer(doc, shape_l, layer_l);
+                }
+            }
         }
         true
     }
 
     /// `ReadSHUOs` (`cxx:2222-`).
-    pub fn read_shuos(&self, _doc: &mut XcafDocument) -> bool {
+    pub fn read_shuos(&self, doc: &mut XcafDocument) -> bool {
         let scan = self.attr_scan();
-        // Control flow: walk SpecifiedHigherUsageOccurrence + NAUO chain
-        // (`cxx:2222+`). ShapeTool SHUO graph needs assembly component labels.
-        let _ = scan.shuos.len();
-        // UNPORTED: SpecifiedHigherUsageOccurrence + ShapeTool SHUO graph
-        // (STEPCAFControl_Reader.cxx:2222+).
+        let mut s_tool = ShapeTool::set(doc, doc.root);
+        for shuo in scan.shuos {
+            let (Some(upper_id), Some(next_id)) = (shuo.upper_usage, shuo.next_usage) else {
+                continue;
+            };
+            let (Some(&upper), Some(&next)) = (
+                self.entity_labels.get(&upper_id),
+                self.entity_labels.get(&next_id),
+            ) else {
+                continue;
+            };
+            if upper != next {
+                // `ReadSHUOs` resolves the upper/next NAUO binders and
+                // `XCAFDoc_ShapeTool::SetSHUO` creates the component chain.
+                let _ = s_tool.set_shuo(doc, &[upper, next]);
+            }
+        }
         true
     }
 
@@ -175,16 +210,19 @@ impl CafReader {
             if m.name.is_empty() {
                 continue;
             }
-            let _mat_l = mat_tool.add_material(
+            let mat_l = mat_tool.add_material(
                 doc,
                 &m.name,
                 m.description.as_deref().unwrap_or(""),
-                0.0,
-                "",
-                "",
+                m.density,
+                m.dens_name.as_deref().unwrap_or(""),
+                m.dens_val_type.as_deref().unwrap_or(""),
             );
-            // UNPORTED: ProductDefinitionShape property chain -> SetMaterial
-            // (STEPCAFControl_Reader.cxx:5596-5895).
+            if let Some(shape_l) = m.target_definition
+                .and_then(|pd| self.entity_labels.get(&pd).copied())
+            {
+                mat_tool.set_material(doc, shape_l, mat_l);
+            }
         }
         true
     }

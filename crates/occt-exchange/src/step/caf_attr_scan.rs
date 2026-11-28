@@ -33,6 +33,12 @@ pub struct ScannedMaterial {
     pub id: usize,
     pub name: String,
     pub description: Option<String>,
+    /// PRODUCT_DEFINITION reached through PropertyDefinition / PDS, when the
+    /// standard material property representation chain is present.
+    pub target_definition: Option<usize>,
+    pub density: f64,
+    pub dens_name: Option<String>,
+    pub dens_val_type: Option<String>,
 }
 
 /// `SPECIFIED_HIGHER_USAGE_OCCURRENCE` id (`ReadSHUOs` `cxx:2222+`).
@@ -84,6 +90,16 @@ impl AttrScan {
         let mut scan = Self::default();
         for (&id, rec) in records {
             let u = rec.type_name.to_ascii_uppercase();
+            if let Some((_, args)) = rec.members.iter().find(|(ty, _)| {
+                ty.eq_ignore_ascii_case("SPECIFIED_HIGHER_USAGE_OCCURRENCE")
+            }) {
+                scan.shuos.push(ScannedShuo {
+                    id,
+                    upper_usage: args.first().and_then(|arg| parse_ref(arg)),
+                    next_usage: args.get(1).and_then(|arg| parse_ref(arg)),
+                });
+                continue;
+            }
             match u.as_str() {
                 "PRESENTATION_LAYER_ASSIGNMENT" => {
                     scan.layers.push(ScannedLayer {
@@ -124,6 +140,8 @@ impl AttrScan {
                         id,
                         name: req(rec.args.first()),
                         description: opt(rec.args.get(1)),
+                        target_definition: None,
+                        ..Default::default()
                     });
                 }
                 "SPECIFIED_HIGHER_USAGE_OCCURRENCE" => {
@@ -154,6 +172,10 @@ impl AttrScan {
                                 id,
                                 name,
                                 description: desc,
+                                target_definition: rec.args.get(2)
+                                    .and_then(|a| parse_ref(a))
+                                    .and_then(|target| product_definition_target(records, target)),
+                                ..Default::default()
                             });
                         }
                     }
@@ -178,8 +200,80 @@ impl AttrScan {
                 _ => {}
             }
         }
+        // MATERIAL_DESIGNATION -> REPRESENTATION ->
+        // PROPERTY_DEFINITION_REPRESENTATION -> PROPERTY_DEFINITION -> PDS/PD.
+        // The scan stores the final PD so the CAF pass can use its STEP label
+        // binder after geometry transfer.
+        for material in &mut scan.materials {
+            let reps: Vec<usize> = records.iter().filter_map(|(&rid, rec)| {
+                (rec.type_name.eq_ignore_ascii_case("REPRESENTATION")
+                    && list(rec.args.get(1)).contains(&material.id)).then_some(rid)
+            }).collect();
+            for rep in &reps {
+                let Some(rep_rec) = records.get(rep) else { continue };
+                for item_id in list(rep_rec.args.get(1)) {
+                    let Some(item) = records.get(&item_id) else { continue };
+                    if item.type_name.eq_ignore_ascii_case("MEASURE_REPRESENTATION_ITEM")
+                        && req(item.args.first()).eq_ignore_ascii_case("density")
+                    {
+                        if let Some(value) = item.args.get(1).and_then(|raw| parse_measure_value(raw)) {
+                            material.density = value;
+                            material.dens_name = Some("density".into());
+                            material.dens_val_type = Some("DENSITY_MEASURE".into());
+                        }
+                    }
+                }
+            }
+            if material.target_definition.is_some() {
+                continue;
+            }
+            'reps: for rep in reps {
+                for rec in records.values().filter(|r| r.type_name.eq_ignore_ascii_case("PROPERTY_DEFINITION_REPRESENTATION")) {
+                    if rec.args.get(1).and_then(|a| parse_ref(a)) != Some(rep) {
+                        continue;
+                    }
+                    let Some(pd_id) = rec.args.first().and_then(|a| parse_ref(a)) else { continue };
+                    let Some(pd_rec) = records.get(&pd_id) else { continue };
+                    if !pd_rec.type_name.eq_ignore_ascii_case("PROPERTY_DEFINITION") {
+                        continue;
+                    }
+                    material.target_definition = pd_rec.args.get(2)
+                        .and_then(|a| parse_ref(a))
+                        .and_then(|target| product_definition_target(records, target));
+                    if material.target_definition.is_some() {
+                        break 'reps;
+                    }
+                }
+            }
+        }
+        let designation_ids: std::collections::HashSet<usize> = records.iter()
+            .filter_map(|(&id, rec)| rec.type_name.eq_ignore_ascii_case("MATERIAL_DESIGNATION").then_some(id))
+            .collect();
+        let designation_targets: std::collections::HashSet<usize> = scan.materials.iter()
+            .filter(|m| designation_ids.contains(&m.id))
+            .filter_map(|m| m.target_definition)
+            .collect();
+        scan.materials.retain(|m| designation_ids.contains(&m.id)
+            || !m.target_definition.is_some_and(|target| designation_targets.contains(&target)));
         scan
     }
+}
+
+fn product_definition_target(records: &HashMap<usize, Record>, target: usize) -> Option<usize> {
+    let rec = records.get(&target)?;
+    if rec.type_name.eq_ignore_ascii_case("PRODUCT_DEFINITION_SHAPE") {
+        rec.args.get(2).and_then(|a| parse_ref(a))
+    } else if rec.type_name.eq_ignore_ascii_case("PRODUCT_DEFINITION") {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+fn parse_measure_value(raw: &str) -> Option<f64> {
+    let open = raw.find('(')?;
+    let close = raw.rfind(')')?;
+    raw.get(open + 1..close)?.trim().parse().ok()
 }
 
 fn req(arg: Option<&String>) -> String {
