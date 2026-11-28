@@ -24,6 +24,11 @@ pub fn write_step_assembly_file(path: &str, a: &StepAssembly) -> std::io::Result
 pub struct AssemblyOccurrence {
     pub name: String,
     pub trsf: Option<GpTrsf>,
+    /// Optional instance-level NAUO name; defaults to the referenced product.
+    pub instance_name: Option<String>,
+    /// Source NEXT_ASSEMBLY_USAGE_OCCURRENCE id on read; absent for caller-built
+    /// assembly descriptions.
+    pub source_id: Option<usize>,
 }
 
 impl AssemblyOccurrence {
@@ -32,6 +37,8 @@ impl AssemblyOccurrence {
         Self {
             name: name.into(),
             trsf: None,
+            instance_name: None,
+            source_id: None,
         }
     }
 
@@ -40,6 +47,8 @@ impl AssemblyOccurrence {
         Self {
             name: name.into(),
             trsf: Some(trsf),
+            instance_name: None,
+            source_id: None,
         }
     }
 }
@@ -75,6 +84,21 @@ pub struct StepAssembly {
 /// assembly `name` or a key of `products`; unknown names return an error.
 pub fn write_step_assembly(a: &StepAssembly) -> Result<String, String> {
     write_assembly_inner(a, false, false)
+}
+
+/// Internal CAF-writer variant which also returns NAUO entity ids in the same
+/// order as the flattened `children` occurrence sequence.
+pub(crate) fn write_step_assembly_with_occurrence_ids(
+    a: &StepAssembly,
+) -> Result<(String, Vec<usize>), String> {
+    super::super::transfer::write_assembly_inner_with_occurrences(a, false, false)
+}
+
+/// Internal CAF variant returning representation item ids for subshape styles.
+pub(crate) fn write_step_assembly_with_occurrence_ids_and_items(
+    a: &StepAssembly,
+) -> Result<(String, Vec<usize>, std::collections::HashMap<occt_topo::topo_tools::ShapeMapKey, usize>), String> {
+    super::super::transfer::write_assembly_inner_with_occurrences_and_items(a, false, false)
 }
 
 /// Serialize an assembly with B-spline output for non-analytic part geometry.

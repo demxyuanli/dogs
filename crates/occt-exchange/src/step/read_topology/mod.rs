@@ -5,6 +5,7 @@
 //! - `shape_fix_face_perform` - `ShapeFix_Face::Perform` second-part loop and the
 //!   `TopoDS_Iterator` helpers it uses.
 //! - `step_to_geom_bspline` - `StepToGeom::MakeBSplineCurveCommon` and its 2D arm.
+//! - `phase_stats` - `RECORD_PHASE` item / loop / edge counters (diagnostic only).
 //! - `resolver_context` - caches, warnings and the `ShapeFix_Shape` heal context.
 //! - `translate_tool` - the entity-type dispatch and `TranslateVertex`.
 //! - `translate_edge` - `TranslateEdge`.
@@ -30,6 +31,7 @@ use super::*;
 use occt_topo::shape_fix_compose_shell::ReShape;
 
 mod geometric_tool;
+mod phase_stats;
 mod resolver_context;
 mod shape_fix_face_perform;
 mod step_to_geom_bspline;
@@ -52,3 +54,5 @@ mod translate_tool;
 // through `use super::*`.
 use shape_fix_face_perform::*;
 use step_to_geom_bspline::*;
+pub(in crate::step) use phase_stats::*;
+pub(in crate::step) use translate_face::{dump_face_time, face_time_since, face_time_snapshot};

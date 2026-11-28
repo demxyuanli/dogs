@@ -3,19 +3,23 @@ use super::*;
 
 impl<'a> Resolver<'a> {
     pub(in crate::step) fn resolve_loop(&self, rec: &'a Record) -> Result<TopoShape, String> {
+        let phase = phase_on();
         let items = parse_ref_list(&rec.args[1]);
         // `StepToTopoDS_TranslateEdgeLoop.cxx:288-403` and `:405-491` bind
         // (confuse) the loop's vertices before the oriented edges are mapped, so a
         // loop whose edges reference distinct `VERTEX_POINT` entities at the same
         // point — or adjacent edges that share no vertex at all — still comes out
         // connected.
+        let t_bind = phase.then(std::time::Instant::now);
         self.bind_edge_loop_vertices(&items);
+        add(PhaseKind::LoopBind, t_bind);
         let mut edges = Vec::with_capacity(items.len());
         // `cxx:219` starts `done = true`; a failed edge with unequal vertices
         // leaves `done = false` (`cxx:806-810`) and the wire is rejected at
         // `cxx:832-835`. Equal start/end recovers `done = true` and skips
         // (`cxx:817-826`) — sphere poles / cone apex with null EdgeGeometry.
         let mut done = true;
+        let t_edges = phase.then(std::time::Instant::now);
         for &it in &items {
             match self.resolve_shape(it) {
                 Ok(s) if s.is_edge() => {
@@ -48,6 +52,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+        add(PhaseKind::LoopEdges, t_edges);
         if !done {
             // `cxx:832-835`.
             self.warn("FAIL:At least one edge failed : wire not done".into());
@@ -56,9 +61,11 @@ impl<'a> Resolver<'a> {
         // Keep EDGE_LOOP order for seam SelectForwardSeam (`TranslateEdgeLoop`
         // iterates OrientedEdges in list order; last UpdateEdge wins). Reorder
         // for connectivity after pcurve association in `resolve_face`.
+        let t_wire = phase.then(std::time::Instant::now);
         let wire = self.b.make_wire(&edges).0;
         // `StepToTopoDS_TranslateEdgeLoop.cxx:837`: `W.Closed(BRep_Tool::IsClosed(W))`.
         wire.set_closed(occt_topo::brep_tool::BRepTool::is_closed(&wire));
+        add(PhaseKind::LoopWire, t_wire);
         Ok(wire)
     }
 
@@ -194,7 +201,7 @@ impl<'a> Resolver<'a> {
             if Arc::ptr_eq(&v1.tshape, &v2.tshape) {
                 continue;
             }
-            if point_of(&v1).distance(&point_of(&v2)) <= self.precision {
+            if point_of(&v1).distance(&point_of(&v2)) <= self.precision() {
                 // `cxx:466-477`.
                 if !self.shape_cache.borrow().contains_key(&ec1_id) {
                     if trace {

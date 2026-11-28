@@ -11,7 +11,7 @@ impl<'a> Resolver<'a> {
         shape_fix_parameters.tolerance_3d = precision;
         Self {
             records,
-            precision,
+            file_precision: precision,
             // `ResetUnits` (`ActorRead.cxx:2397-2403`): factors start at 1; per-rep
             // `PrepareUnits` / `prepare_units_for_rep` switches ContextOfItems GUAC
             // (no invented file-wide GUAC bake-in).
@@ -53,7 +53,7 @@ impl<'a> Resolver<'a> {
     pub(in crate::step) fn length_factor_of(&self) -> f64 {
         self.units_override
             .borrow()
-            .map(|(l, _)| l)
+            .map(|(l, _, _)| l)
             .unwrap_or(self.length_factor)
     }
 
@@ -61,11 +61,47 @@ impl<'a> Resolver<'a> {
     pub(in crate::step) fn plane_angle_factor_of(&self) -> f64 {
         self.units_override
             .borrow()
-            .map(|(_, a)| a)
+            .map(|(_, a, _)| a)
             .unwrap_or(self.plane_angle_factor)
     }
 
-    /// `PrepareUnits` switch for one representation context (`cxx:1536-1539`).
+    /// `STEPControl_ActorRead::myPrecision`: the representation being
+    /// transferred's own `PrepareUnits` latch
+    /// (`STEPControl_ActorRead.cxx:2370-2384`), else the file-wide seed.
+    ///
+    /// OCCT keeps one `myPrecision` member on the actor and rewrites it on
+    /// every `PrepareUnits` (`cxx:2371-2384`), i.e. once per representation
+    /// (`cxx:1014`). `TransferShape` reads it right after that
+    /// (`cxx:1145`, `:1938`, `:2147`), so a part of an assembly is healed at
+    /// *its* representation's uncertainty (end4.stp: `0.0508` on the part
+    /// contexts vs `2.E-005` on the top-level assembly), not at the root's.
+    pub(in crate::step) fn precision(&self) -> f64 {
+        self.units_override
+            .borrow()
+            .map(|(_, _, p)| p)
+            .unwrap_or(self.file_precision)
+    }
+
+    /// `ShapeFix_Shape` parameters for the representation being transferred:
+    /// the DE bag seed with `Tolerance3d` / `MaxTolerance3d` replaced by what
+    /// `XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", myPrecision)`
+    /// (`ActorRead.cxx:1145`, `:1938`, `:2147`) hands `ProcessShape`, and
+    /// `myMaxTol = max(myPrecision, read.maxprecision.val)` (`cxx:2384`).
+    pub(in crate::step) fn heal_parameters(&self) -> occt_topo::shhealing::ShapeFixParameters {
+        let mut p = self.shape_fix_parameters.clone();
+        p.tolerance_3d = self.precision();
+        p.max_tolerance_3d = self.shape_fix_parameters.max_tolerance_3d.max(p.tolerance_3d);
+        if std::env::var_os("ZZ_HEAL").is_some() {
+            eprintln!(
+                "ZZ_HEAL tol3d={:.9e} maxtol3d={:.9e}",
+                p.tolerance_3d, p.max_tolerance_3d
+            );
+        }
+        p
+    }
+
+    /// `PrepareUnits` switch for one representation context
+    /// (`STEPControl_ActorRead.cxx:2286-2384`, called at `cxx:1014`).
     pub(in crate::step) fn prepare_units_for_rep(&self, rep_id: usize) {
         use crate::step::construct::{context_has_guac, UnitContext};
         use crate::step::dim_tol::parse_util::opt_ref;
@@ -79,16 +115,30 @@ impl<'a> Resolver<'a> {
         let Some(ctx_rec) = self.records.get(&ctx_fid) else {
             return;
         };
-        if !context_has_guac(ctx_rec) {
-            return;
-        }
         let mut my_unit = UnitContext::default();
-        let cascade = 1.0_f64;
-        if my_unit.compute_factors_context(self.records, ctx_fid, cascade) != 0 {
-            return;
+        let mut factors: Option<(f64, f64)> = None;
+        if context_has_guac(ctx_rec) {
+            let cascade = 1.0_f64;
+            if my_unit.compute_factors_context(self.records, ctx_fid, cascade) != 0 {
+                return;
+            }
+            factors = Some((my_unit.length_factor(), my_unit.plane_angle_factor()));
         }
+        // `cxx:2361-2384`: `myPrecision` is latched whether or not the context
+        // carries a GUAC; without a length uncertainty the actor falls back to
+        // `read.precision.val` (`cxx:2378-2383`).
+        let _ = my_unit.compute_tolerance(self.records, ctx_fid);
+        let precision = if crate::step::transfer::units::READ_PRECISION_MODE == 1 {
+            crate::step::transfer::units::READ_PRECISION_VAL
+        } else if my_unit.has_uncertainty() {
+            my_unit.uncertainty() * my_unit.length_factor()
+        } else {
+            crate::step::transfer::units::READ_PRECISION_VAL
+        };
+        let (length_factor, plane_angle_factor) = factors
+            .unwrap_or((self.length_factor, self.plane_angle_factor));
         *self.units_override.borrow_mut() =
-            Some((my_unit.length_factor(), my_unit.plane_angle_factor()));
+            Some((length_factor, plane_angle_factor, precision));
     }
 
     pub(in crate::step) fn clear_units_override(&self) {
@@ -142,8 +192,17 @@ impl<'a> Resolver<'a> {
             // `nbTPitems = TP->NbMapped()` is read before the root transfers
             // (`STEPControl_ActorRead.cxx:1785`, `:2106`); the heal's items are
             // whatever the pass adds to the binder map.
+            let t_base = std::time::Instant::now();
             let baseline: std::collections::HashSet<usize> =
                 self.shape_cache.borrow().keys().copied().collect();
+            if phase_on() {
+                eprintln!(
+                    "PHASE heal-open item#{} baseline={:.3}s cache={}",
+                    current_item(),
+                    t_base.elapsed().as_secs_f64(),
+                    baseline.len()
+                );
+            }
             self.heal_context.borrow_mut().push(ctx.clone());
             self.heal_baseline.borrow_mut().push(baseline);
             Some(ctx)
@@ -166,8 +225,8 @@ impl<'a> Resolver<'a> {
         owned: &Option<occt_topo::shape_fix_compose_shell::SharedReShape>,
         shape: TopoShape,
     ) -> TopoShape {
-        let modes =
-            occt_topo::shhealing::ShapeFixShapeModes::from_parameters(&self.shape_fix_parameters);
+        let params = self.heal_parameters();
+        let modes = occt_topo::shhealing::ShapeFixShapeModes::from_parameters(&params);
         let baseline = if owned.is_some() {
             self.heal_baseline.borrow().last().cloned()
         } else {
@@ -176,31 +235,39 @@ impl<'a> Resolver<'a> {
         match self.pop_heal_context(owned) {
             // cxx:257: myResult = Context()->Apply(S)
             Some(mut ctx) => {
-                let phase = std::env::var_os("RECORD_PHASE").is_some();
-                let t0 = std::time::Instant::now();
+                let phase = phase_on();
+                let t_all = std::time::Instant::now();
                 let mut result = ctx.apply(&shape);
+                let d_apply1 = t_all.elapsed().as_secs_f64();
+                let t_vpos = std::time::Instant::now();
                 if modes.need_fix_vertex_position() {
                     occt_topo::shhealing::fix_vertex_position(
                         &mut result,
-                        self.shape_fix_parameters.tolerance_3d,
+                        params.tolerance_3d,
                         &mut ctx,
                     );
                 }
+                let d_vpos = t_vpos.elapsed().as_secs_f64();
                 // cxx:259-261 `NeedFix(myFixSameParameterMode)`:
                 // `ShapeFix_Shape::SameParameter(shape, false, ...)`
                 // (`cxx:307-311`) is `ShapeFix::SameParameter(sh, enforce, 0.0)`.
+                let t_same = std::time::Instant::now();
                 if modes.need_fix_same_parameter() {
                     occt_topo::shhealing::shape_fix_same_parameter(&result, false, 0.0);
                 }
+                let d_same = t_same.elapsed().as_secs_f64();
                 // cxx:267-291 `NeedFix(myFixVertexTolMode)`.
+                let t_vtol = std::time::Instant::now();
                 if modes.need_fix_vertex_tol() {
                     occt_topo::shhealing::fix_vertex_tolerances_after_same_parameter(
                         &result, &mut ctx,
                     );
                 }
+                let d_vtol = t_vtol.elapsed().as_secs_f64();
                 // cxx:294.
+                let t_apply2 = std::time::Instant::now();
                 result = ctx.apply(&result);
-                let t_tail = t0.elapsed().as_secs_f64();
+                let d_apply2 = t_apply2.elapsed().as_secs_f64();
                 // `ShapeProcess_OperLibrary`'s `fixshape` arm ends with
                 // `ctx->RecordModification(sfs->Context(), msg);
                 // ctx->SetResult(result);` (`ShapeProcess_OperLibrary.cxx:891-897`),
@@ -209,14 +276,23 @@ impl<'a> Resolver<'a> {
                 // nbTPitems)` (`STEPControl_ActorRead.cxx:1941-1942`): the
                 // heal's substitutions are replayed onto the transfer binders,
                 // i.e. onto `shape_cache`.
+                let t_record = std::time::Instant::now();
                 let map = occt_topo::shape_process::record_modification(&shape, &result, &mut ctx);
-                let t_rec = t0.elapsed().as_secs_f64();
+                let d_record = t_record.elapsed().as_secs_f64();
+                let t_merge = std::time::Instant::now();
                 self.merge_transfer_info(&map, baseline.as_ref());
-                if phase && t0.elapsed().as_secs_f64() > 0.02 {
+                if phase {
                     eprintln!(
-                        "PHASE heal-close tail={t_tail:.3}s record={:.3}s merge={:.3}s map={} cache={}",
-                        t_rec - t_tail,
-                        t0.elapsed().as_secs_f64() - t_rec,
+                        "PHASE heal item#{} apply1={:.3}s vpos={:.3}s same={:.3}s vtol={:.3}s apply2={:.3}s record={:.3}s merge={:.3}s total={:.3}s map={} cache={}",
+                        current_item(),
+                        d_apply1,
+                        d_vpos,
+                        d_same,
+                        d_vtol,
+                        d_apply2,
+                        d_record,
+                        t_merge.elapsed().as_secs_f64(),
+                        t_all.elapsed().as_secs_f64(),
                         map.len(),
                         self.shape_cache.borrow().len()
                     );

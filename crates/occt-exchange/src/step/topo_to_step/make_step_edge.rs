@@ -184,7 +184,10 @@ fn emit_edge_curve_geom(
     if BRepTool::is_degenerated(edge) {
         return None;
     }
-    if let Some(curve) = BRepTool::edge_curve(edge) {
+    // `MakeStepEdge.cxx:191-198`: `BRepAdaptor_Curve(aEdge)` then
+    // `C = CA.Curve().Curve()` + `C->Transform(CA.Trsf())` — the 3D curve is
+    // written with the edge placement applied.
+    if let Some(curve) = BRepTool::edge_curve_world(edge) {
         let mk = MakeCurve::from_curve(curve.as_ref(), factors);
         return mk.value();
     }
@@ -203,7 +206,10 @@ fn emit_curve_from_pcurve(
 
     const NBPT: usize = 21;
     let face = a_tool.current_face()?;
-    let surf = BRepTool::face_surface(face)?;
+    // `MakeStepEdge.cxx:275`: the sampled 3D points come from
+    // `CA.Value(U)` on `BRepAdaptor_Curve(aEdge)`, i.e. placed coordinates,
+    // so the pcurve is evaluated on the placed surface.
+    let surf = BRepTool::face_surface_world(face)?;
     let (c2d, u1, u2) = curve_on_surface_oriented(edge, face, false)?;
     if surf.gp_pln().is_some() && c2d.gp_lin2d().is_some() {
         let p1 = {

@@ -6,6 +6,7 @@ use occt_topo::abs::{Orientation, ShapeType};
 use occt_topo::brep_tool::BRepTool;
 use occt_topo::shape::{Edge, TopoShape, Wire};
 use occt_topo::topo_tools::{edge_vertices, edges_of_wire, is_same};
+use occt_topo::brep_tools_wire_explorer::WireExplorer;
 
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
@@ -81,11 +82,64 @@ impl MakeStepWire {
             return;
         }
 
-        // `cxx:96-162` FacetedContext -> POLY_LOOP is not ported; the faceted
-        // writer never routes a wire through here.
         if a_tool.faceted() {
-            self.error = MakeWireError::WireOther;
-            self.root.done = false;
+            // `TopoDSToStep_MakeStepWire.cxx:96-162`: PolyLoop. Walk in the
+            // current face so seam and reversed edge occurrences follow the
+            // face's connected wire order, then write each edge's start point.
+            let mut polygon = Vec::new();
+            let mut explorer = if let Some(face) = a_tool.current_face() {
+                WireExplorer::of_wire_on_face(a_wire, face)
+            } else {
+                WireExplorer::of_wire(a_wire)
+            };
+            while explorer.more() {
+                let Some(edge) = explorer.current_edge() else {
+                    self.error = MakeWireError::WireOther;
+                    self.root.done = false;
+                    return;
+                };
+                let (mut v1, _) = edge_vertices(&edge);
+                if edge.0.orientation() != Orientation::Forward {
+                    let (_, v2) = edge_vertices(&edge);
+                    v1 = v2;
+                }
+                let Some(vertex) = v1 else {
+                    self.error = MakeWireError::WireOther;
+                    self.root.done = false;
+                    return;
+                };
+                let mut mk_vertex = MakeStepVertex::new();
+                mk_vertex.init(&vertex, a_tool, fp, factors, write_nonmanifold);
+                let point = mk_vertex
+                    .value()
+                    .and_then(|vp| vp.refs.first().cloned());
+                let Some(point) = point.filter(|_| mk_vertex.is_done()) else {
+                    if let Some(b) = result_from_shape(fp, &vertex.0) {
+                        b.add_warning(" a Vertex Point not mapped");
+                    }
+                    self.error = MakeWireError::WireOther;
+                    self.root.done = false;
+                    return;
+                };
+                polygon.push(point);
+                explorer.next();
+            }
+
+            if polygon.len() < 3 {
+                if let Some(b) = result_from_shape(fp, &a_wire.0) {
+                    b.add_warning(" PolyLoop: Wire has less than 3 points");
+                }
+                self.error = MakeWireError::WireOther;
+                self.root.done = false;
+                return;
+            }
+            let mut item = StepGeomItem::new("POLY_LOOP");
+            item.refs = polygon;
+            let item = Arc::new(item);
+            a_tool.bind(&a_wire.0, item.clone());
+            self.error = MakeWireError::WireDone;
+            self.root.done = true;
+            self.result = Some(item);
             return;
         }
 

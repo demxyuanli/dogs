@@ -296,11 +296,20 @@ impl<'a> Resolver<'a> {
                             &mut trim1,
                             &mut trim2,
                         );
+                    } else if basis.is_closed() {
+                        // `StepToGeom.cxx:2466-2477`: a closed non-periodic
+                        // curve still spans a closed parameter loop. Extend
+                        // one endpoint by the curve's full parameter range so
+                        // SetTrim does not receive the degenerate pair.
+                        if (trim1 - cf).abs() < occt_core::precision::PCONFUSION {
+                            trim2 += cl;
+                        } else {
+                            trim1 -= cl;
+                        }
                     } else {
-                        // `cxx:2466-2480`: the closed (non-periodic) basis arm is
-                        // UNPORTED — the `Curve` trait exposes no `IsClosed`, so the
-                        // null-result branch OCCT takes otherwise is returned here.
-                        return Err(format!("TRIMMED_CURVE: degenerate trim on closed basis (#{id})"));
+                        // `StepToGeom.cxx:2478-2480`: null result for an open
+                        // non-periodic basis with coincident trims.
+                        return Err(format!("TRIMMED_CURVE: degenerate trim on open basis (#{id})"));
                     }
                 }
                 // `cxx:2486-2493`: `SenseAgreement` selects argument order; both

@@ -5,13 +5,21 @@ use std::sync::Arc;
 
 use occt_topo::brep_tool::BRepTool;
 use occt_topo::shape::{Edge, Face, Shell, TopoShape, Vertex, Wire};
-use occt_topo::topo_tools::is_same;
+use occt_topo::topo_tools::{shape_map_key, ShapeMapKey};
 
 use crate::step::control::actor_write::helpers::StepGeomItem;
 
 /// `TopoDSToStep_Tool` — shape -> STEP item map + current context.
+///
+/// The map is `NCollection_DataMap<TopoDS_Shape, ..., TopTools_ShapeMapHasher>`
+/// (`TopoDSToStep_Tool.hxx:106-107`), so the key is `TopoDS_Shape::IsSame`:
+/// the `TShape` together with the `TopLoc_Location`, orientation ignored
+/// (`TopTools_ShapeMapHasher.hxx:35-52`). A `TShape` that appears at two
+/// locations is therefore two entries, which is exactly how a located solid
+/// (an ASCII BREP whose shell repeats the same faces under a translation)
+/// reaches the file as two sets of entities.
 pub struct Tool {
-    map: HashMap<usize, (TopoShape, Arc<StepGeomItem>)>,
+    map: HashMap<ShapeMapKey, (TopoShape, Arc<StepGeomItem>)>,
     faceted_context: bool,
     lowest_tol: f64,
     reversed_surface: bool,
@@ -54,27 +62,17 @@ impl Tool {
 
     /// `IsBound` (`cxx:60-63`).
     pub fn is_bound(&self, s: &TopoShape) -> bool {
-        self.map.contains_key(&key(s))
-            || self
-                .map
-                .values()
-                .any(|(old, _)| is_same(old, s))
+        self.map.contains_key(&shape_map_key(s))
     }
 
     /// `Bind` (`cxx:67-71`).
     pub fn bind(&mut self, s: &TopoShape, t: Arc<StepGeomItem>) {
-        self.map.insert(key(s), (s.clone(), t));
+        self.map.insert(shape_map_key(s), (s.clone(), t));
     }
 
     /// `Find` (`cxx:75-78`).
     pub fn find(&self, s: &TopoShape) -> Option<Arc<StepGeomItem>> {
-        if let Some((_, t)) = self.map.get(&key(s)) {
-            return Some(t.clone());
-        }
-        self.map
-            .values()
-            .find(|(old, _)| is_same(old, s))
-            .map(|(_, t)| t.clone())
+        self.map.get(&shape_map_key(s)).map(|(_, t)| t.clone())
     }
 
     pub fn faceted(&self) -> bool {
@@ -153,8 +151,4 @@ impl Tool {
     pub fn map_entries(&self) -> impl Iterator<Item = (&TopoShape, &Arc<StepGeomItem>)> {
         self.map.values().map(|(s, t)| (s, t))
     }
-}
-
-fn key(s: &TopoShape) -> usize {
-    std::sync::Arc::as_ptr(&s.tshape) as usize
 }

@@ -57,6 +57,8 @@ impl<'a> Resolver<'a> {
         } else {
             (end_ref, start_ref)
         };
+        let phase = phase_on();
+        let t_vert = phase.then(std::time::Instant::now);
         let v1 = self.resolve_shape(first_ref)?;
         let v2_shape = self.resolve_shape(last_ref)?;
         if !v1.is_vertex() || !v2_shape.is_vertex() {
@@ -71,8 +73,10 @@ impl<'a> Resolver<'a> {
             v1.0.set_orientation(Orientation::Forward);
             v2.0.set_orientation(Orientation::Reversed);
         }
+        add(PhaseKind::EdgeVert, t_vert);
 
         // `cxx:333-353`: Pcurve-only / SurfaceCurve unwrap / bare 3D curve.
+        let t_curve = phase.then(std::time::Instant::now);
         let curve_rec = self.record(curve_ref)?;
         let e = match curve_rec.type_name.as_str() {
             "PCURVE" => {
@@ -94,6 +98,7 @@ impl<'a> Resolver<'a> {
                     let _ = self.resolve_curve(curve_ref)?;
                 }
                 let curve = self.resolve_curve(curve_ref)?;
+                add(PhaseKind::EdgeCurve, t_curve);
                 // `MakeFromCurve3D` (`TranslateEdge.cxx:433-441`): the projection
                 // points are the two endpoint vertices; when the two translated
                 // vertices are the same `TopoDS_Shape` (`V1.IsSame(V2)`),
@@ -108,6 +113,7 @@ impl<'a> Resolver<'a> {
                     p1 = GeometryRegistry::global().vertex_point(&raw1);
                     p2 = GeometryRegistry::global().vertex_point(&raw2);
                 }
+                let t_proj = phase.then(std::time::Instant::now);
                 let (curve, first, last) = edge_from_curve3d(curve, &p1, &p2);
                 // `MakeFromCurve3D` (`TranslateEdge.cxx:452-455`): distance at
                 // projected params after `UpdateParam3d` (and any displaced-Line
@@ -120,6 +126,7 @@ impl<'a> Resolver<'a> {
                 let t2 = occt_topo::brep_tool::BRepTool::vertex_tolerance(&v2).max(1.000001 * temp2);
                 v1.set_tolerance(t1);
                 v2.set_tolerance(t2);
+                add(PhaseKind::EdgeProj, t_proj);
 
                 // `TP->AddFail` / `TP->AddWarning` (`TranslateEdge.cxx:68-117`).
                 let mut fail = |msg: String| self.warn(format!("FAIL:{msg}"));
@@ -127,7 +134,8 @@ impl<'a> Resolver<'a> {
                 let mut bind_vend = |vend: usize, shape: &TopoShape| {
                     self.vertex_bind.borrow_mut().insert(vend, shape.clone());
                 };
-                match make_from_curve3d_make_edge(
+                let t_make = phase.then(std::time::Instant::now);
+                let made = make_from_curve3d_make_edge(
                     &self.b,
                     curve,
                     &v1,
@@ -138,7 +146,9 @@ impl<'a> Resolver<'a> {
                     &mut bind_vend,
                     &mut fail,
                     &mut warn,
-                ) {
+                );
+                add(PhaseKind::EdgeMake, t_make);
+                match made {
                     MakeFromCurve3dEdge::Edge(e) => e,
                     MakeFromCurve3dEdge::NullSkipped => {
                         return Err("EDGE_CURVE: NULL EDGE, SKIPPED".into());

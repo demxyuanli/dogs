@@ -67,7 +67,9 @@ impl MakeStepVertex {
             return;
         }
 
-        let p = BRepTool::vertex_point(a_vertex);
+        // `MakeStepVertex.cxx:89`: `BRep_Tool::Pnt(aVertex)` — the single-argument
+        // overload (`BRep_Tool.cxx:1332`) applies the vertex location.
+        let p = BRepTool::vertex_point_world(a_vertex);
         let mk_point = MakeCartesianPoint::from_point_factors(&p, factors);
         let Some(gpms) = mk_point.value() else {
             self.error = MakeVertexError::VertexOther;

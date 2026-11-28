@@ -172,10 +172,11 @@ pub fn read_step_assembly(content: &str) -> Result<StepAssembly, String> {
         // cxx:2489 / :2527); non-identity IDT/CTO becomes `Some(trsf)`.
         let trsf = crate::step::read_assembly::nauo_target(&resolver, &index, &records, nauo_id)
             .and_then(|(_, _, t)| t);
-        let occ = match trsf {
+        let mut occ = match trsf {
             Some(t) => crate::step::AssemblyOccurrence::placed(cn.clone(), t),
             None => crate::step::AssemblyOccurrence::new(cn.clone()),
         };
+        occ.source_id = Some(nauo_id);
         if let Some(entry) = children.iter_mut().find(|(p, _)| p == pn) {
             entry.1.push(occ);
         } else {

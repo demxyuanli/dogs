@@ -116,7 +116,11 @@ impl MakeStepFace {
             return;
         }
 
-        let Some(surf) = BRepTool::face_surface(&forward_face) else {
+        // `MakeStepFace.cxx:167`: `BRep_Tool::Surface(ForwardFace)` — the
+        // single-argument overload (`BRep_Tool.cxx:123-140`) transforms a copy
+        // by `F.Location() * TF->Location()`, so a located face is written at
+        // its placed coordinates.
+        let Some(surf) = BRepTool::face_surface_world(&forward_face) else {
             if let Some(b) = result_from_shape(fp, &a_face.0) {
                 b.add_warning(" Face without geometry not mapped");
             }
@@ -335,7 +339,9 @@ fn attach_pcurves(
             continue;
         }
         // `MakeStepFace.cxx:370-408`: trim/convert then `RadianToDegree`.
-        let Some(surf) = BRepTool::face_surface(forward_face) else {
+        // `MakeStepFace.cxx:167` obtained the emitted surface with the
+        // location applied, so the pcurve is prepared against that surface.
+        let Some(surf) = BRepTool::face_surface_world(forward_face) else {
             continue;
         };
         let c2d = prepare_pcurve_for_step(c2d, surf.as_ref(), cf, cl);

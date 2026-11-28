@@ -32,15 +32,87 @@ pub(in crate::step) struct SsrComposer<'a, 'r> {
     names: RefCell<HashMap<usize, String>>,
     cache: RefCell<HashMap<usize, Option<TopoShape>>>,
     in_progress: RefCell<HashSet<usize>>,
+    relations: RelationIndex,
 }
+
+/// `Interface_Graph::Sharings(theRep)` restricted to the relationship entities
+/// `TransferRelatedSRR` walks (`cxx:2679-2729`). OCCT builds the graph once per
+/// work session and queries it per representation; the port's records live in a
+/// map, so the same index is built in entity order and each `Vec` comes out
+/// sorted by entity number, which is the order `aGraph.Sharings` walks.
+pub(in crate::step) struct RelationIndex {
+    by_rep: HashMap<usize, Vec<(usize, &'static str)>>,
+    read_cgrr: bool,
+}
+
+impl RelationIndex {
+    fn new(records: &HashMap<usize, Record>, read_cgrr: bool) -> Self {
+        let mut by_rep: HashMap<usize, Vec<(usize, &'static str)>> = HashMap::new();
+        let mut ids: Vec<usize> = records.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let Some(r) = records.get(&id) else { continue };
+            let ty = r.type_name.as_str();
+            let kind = if ty == "SHAPE_REPRESENTATION_RELATIONSHIP"
+                || ty == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+            {
+                "srr"
+            } else if ty == "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" {
+                "mdadr"
+            } else if read_cgrr && ty == "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP" {
+                "cgrr"
+            } else {
+                continue;
+            };
+            let rep1 = r.args.get(2).and_then(|a| parse_ref(a));
+            let rep2 = r.args.get(3).and_then(|a| parse_ref(a));
+            let mut hit = |rep: usize| by_rep.entry(rep).or_default().push((id, kind));
+            match (rep1, rep2) {
+                // One relation carries one entry per representation
+                // (`rep1 == rep2` is a single sharing, not two).
+                (Some(a), Some(b)) if a == b => hit(a),
+                (a, b) => {
+                    if let Some(a) = a {
+                        hit(a);
+                    }
+                    if let Some(b) = b {
+                        hit(b);
+                    }
+                }
+            }
+        }
+        Self { by_rep, read_cgrr }
+    }
+
+    fn relations(&self, rep_id: usize) -> &[(usize, &'static str)] {
+        self.by_rep.get(&rep_id).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
 impl<'a, 'r> SsrComposer<'a, 'r> {
     pub(in crate::step) fn new(resolver: &'a Resolver<'r>, records: &'a HashMap<usize, Record>) -> Self {
+        // Ensure the static exists when the controller was never built, then
+        // index once with the flag `TransferRelatedSRR` reads per call
+        // (`DESTEP_Parameters.hxx`, `read.step.constructivegeom.relationship`).
+        let _ = crate::if_select::interface::Static::init(
+            "read.step.constructivegeom.relationship",
+            crate::if_select::interface::StaticKind::Enum,
+            "OFF",
+        );
+        let read_cgrr = crate::if_select::interface::Static::cval(
+            "read.step.constructivegeom.relationship",
+        )
+        .eq_ignore_ascii_case("ON")
+            || crate::if_select::interface::Static::ival(
+                "read.step.constructivegeom.relationship",
+            ) == 1;
         Self {
             resolver,
             records,
             names: RefCell::new(HashMap::new()),
             cache: RefCell::new(HashMap::new()),
             in_progress: RefCell::new(HashSet::new()),
+            relations: RelationIndex::new(records, read_cgrr),
         }
     }
 
@@ -110,6 +182,19 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
     /// The representation's own items (`TransferEntity`'s `aCund` seed,
     /// `cxx:2048-2056`).
     fn own_shape(&self, rep_id: usize) -> Option<TopoShape> {
+        let t = std::time::Instant::now();
+        let out = self.own_shape_inner(rep_id);
+        if std::env::var_os("DOGS_STEP_TIME").is_some() {
+            eprintln!(
+                "STEP_TIME own_shape#{rep_id} {:.3}s -> {}",
+                t.elapsed().as_secs_f64(),
+                out.is_some()
+            );
+        }
+        out
+    }
+
+    fn own_shape_inner(&self, rep_id: usize) -> Option<TopoShape> {
         match self.resolver.resolve_representation(rep_id) {
             Ok((name, shapes)) => {
                 if occt_topo::debug_flags::zzstep_dbg() {
@@ -137,50 +222,12 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
 
     /// `TransferRelatedSRR` (`cxx:2679-2729`).
     fn transfer_related_srr(&self, rep_id: usize, cund: &mut Vec<TopoShape>) -> Option<TopoShape> {
-        // Ensure constructive-geom static exists when controller was never built.
-        let _ = crate::if_select::interface::Static::init(
-            "read.step.constructivegeom.relationship",
-            crate::if_select::interface::StaticKind::Enum,
-            "OFF",
-        );
-        let read_cgrr = crate::if_select::interface::Static::cval(
-            "read.step.constructivegeom.relationship",
-        )
-        .eq_ignore_ascii_case("ON")
-            || crate::if_select::interface::Static::ival(
-                "read.step.constructivegeom.relationship",
-            ) == 1;
-
         // `aGraph.Sharings(theRep)` walks the graph's entity order; the parsed
-        // records live in a map, so file order is restored by entity number.
-        let mut rel_ids: Vec<(usize, &'static str)> = self
-            .records
-            .iter()
-            .filter_map(|(id, r)| {
-                let ty = r.type_name.as_str();
-                let kind = if ty == "SHAPE_REPRESENTATION_RELATIONSHIP"
-                    || ty == "SHAPE_REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
-                {
-                    "srr"
-                } else if ty == "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" {
-                    "mdadr"
-                } else if read_cgrr && ty == "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP"
-                {
-                    "cgrr"
-                } else {
-                    return None;
-                };
-                let rep1 = r.args.get(2).and_then(|a| parse_ref(a));
-                let rep2 = r.args.get(3).and_then(|a| parse_ref(a));
-                if rep1 == Some(rep_id) || rep2 == Some(rep_id) {
-                    Some((*id, kind))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        rel_ids.sort_unstable_by_key(|(id, _)| *id);
-
+        // records live in a map, so the index was built in entity order and each
+        // entry list is already ascending by entity number.
+        let read_cgrr = self.relations.read_cgrr;
+        let rel_ids = self.relations.relations(rep_id);
+        let t_rel = std::time::Instant::now();
 
         let mut last: Option<TopoShape> = None;
         if occt_topo::debug_flags::zzstep_dbg() {
@@ -189,7 +236,7 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
                 rel_ids.len()
             );
         }
-        for (rel_id, kind) in rel_ids {
+        for &(rel_id, kind) in rel_ids {
             let shape = match kind {
                 "srr" => {
                     let Some(rec) = self.records.get(&rel_id) else {
@@ -219,6 +266,13 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
                 cund.push(shape.clone());
                 last = Some(shape);
             }
+        }
+        if std::env::var_os("DOGS_STEP_TIME").is_some() {
+            eprintln!(
+                "STEP_TIME related_srr#{rep_id} rels={} {:.3}s",
+                rel_ids.len(),
+                t_rel.elapsed().as_secs_f64()
+            );
         }
         last
     }

@@ -388,7 +388,7 @@ pub(in crate::step) fn merge_complex_body(body: &str) -> (String, Vec<String>) {
 }
 
 /// Split the DATA section into `#id=TYPE(...)` records.
-pub(in crate::step) fn parse_records(data: &str) -> Result<HashMap<usize, Record>, String> {
+pub(crate) fn parse_records(data: &str) -> Result<HashMap<usize, Record>, String> {
     let bytes = data.as_bytes();
     let mut records = HashMap::new();
     let mut i = 0;

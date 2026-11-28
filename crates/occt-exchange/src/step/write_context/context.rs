@@ -13,7 +13,7 @@ use crate::step::geom_to_step::{
 use occt_topo::boptools_2d::curve_on_surface_oriented;
 use occt_topo::brep_class3d::outer_shell;
 use occt_topo::iterator::cumulated_children;
-use occt_topo::topo_tools::{explorer_shapes, is_same};
+use occt_topo::topo_tools::{explorer_shapes, is_same, shape_map_key, ShapeMapKey};
 
 use super::surface_params::children_of_type;
 
@@ -54,6 +54,8 @@ pub(crate) struct WriteCtx {
     pub(crate) vertex_ids: HashMap<usize, usize>,
     pub(crate) edge_ids: HashMap<usize, usize>,
     pub(crate) curve_ids: HashMap<usize, usize>,
+    /// Emitted topological item for XCAF subshape presentation styles.
+    pub(crate) shape_item_ids: HashMap<ShapeMapKey, usize>,
     /// Edge TShape key -> `SURFACE_CURVE` / `SEAM_CURVE` entity id (pcurve wrap).
     pub(crate) surf_curve_ids: HashMap<usize, usize>,
     /// `SURFACE_CURVE` id -> 3d curve id + seam flag + filled PCURVE slots.
@@ -127,6 +129,7 @@ impl WriteCtx {
             vertex_ids: HashMap::new(),
             edge_ids: HashMap::new(),
             curve_ids: HashMap::new(),
+            shape_item_ids: HashMap::new(),
             surf_curve_ids: HashMap::new(),
             surf_curve_state: HashMap::new(),
             app_ctx,
@@ -195,18 +198,21 @@ impl WriteCtx {
     pub(crate) fn emit_vertex(&mut self, v: &Vertex) -> usize {
         let key = Arc::as_ptr(&v.0.tshape) as usize;
         if let Some(&id) = self.vertex_ids.get(&key) {
+            self.shape_item_ids.insert(shape_map_key(&v.0), id);
             return id;
         }
         let p = GeometryRegistry::global().vertex_point(&v.0);
         let pid = self.w.add_cartesian_point(&p);
         let id = self.w.emit(format!("VERTEX_POINT('',#{pid})"));
         self.vertex_ids.insert(key, id);
+        self.shape_item_ids.insert(shape_map_key(&v.0), id);
         id
     }
 
     pub(crate) fn emit_edge(&mut self, e: &Edge) -> usize {
         let key = Arc::as_ptr(&e.0.tshape) as usize;
         if let Some(&id) = self.edge_ids.get(&key) {
+            self.shape_item_ids.insert(shape_map_key(&e.0), id);
             return id;
         }
         let (v1, v2) = match edge_vertices(e) {
@@ -265,6 +271,7 @@ impl WriteCtx {
         };
         let id = self.w.emit(format!("EDGE_CURVE('',#{vid1},#{vid2},{geom},.T.)"));
         self.edge_ids.insert(key, id);
+        self.shape_item_ids.insert(shape_map_key(&e.0), id);
         id
     }
 
@@ -487,7 +494,9 @@ impl WriteCtx {
             };
             refs.push(self.w.emit(format!("ORIENTED_EDGE('',*,*,#{edge_id},{occ})")));
         }
-        self.w.emit(format!("EDGE_LOOP('',({}))", join_refs(&refs)))
+        let id = self.w.emit(format!("EDGE_LOOP('',({}))", join_refs(&refs)));
+        self.shape_item_ids.insert(shape_map_key(&w.0), id);
+        id
     }
 
     pub(crate) fn emit_face(&mut self, f: &Face) -> usize {
@@ -531,6 +540,7 @@ impl WriteCtx {
         let af = self
             .w
             .emit(format!("ADVANCED_FACE('',({}),#{surf_ref},{same_sense})", join_refs(&bounds)));
+        self.shape_item_ids.insert(shape_map_key(&f.0), af);
         self.current_face = None;
         af
     }
@@ -840,8 +850,9 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
             }
             refs.push(self.emit_face(&Face(f.clone())));
         }
-        self.w
-            .emit(format!("CLOSED_SHELL('',({}))", join_refs(&refs)))
+        let id = self.w.emit(format!("CLOSED_SHELL('',({}))", join_refs(&refs)));
+        self.shape_item_ids.insert(shape_map_key(&sh.0), id);
+        id
     }
 
     pub(crate) fn emit_solid(&mut self, s: &Solid) -> usize {
@@ -851,11 +862,15 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
         let shells = children_of_type(&s.0, ShapeType::Shell);
         if shells.is_empty() {
             let empty = self.w.emit("CLOSED_SHELL('',())".into());
-            return self.w.emit(format!("MANIFOLD_SOLID_BREP('',#{empty})"));
+            let id = self.w.emit(format!("MANIFOLD_SOLID_BREP('',#{empty})"));
+            self.shape_item_ids.insert(shape_map_key(&s.0), id);
+            return id;
         }
         if shells.len() == 1 {
             let outer = self.emit_shell(&Shell(shells[0].clone()));
-            return self.w.emit(format!("MANIFOLD_SOLID_BREP('',#{outer})"));
+            let id = self.w.emit(format!("MANIFOLD_SOLID_BREP('',#{outer})"));
+            self.shape_item_ids.insert(shape_map_key(&s.0), id);
+            return id;
         }
         let trace = std::env::var("DOGS_WRITE").is_ok();
         if trace {
@@ -913,10 +928,12 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
             }
         }
         let outer = outer_id.unwrap_or_else(|| self.emit_shell(&Shell(shells[0].clone())));
-        self.w.emit(format!(
+        let id = self.w.emit(format!(
             "BREP_WITH_VOIDS('',#{outer},({}))",
             join_refs(&void_ids)
-        ))
+        ));
+        self.shape_item_ids.insert(shape_map_key(&s.0), id);
+        id
     }
 
     /// Emit the shape (or, for a compound, each child) and return the entity
@@ -1077,7 +1094,20 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
         child_rep: usize,
         placement: Option<&occt_core::gp::GpTrsf>,
     ) -> usize {
-        let kn = esc_str(child_name);
+        self.emit_assembly_placement_link_ids(child_name, child_name, relating_pd, related_pd, parent_rep, child_rep, placement).1
+    }
+
+    pub(crate) fn emit_assembly_placement_link_ids(
+        &mut self,
+        occurrence_name: &str,
+        child_name: &str,
+        relating_pd: usize,
+        related_pd: usize,
+        parent_rep: usize,
+        child_rep: usize,
+        placement: Option<&occt_core::gp::GpTrsf>,
+    ) -> (usize, usize) {
+        let kn = esc_str(occurrence_name);
         let nauo = self.w.emit(format!(
             "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{kn}','{kn}','',#{relating_pd},#{related_pd},$)"
         ));
@@ -1107,8 +1137,8 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
             transform as i32,
         );
         let srr = self.w.emit(srr_body);
-        self.w
-            .emit(format!("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{srr},#{pds})"))
+        let cdsr = self.w.emit(format!("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{srr},#{pds})"));
+        (nauo, cdsr)
     }
 
     /// `STEPConstruct_Part::MakeSDR` product / PDF / PD chain (AP214 shared contexts).

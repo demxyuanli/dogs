@@ -1,5 +1,100 @@
 //! `StepToTopoDS_TranslateFace`: `ADVANCED_FACE` resolution - surface, bounds, natural bound, vertex-loop detection. Source: `StepToTopoDS_TranslateFace.cxx`.
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Diagnostic only (`DOGS_STEP_FACE_TIME`): per-phase totals for `ADVANCED_FACE`
+// translation, so a slow representation can be attributed to surface, bound
+// loop, pcurve or check work instead of guessed. Off by default; the counters
+// cost one relaxed add each when enabled and nothing when disabled.
+static FACE_N: AtomicU64 = AtomicU64::new(0);
+static FACE_T_SURF: AtomicU64 = AtomicU64::new(0);
+static FACE_T_BOUNDS: AtomicU64 = AtomicU64::new(0);
+static FACE_T_MAKE: AtomicU64 = AtomicU64::new(0);
+static FACE_T_PCURVE: AtomicU64 = AtomicU64::new(0);
+static FACE_T_PROJAUX: AtomicU64 = AtomicU64::new(0);
+static FACE_T_CHECK: AtomicU64 = AtomicU64::new(0);
+
+fn face_time_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("DOGS_STEP_FACE_TIME").is_some()
+            || std::env::var_os("RECORD_PHASE").is_some()
+    })
+}
+
+fn add(counter: &AtomicU64, start: Option<std::time::Instant>) {
+    if let Some(t) = start {
+        counter.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+pub(in crate::step) fn dump_face_time() {
+    if !face_time_on() {
+        return;
+    }
+    let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+    eprintln!(
+        "STEP_FACE_TIME faces={} surf={:.3}s bounds={:.3}s make_face={:.3}s pcurve={:.3}s projaux={:.3}s check={:.3}s",
+        FACE_N.load(Ordering::Relaxed),
+        secs(&FACE_T_SURF),
+        secs(&FACE_T_BOUNDS),
+        secs(&FACE_T_MAKE),
+        secs(&FACE_T_PCURVE),
+        secs(&FACE_T_PROJAUX),
+        secs(&FACE_T_CHECK)
+    );
+    let g = super::geometric_tool::pc_secs;
+    eprintln!(
+        "STEP_PCURVE_TIME edges={} lies_on={:.3}s make_pcurve={:.3}s seam={:.3}s store={:.3}s",
+        super::geometric_tool::PC_N.load(Ordering::Relaxed),
+        g(&super::geometric_tool::PC_T_LIES),
+        g(&super::geometric_tool::PC_T_MAKE),
+        g(&super::geometric_tool::PC_T_SEAM),
+        g(&super::geometric_tool::PC_T_STORE)
+    );
+}
+
+/// Face counters sampled before a shell is resolved, so the shell line can
+/// report that solid's own translate_face split instead of the file total.
+#[derive(Clone, Copy, Default)]
+pub(in crate::step) struct FaceTimeSnapshot {
+    n: u64,
+    surf: u64,
+    bounds: u64,
+    make: u64,
+    pcurve: u64,
+    projaux: u64,
+    check: u64,
+}
+
+pub(in crate::step) fn face_time_snapshot() -> FaceTimeSnapshot {
+    FaceTimeSnapshot {
+        n: FACE_N.load(Ordering::Relaxed),
+        surf: FACE_T_SURF.load(Ordering::Relaxed),
+        bounds: FACE_T_BOUNDS.load(Ordering::Relaxed),
+        make: FACE_T_MAKE.load(Ordering::Relaxed),
+        pcurve: FACE_T_PCURVE.load(Ordering::Relaxed),
+        projaux: FACE_T_PROJAUX.load(Ordering::Relaxed),
+        check: FACE_T_CHECK.load(Ordering::Relaxed),
+    }
+}
+
+/// (faces, [surf, bounds, make_face, pcurve, projaux, check]) since the
+/// snapshot.
+pub(in crate::step) fn face_time_since(s: &FaceTimeSnapshot) -> (u64, [f64; 6]) {
+    let d = |now: u64, then: u64| now.saturating_sub(then) as f64 / 1e9;
+    (
+        FACE_N.load(Ordering::Relaxed).saturating_sub(s.n),
+        [
+            d(FACE_T_SURF.load(Ordering::Relaxed), s.surf),
+            d(FACE_T_BOUNDS.load(Ordering::Relaxed), s.bounds),
+            d(FACE_T_MAKE.load(Ordering::Relaxed), s.make),
+            d(FACE_T_PCURVE.load(Ordering::Relaxed), s.pcurve),
+            d(FACE_T_PROJAUX.load(Ordering::Relaxed), s.projaux),
+            d(FACE_T_CHECK.load(Ordering::Relaxed), s.check),
+        ],
+    )
+}
 
 impl<'a> Resolver<'a> {
     pub(in crate::step) fn resolve_face(&self, rec: &'a Record) -> Result<TopoShape, String> {
@@ -15,6 +110,11 @@ impl<'a> Resolver<'a> {
         } else {
             parse_ref(&rec.args[1]).ok_or("ADVANCED_FACE: bad surface ref")?
         };
+        let fto = face_time_on();
+        if fto {
+            FACE_N.fetch_add(1, Ordering::Relaxed);
+        }
+        let t_surf = if fto { Some(std::time::Instant::now()) } else { None };
         let surface = self.resolve_surface(surf_ref)?;
         // StepToTopoDS_TranslateFace.cxx:557-567: a B-spline surface STEP face
         // is forced periodic when geometrically closed (ShapeCustom_Surface::
@@ -27,11 +127,12 @@ impl<'a> Resolver<'a> {
             })
             .unwrap_or(false);
         let surface = if is_bspline_surface_entity {
-            occt_topo::shape_custom_surface::convert_to_periodic(&surface, self.precision)
+            occt_topo::shape_custom_surface::convert_to_periodic(&surface, self.precision())
                 .unwrap_or(surface)
         } else {
             surface
         };
+        add(&FACE_T_SURF, t_surf);
         // Bounds are the other of the two leading arguments.
         let bounds = if rec.args.get(2).map(|s| s.starts_with('(')).unwrap_or(false) {
             parse_ref_list(&rec.args[2])
@@ -57,16 +158,19 @@ impl<'a> Resolver<'a> {
                 || surface.is_bspline_surface()
                 || surface.is_surface_of_revolution())
         {
+            let t_early = if fto { Some(std::time::Instant::now()) } else { None };
             let mut face =
-                occt_topo::brep_lib_make_face::make_face_from_surface(surface, self.precision);
+                occt_topo::brep_lib_make_face::make_face_from_surface(surface, self.precision());
             face.0.set_orientation(if same_sense {
                 Orientation::Forward
             } else {
                 Orientation::Reversed
             });
+            add(&FACE_T_MAKE, t_early);
             return Ok(face.0);
         }
         let mut wires = Vec::with_capacity(bounds.len());
+        let t_bounds = if fto { Some(std::time::Instant::now()) } else { None };
         // `TranslateEdgeLoop.cxx:272`: `ForwardWire = FaceBound->Orientation()`
         // for SelectForwardSeam Compose — captured before sameSense reverse.
         let mut wire_bound_oris = Vec::with_capacity(bounds.len());
@@ -157,6 +261,8 @@ impl<'a> Resolver<'a> {
         // Kept for `TranslateEdgeLoop` MakePCurve / mode arms (`cxx:261-267`,
         // `:576`) after `make_face` takes ownership of `surface`.
         let geom_surf = surface.clone();
+        add(&FACE_T_BOUNDS, t_bounds);
+        let t_make = if fto { Some(std::time::Instant::now()) } else { None };
         let mut face = self.b.make_face(surface, &wires);
         face.0.set_orientation(if same_sense {
             Orientation::Forward
@@ -164,6 +270,7 @@ impl<'a> Resolver<'a> {
             Orientation::Reversed
         });
         let face_key = GeometryRegistry::shape_key(&face.0);
+        add(&FACE_T_MAKE, t_make);
         // `TranslateEdgeLoop.cxx:233` / `:588-591`: mode 3 forces ComputePCurve
         // and skips file pcurves + EdgeProjAux (`cxx:844`).
         let modepcurve = self.read_surface_curve_mode();
@@ -176,7 +283,7 @@ impl<'a> Resolver<'a> {
         // the shell pass double-applied FixDegenerated/FixLacking and left
         // TDB BREP->STEP->read at E+1; a single Perform path is E+0.
         let mut wire_modes =
-            occt_topo::shhealing::WireFixModes::from_parameters(&self.shape_fix_parameters);
+            occt_topo::shhealing::WireFixModes::from_parameters(&self.heal_parameters());
         wire_modes.topo_mode = true;
         let first_round = wire_modes.first_wire_round();
         let face_ori = face.0.orientation();
@@ -200,6 +307,7 @@ impl<'a> Resolver<'a> {
                 let key = Arc::as_ptr(&e.0.tshape) as usize;
                 let curve_ref = self.edge_curve_ref.borrow().get(&key).copied().unwrap_or(0);
                 let nb_oe = loop_refs.iter().filter(|&&r| r == curve_ref).count();
+                let t_pc = if fto { Some(std::time::Instant::now()) } else { None };
                 self.associate_edge_pcurve(
                     e,
                     surf_ref,
@@ -209,18 +317,23 @@ impl<'a> Resolver<'a> {
                     nb_oe,
                     &geom_surf,
                 )?;
+                add(&FACE_T_PCURVE, t_pc);
             }
             // `TranslateEdgeLoop.cxx:844-868` EdgeProjAux before CheckPCurves.
             // `TranslateEdgeLoop.cxx:236` `preci = Precision()`.
-            let preci = self.precision;
+            let preci = self.precision();
             // Mode 3 sets `ComputePCurve(true)` (`cxx:588-591`), so EdgeProjAux
             // is skipped.
             if !compute_pcurve {
+                let t_pa = if fto { Some(std::time::Instant::now()) } else { None };
                 occt_topo::shhealing::project_wire_pcurve_ranges(w, &face, preci);
+                add(&FACE_T_PROJAUX, t_pa);
             }
             // `StepToTopoDS_TranslateEdgeLoop.cxx:875` -> `CheckPCurves`
             // (`cxx:114-186`) only — not `ShapeFix_Wire::Perform`.
+            let t_chk = if fto { Some(std::time::Instant::now()) } else { None };
             occt_topo::shhealing::check_pcurves_and_shift(w, &face, preci, &first_round);
+            add(&FACE_T_CHECK, t_chk);
         }
         Ok(face.0)
     }

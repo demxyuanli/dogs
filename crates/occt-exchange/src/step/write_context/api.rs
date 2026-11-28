@@ -9,7 +9,7 @@ use super::context::WriteCtx;
 ///
 /// Probe: `DOGS_WRITE_OPS=none` skips preheal; `scv` / `directfaces` /
 /// `scv,directfaces` selects a subset (comma-separated, case-insensitive).
-fn write_preheal(shape: &TopoShape) -> TopoShape {
+pub(crate) fn write_preheal(shape: &TopoShape) -> TopoShape {
     let ops = write_preheal_ops();
     if ops.is_empty() {
         return shape.clone();

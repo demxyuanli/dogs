@@ -5,10 +5,13 @@ use super::super::*;
 /// recorded as warnings and skipped.
 pub(in crate::step) struct Resolver<'a> {
     pub(in crate::step) records: &'a HashMap<usize, Record>,
-    /// `STEPControl_ActorRead::myPrecision` for this file
+    /// File-wide fallback for `STEPControl_ActorRead::myPrecision`
     /// (`STEPControl_ActorRead.cxx:2370-2384`). Reaches the pcurve post-pass as
     /// `StepToTopoDS_TranslateEdgeLoop::Precision()` (`cxx:236`, `cxx:875`).
-    pub(in crate::step) precision: f64,
+    /// While a representation is being transferred, [`Self::precision`] answers
+    /// that representation's own latch from `PrepareUnits` instead; this field
+    /// is what `TransferShape` seeds (`ActorRead.cxx:1934-1942`).
+    pub(in crate::step) file_precision: f64,
     /// `StepData_Factors::PlaneAngleFactor()` (`StepControl_ActorRead.cxx:2347-2355`,
     /// `StepConstruct_UnitContext.cxx:439-444`): the file's plane angle unit
     /// expressed in radians. Reaches `StepToGeom::MakeConicalSurface`
@@ -23,11 +26,15 @@ pub(in crate::step) struct Resolver<'a> {
     /// `:1452`, `:1549`, `:1616`, `:1706`, `:1899`, `:1947`, `:2111`, `:2577`) and
     /// `GeomConvert_Units::DegreeToRadian` (`StepToTopoDS_TranslateEdge.cxx:573-580`).
     pub(in crate::step) length_factor: f64,
-    /// Temporary `PrepareUnits` override for dual-context MDADR
-    /// (`ActorRead.cxx:1536-1539`). When set, [`Self::length_factor_of`] /
-    /// [`Self::plane_angle_factor_of`] answer the override instead of the
-    /// file-wide factors.
-    pub(in crate::step) units_override: RefCell<Option<(f64, f64)>>,
+    /// Temporary `PrepareUnits` override
+    /// (`ActorRead.cxx:2286-2384`): `(length factor, plane angle factor,
+    /// myPrecision)` latched for the representation currently being
+    /// transferred. When set, [`Self::length_factor_of`] /
+    /// [`Self::plane_angle_factor_of`] / [`Self::precision`] answer the
+    /// override instead of the file-wide values. `myPrecision` is latched on
+    /// every `PrepareUnits` call (`cxx:2371-2384`), which is what
+    /// `TransferShape` passes to `ProcessShape` (`cxx:1145`, `:1938`, `:2147`).
+    pub(in crate::step) units_override: RefCell<Option<(f64, f64, f64)>>,
     pub(in crate::step) b: TopoBuilder,
     pub(in crate::step) shape_cache: RefCell<HashMap<usize, TopoShape>>,
     /// `StepToTopoDS_TranslateTool::Bind` for vertices: a `VERTEX_POINT` record

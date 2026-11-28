@@ -15,11 +15,8 @@
 //! already-decoded Rust `str`; `toConversion` (`cxx:124`) is always true here
 //! and the splice branch (`cxx:276-290`) always runs.
 //!
-//! **UNPORTED**: the `\P{N}\` / `\S\` code page tables. `\S\` converts a single
-//! ISO 8859 character through `Resource_Unicode::ConvertFormatToUnicode`
-//! (`Resource_Unicode.cxx:655-706`, `THE_CODEPAGES_ANSI` for ISO 8859-1…9 and
-//! CP1250…) which this crate does not carry; only the default ISO 8859-1 page
-//! (`cxx:130`) is decodable, as a byte-to-code-point identity.
+//! The `\P{A-I}\` / `\S\` path uses the ISO 8859-1…9 tables from
+//! `Resource_Unicode::ConvertFormatToUnicode` (`Resource_Unicode.cxx:655-706`).
 
 /// `convertCharacterTo16bit` (`cxx:67-112`): a hex digit, 0 when the character
 /// is not a hexadecimal digit.
@@ -99,13 +96,11 @@ pub(super) fn clean_text(quoted: &str) -> String {
             // `("\S\")` (`cxx:165-172`).
             else if dir == 'S' && sec_slash {
                 // `Resource_Unicode::ConvertFormatToUnicode(aLocalFormatType,
-                // {aResChar | 0x80})` (`cxx:168-169`): only the ISO 8859-1 page
-                // is ported (module header), where the conversion is the
-                // byte-to-code-point identity. Any other page reaches OCCT's
-                // `aRes == 0 -> '?'` fallback (`Resource_Unicode.cxx:701-703`)
-                // because `THE_CODEPAGES_ANSI` is unported.
+                // {aResChar | 0x80})` (`cxx:168-169`). Undefined byte slots
+                // and unsupported page ids use OCCT's `aRes == 0 -> '?'`
+                // fallback (`Resource_Unicode.cxx:701-703`).
                 let byte = res[(i + 2) as usize] as u32 | 0x80;
-                temp = vec![if local_page == 1 { from_code_unit(byte) } else { '?' }];
+                temp = vec![super::iso8859_tables::decode(local_page, byte)];
                 converted = true;
                 i += 3;
             }

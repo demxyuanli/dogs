@@ -118,7 +118,7 @@ impl Builder {
             resolver.plane_angle_factor = factors.plane_angle_factor;
         }
         if self.precision > 0.0 {
-            resolver.precision = self.precision;
+            resolver.file_precision = self.precision;
             // `ShapeFix_Shape::SetPrecision` (`ShapeFix_Shape.cxx` / Actor
             // `myPrecision` after PrepareUnits): FixLacking's `Precision()` is
             // this value, not the DE bag default `1.e-6`.

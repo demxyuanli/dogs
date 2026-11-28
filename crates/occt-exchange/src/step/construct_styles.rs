@@ -204,7 +204,9 @@ impl<'a> ConstructStyles<'a> {
         let psas = rec.args.get(1).map(|a| parse_ref_list(a)).unwrap_or_default();
         for psa in psas {
             let Some(prec) = self.records.get(&psa) else { continue };
-            if prec.type_name != "PRESENTATION_STYLE_ASSIGNMENT" {
+            if prec.type_name != "PRESENTATION_STYLE_ASSIGNMENT"
+                && prec.type_name != "PRESENTATION_STYLE_BY_CONTEXT"
+            {
                 continue;
             }
             let Some(pss_list) = prec.args.first() else { continue };

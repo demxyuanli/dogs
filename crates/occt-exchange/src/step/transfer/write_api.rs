@@ -1,5 +1,6 @@
 use super::super::prelude::*;
 use super::super::*;
+use super::super::write_preheal;
 
 /// Shared assembly serialization; `splines` selects the geometry classifier.
 ///
@@ -14,11 +15,29 @@ pub(in crate::step) fn write_assembly_inner(
     splines: bool,
     write_scaling_trsf: bool,
 ) -> Result<String, String> {
+    write_assembly_inner_with_occurrences(a, splines, write_scaling_trsf).map(|(text, _)| text)
+}
+
+pub(crate) fn write_assembly_inner_with_occurrences(
+    a: &StepAssembly,
+    splines: bool,
+    write_scaling_trsf: bool,
+) -> Result<(String, Vec<usize>), String> {
+    write_assembly_inner_with_occurrences_and_items(a, splines, write_scaling_trsf)
+        .map(|(text, occurrences, _)| (text, occurrences))
+}
+
+pub(crate) fn write_assembly_inner_with_occurrences_and_items(
+    a: &StepAssembly,
+    splines: bool,
+    write_scaling_trsf: bool,
+) -> Result<(String, Vec<usize>, HashMap<occt_topo::topo_tools::ShapeMapKey, usize>), String> {
     let mut ctx = WriteCtx::new();
     ctx.splines = splines;
     ctx.write_scaling_trsf = write_scaling_trsf;
     let mut defs: HashMap<String, usize> = HashMap::new();
     let mut reps: HashMap<String, usize> = HashMap::new();
+    let mut occurrence_ids = Vec::new();
 
     // Assembly root: product chain + axis-only ShapeRep (parent SR end for CDSR).
     let (top_product, top_def) = ctx.emit_part_product_chain(&a.name);
@@ -62,7 +81,8 @@ pub(in crate::step) fn write_assembly_inner(
                 .ok_or_else(|| {
                     format!("write_step_assembly: missing ShapeRep for '{}'", kid.name)
                 })?;
-            ctx.emit_assembly_placement_link(
+            let (nauo, _) = ctx.emit_assembly_placement_link_ids(
+                kid.instance_name.as_deref().unwrap_or(&kid.name),
                 &kid.name,
                 pdef,
                 kdef,
@@ -70,10 +90,12 @@ pub(in crate::step) fn write_assembly_inner(
                 child_rep,
                 kid.trsf.as_ref(),
             );
+            occurrence_ids.push(nauo);
         }
     }
     ctx.emit_apd();
-    Ok(ctx.finish())
+    let shape_item_ids = ctx.shape_item_ids.clone();
+    Ok((ctx.finish(), occurrence_ids, shape_item_ids))
 }
 
 /// Serialize a model to STEP, emitting B-spline geometry for non-analytic
@@ -96,7 +118,9 @@ pub fn write_step_model_with_splines(model: &BRepModel) -> Result<String, String
 pub fn write_step_model_with_colors(model: &BRepModel) -> Result<String, String> {
     let mut ctx = WriteCtx::new();
     for ms in &model.shapes {
-        let rep = ctx.write_shape_named(&ms.name, &ms.shape);
+        ctx.set_write_tolerance_from(&ms.shape);
+        let healed = write_preheal(&ms.shape);
+        let rep = ctx.write_shape_named(&ms.name, &healed);
         if let (Some(rep), Some(c)) = (rep, ms.color) {
             let color = ctx.w.emit(format!(
                 "COLOUR_RGB('',{},{},{})",
@@ -107,6 +131,65 @@ pub fn write_step_model_with_colors(model: &BRepModel) -> Result<String, String>
             let fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{color})"));
             let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
             ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
+        }
+        if let Some(rep) = rep {
+            let mut layers = ms.layers.clone();
+            if !ms.layer.is_empty() && !layers.contains(&ms.layer) {
+                layers.push(ms.layer.clone());
+            }
+            for layer in layers {
+                let layer = super::super::format::esc_str(&layer);
+                ctx.w.emit(format!(
+                    "PRESENTATION_LAYER_ASSIGNMENT('{layer}','',(#{rep}))"
+                ));
+            }
+        }
+    }
+    Ok(ctx.finish())
+}
+
+/// Serialize a model and attach XCAF subshape colors to the representation
+/// items produced for those exact faces, edges, or vertices.
+pub fn write_step_model_with_subshape_colors(
+    model: &BRepModel,
+    styles: &[(occt_topo::shape::TopoShape, Option<(f64, f64, f64)>, bool)],
+) -> Result<String, String> {
+    let mut ctx = WriteCtx::new();
+    for ms in &model.shapes {
+        ctx.set_write_tolerance_from(&ms.shape);
+        let healed = write_preheal(&ms.shape);
+        let rep = ctx.write_shape_named(&ms.name, &healed);
+        if let (Some(rep), Some(c)) = (rep, ms.color) {
+            let color = ctx.w.emit(format!("COLOUR_RGB('',{},{},{})", step_real(c.r as f64), step_real(c.g as f64), step_real(c.b as f64)));
+            let fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{color})"));
+            let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
+            ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
+        }
+    }
+    for (shape, color, invisible) in styles {
+        let Some(&item) = ctx.shape_item_ids.get(&occt_topo::topo_tools::shape_map_key(shape)) else { continue };
+        if color.is_none() && !invisible { continue; }
+        let mut styled_id = item;
+        if let Some((r, g, b)) = color {
+            let color_id = ctx.w.emit(format!("COLOUR_RGB('',{},{},{})", step_real(*r), step_real(*g), step_real(*b)));
+            styled_id = match shape.shape_type() {
+                occt_topo::abs::ShapeType::Face | occt_topo::abs::ShapeType::Shell | occt_topo::abs::ShapeType::Solid => {
+                    let fill_color = ctx.w.emit(format!("FILL_AREA_STYLE_COLOUR('',#{color_id})"));
+                    let fill = ctx.w.emit(format!("FILL_AREA_STYLE('',(#{fill_color}))"));
+                    let surface_fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{fill})"));
+                    let side = ctx.w.emit(format!("SURFACE_SIDE_STYLE('',(#{surface_fill}))"));
+                    let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+                    ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{item})"))
+                }
+                _ => {
+                    let font = ctx.w.emit("DRAUGHTING_PRE_DEFINED_CURVE_FONT('continuous')".into());
+                    let curve = ctx.w.emit(format!("CURVE_STYLE('',#{font},POSITIVE_LENGTH_MEASURE(0.1),#{color_id})"));
+                    ctx.w.emit(format!("STYLED_ITEM('',(#{curve}),#{item})"))
+                }
+            };
+        }
+        if *invisible {
+            ctx.w.emit(format!("INVISIBILITY('',(#{styled_id}))"));
         }
     }
     Ok(ctx.finish())

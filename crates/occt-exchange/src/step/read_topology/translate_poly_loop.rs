@@ -119,8 +119,8 @@ impl<'a> Resolver<'a> {
             }
 
             // `cxx:164-175`: pcurve from ValueOfUV.
-            let v2p1 = stsu.value_of_uv(&gp1, self.precision);
-            let v2p2 = stsu.value_of_uv(&gp2, self.precision);
+            let v2p1 = stsu.value_of_uv(&gp1, self.precision());
+            let v2p2 = stsu.value_of_uv(&gp2, self.precision());
             let l2d: Arc<dyn Curve2d> = if e.0.orientation() == Orientation::Forward {
                 let v2d = GpVec2d::new(v2p2.x() - v2p1.x(), v2p2.y() - v2p1.y());
                 let d2d = GpDir2d::from_vec2d(&v2d).map_err(|err| {

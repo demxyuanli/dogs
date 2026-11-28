@@ -312,9 +312,11 @@ impl<'a> Resolver<'a> {
         // top-level shapes. OCCT's STEP reader skips these non-shape items; we
         // do the same so a placement next to the solid does not fail the whole
         // representation.
-        let phase = std::env::var_os("RECORD_PHASE").is_some();
+        let phase = crate::step::read_topology::phase_on();
+        let prev_item = crate::step::read_topology::current_item();
         let mut shapes = Vec::with_capacity(items.len());
         for &it in &items {
+            crate::step::read_topology::set_current_item(it);
             let t0 = std::time::Instant::now();
             let resolved = self.resolve_shape(it);
             if phase {
@@ -335,6 +337,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+        crate::step::read_topology::set_current_item(prev_item);
         Ok((name, shapes))
     }
 
