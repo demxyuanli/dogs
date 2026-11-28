@@ -8,7 +8,9 @@
 | 验收方式 | 对拍既有基线（网格 v/f、体积、拓扑）；不为对齐新写测试 |
 | 读者入口 | [`specs/occt_port_interface_review_2026-11-12.pdf`](specs/occt_port_interface_review_2026-11-12.pdf)（图文综合说明） |
 
-**五句话读懂现状（2026-11-12）**
+**五句话读懂现状（2026-11-12 快照）**
+
+本节的数字和功能概括是历史快照，不作为当前缺口清单。当前代码层审查见 [`specs/occt_code_port_audit_2026-11-28.md`](specs/occt_code_port_audit_2026-11-28.md)。
 
 1. 造型 / 布尔 / 偏置 / 特征 / 网格导出等主路径已可用，并用标准模型对拍。
 2. 表上「类覆盖未满 100%」多半是宏、别名、调试代码，不是功能没写完。
@@ -119,15 +121,20 @@ L0–L2  foundation / gp / geombase / math
 
 ## 开放缺口与下一轮
 
+以下是代码审查确认的移植边界；逐项源码证据、影响范围与计数口径见 [`specs/occt_code_port_audit_2026-11-28.md`](specs/occt_code_port_audit_2026-11-28.md)。这一清单不从 goal 状态或旧覆盖率表推断缺口。
+
+本轮两处 STEP 几何窄缺口已实现；现在把字符页表及 STEP CAF 的 SHUO、材质、图层和样式元数据纳入移植范围，粗估另需 300–800 行 OCCT 有效代码。读写边界和当前进度见代码审查报告。
+
 | 缺口 | 建议 |
 |---|---|
-| 部分高级特征无一键 API | 有业务几何约定再接线 |
-| 隐藏线模板类名 / 多边形边序 | 查三角化输入与边序，不重写求交 |
-| 调试转储 / 进度表 / DRAW 诊断 | **不移植**，保持登记 |
-| UNPORTED 562 处 | 按行号消化；不是回归信号 |
-| 2D 相切多数缺调用方 | 有生产链再做数值对齐 |
+| 网格辅助 healer/几何导数与 OCCT 不同 | 当前 helper 不在 `IncrementalMesh::perform` 主链；按真实网格基线核验生产分支后再计入缺口 |
+| 圆角/倒角 corner 代码已有实现，但部分移植注释过期 | 更新清单并用真实几何基线核实对齐 |
+| STEP 字符页表及 CAF 的 SHUO、材质、图层、样式读写 | ISO 8859-1…9、assembly/NAUO 与 SHUO 读写、产品级 layer/color assignment、经典材料名称/说明/密度读写已接入；SHUO 装配 occurrence 的曲面/曲线覆盖及可见性已写出；普通 BRep 的 Face/Edge/Vertex/Shell/Wire/Solid 子形状颜色已写出，包含 assembly 产品几何项；visual material 的 diffuse/透明度/specular 已写出（PBR 转 common，纹理和 alpha mode 未映射） |
+| IGES 默认实体分派与 OCCT 已对齐；外围属性未全面盘点 | 有目标文件或实体集合时再扩大审查 |
+| HLR 的 Contap 精确相交搜索仍有残余分支 | 按复杂曲面场景补齐；有限界面下不可达的模板分支不计入缺口 |
+| 消息/进度、Draw、Visualization 是 shim 或自建 lite 层 | 有产品需求时再做对应 OCCT API/行为移植 |
 
-**优先做**有约定的产品封装；**按需做**显示边序残差；**不要做**为空壳刷 100%。
+`UNPORTED` 命中数不能当作缺陷数；包含说明、不可达成员、诊断代码和未接线 API。按具体函数行为、调用方及现有对拍信号判断。
 
 ---
 
@@ -173,6 +180,7 @@ OCCT 侧探针：`specs/occt_probe/`（见该目录 README）。对拍跨侧必�
 | `specs/occt_migration_guide.md` | 移植指导：忠实度口径、lite 缺口、波次路线图、禁令 |
 | `specs/_tasks.md` | 任务台账（含 T-537 等） |
 | `specs/_a3n00_gap_analysis.md` | a3n00 缺口与实测数字 |
+| [`specs/occt_code_port_audit_2026-11-28.md`](specs/occt_code_port_audit_2026-11-28.md) | **当前源码审查**：可确认的功能缺口、差异实现与范围说明 |
 | `CLAUDE.md` | 工作纪律（改代码前必读） |
 | Cursor 画板 | `occt-migration-audit-and-100k-roadmap` · `occt-port-status-overview`（IDE 内，不在仓内） |
 

@@ -220,22 +220,33 @@ function Compare-Record([string] $occPath, [string] $portPath) {
         foreach ($x in $ta) {
             $best = -1
             $bestD = [double]::MaxValue
+            $bestStruct = [int]::MaxValue
             $bestArea = [double]::MaxValue
             for ($j = 0; $j -lt $tb.Count; $j++) {
                 if ($taken[$j]) { continue }
                 $d = 0.0
                 for ($k = 0; $k -lt 6; $k++) { $d += [Math]::Abs($tb[$j].BBox[$k] - $x.BBox[$k]) }
                 $da = [Math]::Abs($tb[$j].Area - $x.Area)
+                $ds = 0
+                if ($tb[$j].Wires -ne $x.Wires) { $ds++ }
+                if ($tb[$j].Edges -ne $x.Edges) { $ds++ }
                 if ($d -lt $bestD - 1e-9) {
-                    $bestD = $d; $bestArea = $da; $best = $j
+                    $bestD = $d; $bestStruct = $ds; $bestArea = $da; $best = $j
                 }
-                elseif (([Math]::Abs($d - $bestD) -le 1e-9) -and ($da -lt $bestArea)) {
+                elseif ([Math]::Abs($d - $bestD) -le 1e-9) {
                     # Identical bounding boxes leave several candidates at the
                     # same distance (motoc FACE 179/193: two planar faces that
-                    # differ only in area). The record cannot tell them apart,
-                    # so break the tie on area; a wrong area still shows up as
-                    # a REAL delta for the pair that holds it.
-                    $bestArea = $da; $best = $j
+                    # differ only in area). Break the tie on a structural match
+                    # first: coincident duplicates hold the same wire/edge
+                    # counts as a multiset, and their areas differ only in the
+                    # last bits, so an area-keyed tie-break would settle a
+                    # STRUCT field on 1e-16 of noise. Area stays the last
+                    # resort, and a wrong area still shows up as a REAL delta
+                    # for whichever pair holds it.
+                    if ($ds -lt $bestStruct -or
+                        (($ds -eq $bestStruct) -and ($da -lt $bestArea))) {
+                        $bestStruct = $ds; $bestArea = $da; $best = $j
+                    }
                 }
             }
             if ($best -lt 0) { $struct.Add("FACE[$idx] missing  occ=$($x.Key)"); $idx++; continue }

@@ -1,4 +1,4 @@
-﻿// OCCT ground-truth probe (T-69/T-80/T-87/T-05 oracle) - entry point and `run*` loop.
+// OCCT ground-truth probe (T-69/T-80/T-87/T-05 oracle) - entry point and `run*` loop.
 // The `argv[2]` command groups live in the `modes_*.cpp` files; the structural dumps
 // they share live in the matching `*_probe.cpp` file.
 #include "occt_probe_common.h"
@@ -343,6 +343,16 @@ int main(int argc, char** argv)
     {
       return runVertexRep(aShape);
     }
+    // Per-junction `ShapeAnalysis_Wire::CheckLacking` census.
+    if (std::string(argv[i]) == "--lackrep")
+    {
+      return runLackRep(aShape);
+    }
+    // `--lackone <faceIdx> <num>`: one junction, port-trace field layout.
+    if (std::string(argv[i]) == "--lackone" && i + 2 < argc)
+    {
+      return runLackOne(aShape, std::atoi(argv[i + 1]), std::atoi(argv[i + 2]));
+    }
   }
   // TEMP T-99: `--boundary <dir>` dumps the real pipeline's Delaunay boundary UV.
   for (int i = 2; i + 1 < argc; ++i)
@@ -376,8 +386,11 @@ int main(int argc, char** argv)
                                 anAng);
     }
     // Representation census of every edge (`BRepCheck_Edge::Minimum` inputs).
-    if (std::string(argv[i]) == "--edgerep")
+    if (std::string(argv[i]) == "--facedges" && i + 1 < argc)
     {
+      return runFaceEdges(aShape, std::atoi(argv[i + 1]));
+    }
+    if (std::string(argv[i]) == "--edgerep")    {
       return runEdgeRep(aShape);
     }
     // T-118: `--iges <out.iges>` writes the shape with OCCT's own IGESControl_Writer.

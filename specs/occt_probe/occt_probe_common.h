@@ -1,4 +1,4 @@
-﻿// Shared include set and cross-file declarations for the OCCT ground-truth probe.
+// Shared include set and cross-file declarations for the OCCT ground-truth probe.
 // The probe used to be one translation unit; it is split by command group, so every
 // declaration below is one that `main` or another group calls. Code bodies are
 // unchanged, only moved.
@@ -272,6 +272,9 @@ int runRecord(const TopoDS_Shape& theShape, const char* theInput, const char* th
               double theDeflection, double theAngle);
 // Per-edge representation census behind `BRepCheck_Edge::Minimum`.
 int runEdgeRep(const TopoDS_Shape& theShape);
+int runFaceEdges(const TopoDS_Shape& theShape, int theIndex);
+int runLackRep(const TopoDS_Shape& theShape);
+int runLackOne(const TopoDS_Shape& theShape, int theIndex, int theNum);
 // Per-subshape `BRepCheck_Analyzer::Status` dump (the port's `record_dump
 // --statuses` counterpart).
 int runStatusDump(const TopoDS_Shape& theShape);

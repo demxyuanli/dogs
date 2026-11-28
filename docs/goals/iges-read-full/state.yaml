@@ -1943,3 +1943,91 @@ tasks:
         - name: pass1_control_lists_compared_node_by_node
           status: pass
       remaining: "Port face 18 (OCCT 16) still ends at 281/507 against 271/487, and the divergence is already inside pass 1 of the deflection control: the same 117 controls and the same 180/305 result, but 6 of the 117 control points differ, so either the base (pre-DC) triangulation diagonals or splitTriangleGeometry's checks differ. Deciding needs the port-side pre-DC triangle list; the probe already prints it (`OCCTDC POST_INSERT T`), while the port-side counterpart was deleted by T-195, so re-adding an env-gated dump is a user decision. Untouched: the `span -= 1` clamp with no OCCT counterpart, and face 18's surface parametrization differing from OCCT's on the same face."
+  - id: T039
+    type: fix
+    assignee: Worker
+    status: done
+    objective: "Make the IGES `ShapeProcess` FixShape pass run `ShapeFix_Face::FixSmallAreaWire`, which `ShapeFix_Shape::Perform` promotes on its own face nodes but the port never enabled, and re-run the Honda `x-iges` record parity."
+    inputs:
+      - "data/occ/flex/Honda GX390 horizontal shaft.port.x-iges.iges (the port-written 90 MB IGES)"
+      - "ShapeFix_Shape.cxx:87-97 (promotion), ShapeProcess_OperLibrary.cxx:800-836 (mode copy + SetPrecision), ShapeFix_Face.cxx:731-733 (FixSmallAreaWire gate), ShapeAnalysis_Wire.cxx:2004-2098 (CheckSmallArea)"
+      - "specs/record_parity/run_record_parity.ps1 -Set flex -Only \"Honda GX390 horizontal shaft\" -Modes x-iges -Profile release"
+      - "specs/occt_probe/probe.bat --statusdump / --facedges (OCCT side of the same file)"
+    constraints:
+      - "No new test and no predicate: the promotion and the precision hand-down are the two cxx lines the port was missing."
+      - "CheckSmallArea keeps the cxx formula; only its `myPrecision` input moves from the Confusion constant to `ShapeFix_Root::Precision()`."
+    verify:
+      - "record parity Honda x-iges: the FACE[3700] / FACE[5301] wires+edges cells, COUNTS.E and COUNTS.W disappear from the STRUCT list"
+      - "record parity -Set iges (hammer, bearing; read, rt-iges, x-iges): 0 STRUCT, 0 REAL"
+      - "probe --statusdump on the port-written file stays VALID 1"
+    receipt:
+      result: done
+      summary: "THE IGES FIXSHAPE PASS WAS SKIPPING `FixSmallAreaWire`. Two gaps, both in `crates/occt-exchange/src/iges_read/iges_process_shape.rs`: (1) `process_node`'s `ShapeType::Face` arm built its own `face_parameters` clone but handed the un-promoted set to `perform_face`, so the `ShapeFix_Shape.cxx:87-97` promotion of `FixSmallAreaWireMode` from `-1` to `true` never reached the tool; (2) `perform_face` created the `ShapeFixFace` with `with_face_and_context`, which leaves `ShapeFixFaceModes::default()` (i.e. `ClearModes`) in `sff.modes`, so the `FixSmallAreaWire` tail's `need_fix_small_area_wire()` (`-1` with default false) was false and even the promoted key could not open the gate. `perform_face` now assigns `sff.modes = ShapeFixFaceModes::from_parameters(parameters)` and `sff.precision = preci`, the latter matching `ShapeFix_Shape::SetPrecision(ctx->RealVal(\"Tolerance3d\"))` -> `ShapeFix_Solid::SetPrecision` (`cxx:729-732`) -> `ShapeFix_Shell::SetPrecision` -> `ShapeFix_Face`. `small_area.rs` gains `check_small_area_with_precision` (the same body, with `myPrecision` threaded from `ShapeFixFace::precision`) and `fix_small_area_wire` calls it. Honda x-iges: the two degenerate 2-edge outer contours on FACE[3700] and FACE[5301] are now removed as in OCCT, dropping FACE[3700] 3w/37e -> 2w/35e, FACE[5301] 4w/36e -> 3w/34e, COUNTS.E 47359 -> 47355 and COUNTS.W 9688 -> 9686, i.e. seven of the eleven STRUCT cells."
+      evidence:
+        - "before: STRUCT Honda x-iges = VALID, COUNTS.V, COUNTS.E, COUNTS.W, FACE[2478] edges, FACE[3700] wires, FACE[3700] edges, FACE[5301] wires, FACE[5301] edges (occ 1 / port 0 for VALID; COUNTS.V occ 47156 / port 47161; COUNTS.E occ 47355 / port 47359; COUNTS.W occ 9686 / port 9688)."
+        - "after: STRUCT Honda x-iges = VALID, COUNTS.V, FACE[2478] edges only (COUNTS.V occ 47156 / port 47157; FACE[2478] edges occ 4 / port 3)."
+        - "the promoted key alone was not enough: the first re-run after the promotion (before `sff.modes` was assigned) reproduced the old wire counts exactly, which is what pointed at `with_face_and_context` keeping `ClearModes`."
+        - "`-Set iges` regression run after the change: hammer read/rt-iges/x-iges and bearing read/rt-iges/x-iges are 0 STRUCT / 0 REAL, so the wider FixShape tail does not disturb the seven-oracle set."
+        - "probe --statusdump on the same port-written file still reports VALID 1, so the remaining port-side VALID 0 is a reader difference, not a file difference."
+      changed_files:
+        - crates/occt-exchange/src/iges_read/iges_process_shape.rs
+        - crates/occt-topo/src/shhealing/small_area.rs
+        - crates/occt-topo/src/shhealing/shape_fix_face/small_area_wire.rs
+        - crates/occt-topo/examples/record_dump.rs
+        - docs/goals/iges-read-full/state.yaml
+      artifacts:
+        - ".target-gate/record/Honda GX390 horizontal shaft.{occ,port}.x-iges.txt and .diff.txt"
+    checks:
+      - name: iges_fixshape_runs_fix_small_area_wire
+        status: pass
+      - name: honda_x_iges_small_area_wires_match_occt
+        status: pass
+      - name: iges_rung_unchanged
+        status: pass
+    remaining: "Honda x-iges still reports VALID 0 (OCCT 1) with COUNTS.V +1 and FACE[n] edges 4 vs 3, and all three are one face: the BSpline annulus at bbox (-123.847,-136.774,-325.185)-(-43.272,-56.407,-324.853). `--facedges` shows OCCT closing that wire with two full 22-span circles at the surface's u=0 and u=1 edges plus the same generatrix edge used twice (4 uses, 3 unique edges), while the port's wire keeps 3 uses and ends on a vertex at (-77.799,-136.217,-324.864) whose tolerance is 75.98; the `--faceuv` dump of the same face reports PCURVE_DEV 6.283185307 = 2*pi on two of its three edges, i.e. the pcurves are shifted by one period against the 3D curves (the port's first edge even carries the range -6.283185..-3.284518 on a surface whose V domain is 0.000006..6.283191). That is an IGES contour/pcurve periodicity defect upstream of FixShape, not a healing one: it needs the 144/143 entity for that annulus taken apart on its own. Untouched side issues: FACE[2372] area 7175.6 vs 20152.3 and FACE[2478] area 967.1 vs 712.7 stay in REAL, FACE[8466] bbox stays in REAL."
+  - id: T040
+    type: diagnose
+    assignee: Worker
+    status: live
+    objective: "Take the Honda x-iges annulus apart on the file side: identify the 144 / 142 / 102 entities behind FACE[2478] and decide which transfer stage turns a correct 5-child contour into the port's 3-use wire with a 75.98 vertex."
+    inputs:
+      - ".target-gate/record/Honda GX390 horizontal shaft.port.x-iges.iges (the file both sides read in x-iges)"
+      - "IGESToBRep_TopoSurface.cxx:1993-2010 (the 120 mirrors, unreachable here), IGESToBRep_TopoSurface.cxx:1219-1376 (144), IGESToBRep_TopoCurve.cxx:512-578 (142), IGESToBRep_IGESBoundary.cxx:146-509"
+      - "IGESGeom_ToolCurveOnSurface.cxx WriteOwnParams (142 field order: creation, surface, curve_uv, curve_3d, preference)"
+      - "record_dump --faceuv / --facedges, IGES_TRACE (TRIM lines), DOGS_IGES_UV_TRACE (UVTRACE lines)"
+      - "specs/record_parity/run_record_parity.ps1 -Set flex -Only \"Honda GX390 horizontal shaft\" -Modes x-iges -Profile release"
+    constraints:
+      - "No pcurve-period guesswork: the entity chain is read out of the file before any code change."
+      - "Do not weaken the record bands and do not special-case the model."
+    verify:
+      - "record parity -Set flex -Only \"Honda GX390 horizontal shaft\" -Modes x-iges: the FACE[2478] edges cell and the COUNTS.V cell leave the STRUCT list (VALID occ=1 port=1)"
+      - "record parity -Set iges (hammer, bearing; read, rt-iges, x-iges): still 0 STRUCT, 0 REAL"
+    receipt:
+      result: live
+      summary: "The annulus is NOT a 120 surface of revolution. IGES_TRACE on the port reading the port-written file gives TRIM index=19393 basis=19394 (one outer contour, zero inner), i.e. DE 19393 (144) -> basis DE 19394 = type 128 NURBS (form 81), NOT 120; so `uv_map` takes no revolution arm at all (IGESToBRep_TopoSurface.cxx:1993-2010 is unreachable for it) and the T039 hint about a 144/143 periodicity shift is replaced by this. The 144 parameter data is `144,38787,1,0,38789;` (basis, N1=1, N2=0, outer). The outer contour is DE 19395 (142) with `142,0,38787,38791,38803,3;` = UV curve DE 19396 and 3D curve DE 19402, preference 3 (both representations, file preference 0, so Preferred3d false / Preferred2d true, IGESToBRep_IGESBoundary.cxx:179-197). Both curves are 102 composites of FIVE children. The UV composite's children are all z=0 lines in the unit square: 126 (deg 1) from (0.000454,0.000005) to (1.000414,0.000006), 110 from (1,0.000006) to (1,6.283191), 126 (deg 1) back from (1.000414,6.283191) to (0.000454,6.283191), and the u=0 seam split in two 110s at V=3.284518142: (0,6.283185307)->(0,3.284518142) and (0,3.284514899)->(0,0.000005). A DOGS_IGES_UV_TRACE run on the same file prints all five children (idx 19397..19401) mapped to exactly those UV endpoints with trans=Scale(1) and ufact=1, so `basic_curve_2d` + `apply_uv_trsf` + `ShapeBuild_Edge::TransformPCurve` are correct at transfer time and the corruption is downstream, in the 3D/2D merge of `edges_when_both` (transfer_pcurve -> same_range_2d / fix_same_parameter / fix_reversed_2d). There the port's wire keeps 3 uses: edge 0 has pcurve range (-6.283185307,-3.284518142) evaluated as V=-t (a UV line through the origin, i.e. the seam's start point lost), edge 1 is a FixLacking bridge with range (0,3.433368599553) from (0,3.284518142) to (1,0.000006011), and the closing vertex (-77.799094142,-136.216709449,-324.864258497) carries tolerance 75.98; OCCT on the same file keeps 4 uses over 3 unique edges (two 22-span circles plus the same generatrix twice), PCURVE_DEV 0 and VALID 1."
+      evidence:
+        - "IGES_TRACE: 8206 TRIM lines; the annulus is `TRIM index=19393 basis=19394 outer=true inners=0 bbox=-123.490712224 -136.535130886 -325.185069138 -43.335279041 -56.412413917 -324.852978831`."
+        - "D records: DE 19393 -> seq 38785 `144 129731`; DE 19394 -> seq 38787 `128 129732` (so the basis is 128, and a 128 leaves uscale 1 and paramu 0 in uv_map)."
+        - "PD of the 144: `144,38787,1,0,38789;`; PD of the 142: `142,0,38787,38791,38803,3;`; PD of the UV composite: `102,5,38793,38795,38797,38799,38801;`; PD of the 3D composite: `102,5,38805,38809,38811,38815,38817;`."
+        - "UVTRACE idx=19400: span=[0,2.998667165] sv=(0,6.283185)->(0,3.284518) pc=(0,6.283185)->(0,3.284518); UVTRACE idx=19401: span=[0,3.284509595] sv=(0,3.284515)->(0,0.000005) pc=(0,3.284515)->(0,0.000005). Both correct."
+        - "port FACEDGES idx=2160: wires=1 edges=3, edge 0 range (-6.283185307,-3.284518142) with pcurve type=line d0a=(0,6.283185307) d0b=(0,3.284518142), edge 1 kind=other range (0,3.433368599553), edge 2 bspline(deg=1 np=2) from (1,6.283191318) to (1,0.000006011)."
+        - "OCCT FACEDGES idx=2478 on the same file: wires=1 edges=4 with eids 6249/6250/6251/6250, i.e. the generatrix edge used twice, and every PCURVE_DEV below the noise floor."
+        - "DOGS_IGES_MERGE_TRACE (crates/occt-exchange/.../iges_to_brep_topo_curve/pcurve_transfer.rs `trace_merge`, boundary.rs three call sites + branch line, plus a REV2D line in crates/occt-topo/src/shhealing/shape_fix_edge.rs) on face bbox (-123.846536,-136.774246,-325.185070)-(-43.272461,-56.406530,-324.852868), the annulus: the five groups (child3/child2 = 19403/19397, 19405/19398, 19406/19399, 19408/19400, 19409/19401) all have n3=1 n2=1. The 2D children map to exactly the UV endpoints of the UVTRACE dump, so `edges_from_2d` is clean. The u=1 seam child (19405/19398) is the only one that reverses: `MERGE in2d pc0(line)[0,6.283185307]=(1.000000000,0.000006011)->(1.000000000,7.283...)`, 3D range [0.000006011,6.283185307]; `REV2D f3d=6.011e-6 l3d=6.283185307 f2d=0 l2d=6.283185307 preci1=preci2=1e-7 p1a=(-83.460504,-60.444355,-325.185069) p1b=(-83.460287,...) p2a=(-83.460504,...) p2b=(-83.460504,...) direct=2.1679882114736788e-4 crossed=2.167988205884613e-4`, i.e. `ShapeAnalysis_Edge::CheckPoints` (`cxx:429-445`) misses the fast accept by 2.168e-4 > preci 1e-7 and then `crossed < direct` wins by 5.6e-15, so `FixReversed2d` reverses the pcurve (cxx:769-773). The bigger of the two 3D ends is the closed generatrix's own gap, so the tie is the closed-curve/closed-V degeneracy, not a port predicate. `FixSameParameter` then reports `maxdev=7.141716e1`, the branch prints `maxdev=7.141716060735793e1 maxtol=1e0 pref3d=false pref2d=true`, so `Lsewd = Lsewd2d` exactly as `cxx:430` does. The merge therefore agrees with OCCT child by child, and the defect is downstream, in the wire assembly and healing after the loop."
+      artifacts:
+        - "_tmp_e4/hg_trace_stderr.txt (TRIM index/basis/bbox for 8206 transfers)"
+        - "_tmp_e4/hg_uv2_stderr.txt (UVTRACE for 28629 2D curve transfers)"
+        - "_tmp_e4/hg_merge_stderr.txt, _tmp_e4/hg_merge2_stderr.txt, _tmp_e4/hg_merge3_stderr.txt, _tmp_e4/hg_merge4_stderr.txt (MERGE group/in3d/in2d/after_*/branch and REV2D lines)"
+        - "_tmp_e4/hg_merge6_stderr.txt (MERGE select + CONNECT lines: per-segment tailhead/tailtail/status for the annulus)"
+        - "_tmp_e4/hg_fe_occ.txt, _tmp_e4/hg_fe_port.txt, _tmp_e4/hg_faceuv.txt"
+    checks:
+      - name: annulus_144_basis_is_128_not_120
+        status: pass
+      - name: uv_mapping_correct_at_transfer_time
+        status: pass
+      - name: corruption_localized_to_the_3d_2d_merge
+        status: pass
+      - name: merge_stage_matches_cxx_child_by_child
+        status: pass
+      - name: wire_assembly_matches_cxx_bookkeeping
+        status: pass
+    remaining: "Cleared down to the post-boundary healing. `DOGS_IGES_LOOP_TRACE` on the five child groups shows the port's per-segment bookkeeping is a faithful copy of `ShapeAlgo_AlgoContainer::ConnectNextWire` (`cxx:61-113`): after group 19405 (the u=1 seam, chosen from `Lsewd2d` because `maxdev 71.4 > maxtol 1`) the accumulated wire `out` is [b9b0, d130] with tail (-83.460287,-60.444355); group 19406 arrives reversed, so `tailhead=4.042923301 tailtail=0.001674582 status=0x8 (DONE4)` fires `sewd->Reverse()` (`cxx:91`), giving `out` = [d130/R, b9b0/R, e5c0/R] whose head and tail are both at the bottom seam point. Group 19408 then gives `tailhead=4.046450750 tailtail=75.982561917 status=0x200 (FAIL2)`, i.e. `min3d 4.05 > max(eps, maxtol)=1`, and the rebuild arm of `cxx:446-508` runs. The port reproduces that arm exactly: `rebuild n3=5 n2=5 tol3=7.141716061e1 tol2=6.512783100e-5 keep3=0`, both `Gsewd3d`/`Gsewd2d` reset to the 3D wire (`cxx:496-497`), `out` becomes 9 edges, group 19409 appends one more, and `Check` (`cxx:60-109`) sees `closure_failed out=9`, `closure_failed wire3` true so `okCurve3d=false`, and returns `mysewd2d` = 6 edges [b9b0, e2d0, e5c0, 22b10, 25140, e8b0/R]. So the wire leaving `Transfer` is a 6-edge mix of 3D and 2D pieces in the reference too; the 4-uses-over-3-unique-edges face and the 75.98 vertex can only come from the ShapeFix pass that OCCT runs after `TransferCurveOnFace` returns (`IGESToBRep_TopoSurface` 144 assembly: `BRepLib_MakeFace`, `ShapeFix_Face`/`ShapeFix_Wire::Perform` with `FixSeam`/`FixLacking`/`MergeNonManifold`), which in the port turns the duplicated seam halves into a `FixLacking` bridge plus a 75.98 vertex instead of merging them. Next: trace that post-144 healing on this one face and compare with the 144 assembly in `IGESToBRep_TopoSurface.cxx`, not with the boundary transfer. Untouched side issues: Honda rt-iges COUNTS.F +8 (FACE[2270] 246 vs 194 edges, eight extra BSpline faces at bbox -77.876,-174.909,-324.963 .. 5.502,-86.584,-318.388) and the Honda x-step COUNTS.V +1."

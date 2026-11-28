@@ -46,6 +46,9 @@
 #include <gp_Trsf.hxx>
 #include <algorithm>
 #include <iomanip>
+#include <map>
+#include <sstream>
+#include <vector>
 
 namespace {
 
@@ -340,6 +343,452 @@ bool write_iges_shape_mode(const TopoDS_Shape& theShape, const char* thePath, in
 }
 
 } // namespace
+
+// `--lackone <faceIdx> <num>`: one junction of one face, printed with the same
+// fields the port's `DOGS_LACKING_TRACE` line carries (`tol`, `ru`, `rv`,
+// `tol2d`, `max2d`, `p2d1`, `p2d2`), so a `CheckLacking` disagreement can be
+// read as a tolerance/resolution difference rather than a pcurve difference.
+int runLackOne(const TopoDS_Shape& theShape, const int theIndex, const int theNum)
+{
+  std::vector<std::pair<std::string, TopoDS_Face>> aRows;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+    const BRepAdaptor_Surface aAdaptor(aFace, Standard_False);
+    GProp_GProps              aProps;
+    BRepGProp::SurfaceProperties(aFace, aProps);
+    int aWireCount = 0, anEdgeCount = 0;
+    for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More(); aWireExp.Next())
+    {
+      ++aWireCount;
+      for (TopExp_Explorer anEdgeExp(aWireExp.Current(), TopAbs_EDGE); anEdgeExp.More();
+           anEdgeExp.Next())
+      {
+        ++anEdgeCount;
+      }
+    }
+    double aBox[6];
+    bbox_of(aFace, aBox);
+    std::ostringstream aText;
+    aText << "FACE type=" << surface_type_name(aAdaptor.GetType())
+          << " area=" << fmt_g17(aProps.Mass()) << " wires=" << aWireCount
+          << " edges=" << anEdgeCount << " bbox=";
+    for (int k = 0; k < 6; ++k)
+    {
+      aText << (k == 0 ? "" : " ") << fmt_f9(aBox[k]);
+    }
+    aRows.push_back({aText.str(), aFace});
+  }
+  std::sort(aRows.begin(),
+            aRows.end(),
+            [](const std::pair<std::string, TopoDS_Face>& a,
+               const std::pair<std::string, TopoDS_Face>& b) { return a.first < b.first; });
+  if (theIndex < 0 || theIndex >= (int)aRows.size())
+  {
+    std::printf("LACKONE idx=%d missing (n=%d)\n", theIndex, (int)aRows.size());
+    return 0;
+  }
+  const TopoDS_Face& aFace = aRows[theIndex].second;
+  std::printf("LACKONE idx=%d %s\n", theIndex, aRows[theIndex].first.c_str());
+  std::vector<TopoDS_Edge> anEdges;
+  for (TopExp_Explorer anEdgeExp(aFace, TopAbs_EDGE); anEdgeExp.More(); anEdgeExp.Next())
+  {
+    anEdges.push_back(TopoDS::Edge(anEdgeExp.Current()));
+  }
+  const int nb = (int)anEdges.size();
+  TopoDS_Wire aWire;
+  for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More(); aWireExp.Next())
+  {
+    aWire = TopoDS::Wire(aWireExp.Current());
+    break;
+  }
+  ShapeAnalysis_Wire saw;
+  saw.Load(aWire);
+  saw.SetFace(aFace);
+  saw.SetPrecision(0.);
+  for (int i = 1; i <= nb; ++i)
+  {
+    gp_Pnt2d p1, p2;
+    saw.CheckLacking(i, 0., p1, p2);
+    const int n2 = i;
+    const int n1 = (n2 > 1) ? n2 - 1 : nb;
+    ShapeAnalysis_Edge      sae;
+    const TopoDS_Edge&      e1 = anEdges[n1 - 1];
+    const TopoDS_Edge&      e2 = anEdges[n2 - 1];
+    const TopoDS_Vertex     v1 = sae.LastVertex(e1);
+    const TopoDS_Vertex     v2 = sae.FirstVertex(e2);
+    const double            t1 = BRep_Tool::Tolerance(v1);
+    const double            t2 = BRep_Tool::Tolerance(v2);
+    const double            tol = std::max(t1, t2);
+    GeomAdaptor_Surface     aGS(BRep_Tool::Surface(aFace));
+    const double            ru  = aGS.UResolution(1.e-7);
+    const double            rv  = aGS.VResolution(1.e-7);
+    const double            tol2d = 2. * std::max(aGS.UResolution(tol), aGS.VResolution(tol));
+    const gp_Pnt pm  = saw.Surface()->Value(0.5 * (p1.XY() + p2.XY()));
+    const gp_Pnt pv  = 0.5 * (BRep_Tool::Pnt(v1).XYZ() + BRep_Tool::Pnt(v2).XYZ());
+    std::printf("JUNC num=%d nb=%d done=%d fail=%d check=%d max2d=%.6e tol2d=%.6e tol=%.6e "
+                "t1=%.6e t2=%.6e ru=%.6e rv=%.6e deg2d=%d dist=%.6e p2d1=(%.9f,%.9f) "
+                "p2d2=(%.9f,%.9f)\n",
+                i,
+                nb,
+                saw.LastCheckStatus(ShapeExtend_DONE) ? 1 : 0,
+                saw.LastCheckStatus(ShapeExtend_FAIL) ? 1 : 0,
+                (int)aGS.GetType(),
+                saw.MaxDistance2d(),
+                tol2d,
+                tol,
+                t1,
+                t2,
+                ru,
+                rv,
+                saw.Surface()->IsDegenerated(p1, p2, 2. * tol, 10.) ? 1 : 0,
+                pv.Distance(pm),
+                p1.X(),
+                p1.Y(),
+                p2.X(),
+                p2.Y());
+  }
+  return 0;
+}
+
+// `--lackrep`: per-junction `ShapeAnalysis_Wire::CheckLacking(i, 0.)` census of
+// the read shape (port half: `record_dump <input> --lackrep`). `CheckLacking`
+// does not depend on the wire tool's precision, only on the surface, the
+// pcurves and the junction vertex tolerances, so the two files show whether the
+// check already disagrees before `FixLacking` runs at all.
+int runLackRep(const TopoDS_Shape& theShape)
+{
+  struct Row
+  {
+    std::string text;
+    TopoDS_Face face;
+  };
+  std::vector<Row> aRows;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face&        aFace = TopoDS::Face(anExp.Current());
+    const BRepAdaptor_Surface aAdaptor(aFace, Standard_False);
+    GProp_GProps              aProps;
+    BRepGProp::SurfaceProperties(aFace, aProps);
+    int aWireCount = 0, anEdgeCount = 0;
+    for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More(); aWireExp.Next())
+    {
+      ++aWireCount;
+      for (TopExp_Explorer anEdgeExp(aWireExp.Current(), TopAbs_EDGE); anEdgeExp.More();
+           anEdgeExp.Next())
+      {
+        ++anEdgeCount;
+      }
+    }
+    double aBox[6];
+    bbox_of(aFace, aBox);
+    std::ostringstream aText;
+    aText << "FACE type=" << surface_type_name(aAdaptor.GetType())
+          << " area=" << fmt_g17(aProps.Mass()) << " wires=" << aWireCount
+          << " edges=" << anEdgeCount << " bbox=";
+    for (int k = 0; k < 6; ++k)
+    {
+      aText << (k == 0 ? "" : " ") << fmt_f9(aBox[k]);
+    }
+    Row aRow;
+    aRow.text = aText.str();
+    aRow.face = aFace;
+    aRows.push_back(aRow);
+  }
+  std::sort(aRows.begin(), aRows.end(),
+            [](const Row& a, const Row& b) { return a.text < b.text; });
+
+  int aJunctions = 0, aFail1 = 0, aFail2 = 0, aFail3 = 0, aWires = 0;
+
+  for (int idx = 0; idx < (int)aRows.size(); ++idx)
+  {
+    const TopoDS_Face& aFace = aRows[idx].face;
+    int                wi    = 0;
+    for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More();
+         aWireExp.Next(), ++wi)
+    {
+      const TopoDS_Wire aWire = TopoDS::Wire(aWireExp.Current());
+      int               nb    = 0;
+      for (TopExp_Explorer anEdgeExp(aWire, TopAbs_EDGE); anEdgeExp.More(); anEdgeExp.Next())
+      {
+        ++nb;
+      }
+      ++aWires;
+      ShapeAnalysis_Wire saw;
+      saw.Load(aWire);
+      saw.SetFace(aFace);
+      saw.SetPrecision(0.);
+      // Junction data `ShapeFix_Wire::FixLacking`'s solution selector reads
+      // (`ShapeFix_Wire.cxx:3716-3817`): the `IsDegenerated(p2d1,p2d2,2*tol,10)`
+      // gate and the `dist = |mid(V1,V2) - surf(mid p2d)|` test.
+      const TopoDS_Edge* aEdgeArr = nullptr;
+      std::vector<TopoDS_Edge> anEdges;
+      for (TopExp_Explorer anEdgeExp(aWire, TopAbs_EDGE); anEdgeExp.More(); anEdgeExp.Next())
+      {
+        anEdges.push_back(TopoDS::Edge(anEdgeExp.Current()));
+      }
+      (void)aEdgeArr;
+      occ::handle<ShapeAnalysis_Surface> aSurf;
+      if (!BRep_Tool::Surface(aFace).IsNull())
+      {
+        aSurf = new ShapeAnalysis_Surface(BRep_Tool::Surface(aFace));
+      }
+      for (int i = 1; i <= nb; ++i)
+      {
+        gp_Pnt2d p1, p2;
+        saw.CheckLacking(i, 0., p1, p2);
+        ++aJunctions;
+        if (saw.LastCheckStatus(ShapeExtend_FAIL1))
+        {
+          ++aFail1;
+        }
+        if (saw.LastCheckStatus(ShapeExtend_FAIL2))
+        {
+          ++aFail2;
+        }
+        if (saw.LastCheckStatus(ShapeExtend_FAIL3))
+        {
+          ++aFail3;
+        }
+        if (!saw.LastCheckStatus(ShapeExtend_DONE))
+        {
+          continue;
+        }
+        const int n2 = i;
+        const int n1 = (n2 > 1) ? n2 - 1 : nb;
+        ShapeAnalysis_Edge sae;
+        const TopoDS_Edge&  e1 = anEdges[n1 - 1];
+        const TopoDS_Edge&  e2 = anEdges[n2 - 1];
+        const TopoDS_Vertex v1 = sae.LastVertex(e1);
+        const TopoDS_Vertex v2 = sae.FirstVertex(e2);
+        if (v1.IsNull() || v2.IsNull() || aSurf.IsNull())
+        {
+          std::printf("LACK face=%d wi=%d i=%d nb=%d max2d=%.6e max3d=%.6e\n",
+                      idx,
+                      wi,
+                      i,
+                      nb,
+                      saw.MaxDistance2d(),
+                      saw.MaxDistance3d());
+          continue;
+        }
+        const double tol  = std::max(BRep_Tool::Tolerance(v1), BRep_Tool::Tolerance(v2));
+        const gp_Pnt pa   = aSurf->Value(p1);
+        const gp_Pnt pb   = aSurf->Value(p2);
+        const gp_Pnt pm   = aSurf->Value(0.5 * (p1.XY() + p2.XY()));
+        const double chord =
+          std::max(pa.Distance(pb), std::max(pm.Distance(pa), pm.Distance(pb)));
+        const int    deg2d = aSurf->IsDegenerated(p1, p2, 2. * tol, 10.) ? 1 : 0;
+        const gp_Pnt pv    = 0.5 * (BRep_Tool::Pnt(v1).XYZ() + BRep_Tool::Pnt(v2).XYZ());
+        const double dist  = pv.Distance(pm);
+        std::printf("LACK face=%d wi=%d i=%d nb=%d max2d=%.6e max3d=%.6e tol=%.6e deg2d=%d "
+                    "chord=%.6e dist=%.6e t1=%.6e t2=%.6e p1=(%.9f,%.9f) p2=(%.9f,%.9f) "
+                    "pv=(%.9f,%.9f,%.9f) pm=(%.9f,%.9f,%.9f)\n",
+                    idx,
+                    wi,
+                    i,
+                    nb,
+                    saw.MaxDistance2d(),
+                    saw.MaxDistance3d(),
+                    tol,
+                    deg2d,
+                    chord,
+                    dist,
+                    BRep_Tool::Tolerance(e1),
+                    BRep_Tool::Tolerance(e2),
+                    p1.X(),
+                    p1.Y(),
+                    p2.X(),
+                    p2.Y(),
+                    pv.X(),
+                    pv.Y(),
+                    pv.Z(),
+                    pm.X(),
+                    pm.Y(),
+                    pm.Z());
+      }
+    }
+  }
+  std::fprintf(stderr,
+               "LACKREP faces=%d wires=%d junctions=%d fail1=%d fail2=%d fail3=%d\n",
+               (int)aRows.size(),
+               aWires,
+               aJunctions,
+               aFail1,
+               aFail2,
+               aFail3);
+  return 0;
+}
+
+// `--facedges <n>`: per-wire edge dump of the n-th `FACE` row of the RECORD
+// face table (rows sorted as text, same index the parity diff prints). The
+// port half is `record_dump <input> --facedges <n>`, so a `FACE[n] edges`
+// STRUCT cell can be opened up on both sides: `eid` is the `TopExp::MapShapes`
+// edge index, so equal ids on two occurrences mean one shared edge (a seam or
+// a common boundary), and `use` counts the face-wire occurrences of it.
+int runFaceEdges(const TopoDS_Shape& theShape, const int theIndex)
+{
+  struct Row
+  {
+    std::string  text;
+    TopoDS_Face  face;
+  };
+  std::vector<Row> aRows;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+    Row                aRow;
+    aRow.face = aFace;
+    const BRepAdaptor_Surface aAdaptor(aFace, Standard_False);
+    GProp_GProps              aProps;
+    BRepGProp::SurfaceProperties(aFace, aProps);
+    int aWireCount = 0, anEdgeCount = 0;
+    for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More(); aWireExp.Next())
+    {
+      ++aWireCount;
+      for (TopExp_Explorer anEdgeExp(aWireExp.Current(), TopAbs_EDGE); anEdgeExp.More();
+           anEdgeExp.Next())
+      {
+        ++anEdgeCount;
+      }
+    }
+    double aBox[6];
+    bbox_of(aFace, aBox);
+    std::ostringstream aText;
+    aText << "FACE type=" << surface_type_name(aAdaptor.GetType())
+          << " area=" << fmt_g17(aProps.Mass()) << " wires=" << aWireCount
+          << " edges=" << anEdgeCount << " bbox=";
+    for (int k = 0; k < 6; ++k)
+    {
+      aText << (k == 0 ? "" : " ") << fmt_f9(aBox[k]);
+    }
+    aRow.text = aText.str();
+    aRows.push_back(aRow);
+  }
+  std::sort(aRows.begin(), aRows.end(),
+            [](const Row& a, const Row& b) { return a.text < b.text; });
+  if (theIndex < 0 || theIndex >= (int)aRows.size())
+  {
+    std::printf("FACEDGES idx=%d missing (n=%d)\n", theIndex, (int)aRows.size());
+    return 0;
+  }
+
+  TopTools_IndexedMapOfShape anEdges;
+  TopExp::MapShapes(theShape, TopAbs_EDGE, anEdges);
+  std::map<int, int> aUse;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    for (TopExp_Explorer aWireExp(anExp.Current(), TopAbs_WIRE); aWireExp.More();
+         aWireExp.Next())
+    {
+      for (TopExp_Explorer anEdgeExp(aWireExp.Current(), TopAbs_EDGE); anEdgeExp.More();
+           anEdgeExp.Next())
+      {
+        ++aUse[anEdges.FindIndex(anEdgeExp.Current())];
+      }
+    }
+  }
+
+  const Row& aRow = aRows[theIndex];
+  std::printf("FACEDGES idx=%d %s\n", theIndex, aRow.text.c_str());
+  int wi = 0;
+  for (TopExp_Explorer aWireExp(aRow.face, TopAbs_WIRE); aWireExp.More();
+       aWireExp.Next(), ++wi)
+  {
+    const TopoDS_Wire aWire = TopoDS::Wire(aWireExp.Current());
+    int               nEdge = 0;
+    for (TopExp_Explorer anEdgeExp(aWire, TopAbs_EDGE); anEdgeExp.More(); anEdgeExp.Next())
+    {
+      ++nEdge;
+    }
+    std::printf("  WIRE wi=%d closed=%d edges=%d\n", wi, aWire.Closed() ? 1 : 0, nEdge);
+    int ei = 0;
+    for (TopExp_Explorer anEdgeExp(aWire, TopAbs_EDGE); anEdgeExp.More();
+         anEdgeExp.Next(), ++ei)
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anEdgeExp.Current());
+      BRepAdaptor_Curve  aCurve(anEdge);
+      char               aKind[64];
+      const GeomAbs_CurveType aType = aCurve.GetType();
+      if (aType == GeomAbs_Line)
+      {
+        std::snprintf(aKind, sizeof(aKind), "line");
+      }
+      else if (aType == GeomAbs_Circle)
+      {
+        std::snprintf(aKind, sizeof(aKind), "circle");
+      }
+      else if (aType == GeomAbs_BSplineCurve)
+      {
+        std::snprintf(aKind, sizeof(aKind), "bspline(np=%d)",
+                      aCurve.BSpline()->NbPoles());
+      }
+      else
+      {
+        std::snprintf(aKind, sizeof(aKind), "other(%d)", (int)aType);
+      }
+      double f = 0., l = 0.;
+      BRep_Tool::Range(anEdge, f, l);
+      const int aEid = anEdges.FindIndex(anEdge);
+      TopTools_IndexedMapOfShape aVerts;
+      TopExp::MapShapes(anEdge, TopAbs_VERTEX, aVerts);
+      std::printf("    E ei=%d eid=%d use=%d ori=%d closed=%d deg=%d tol=%.3e kind=%s "
+                  "range=(%.12f,%.12f) verts=%d",
+                  ei,
+                  aEid,
+                  aUse[aEid],
+                  (int)anEdge.Orientation(),
+                  anEdge.Closed() ? 1 : 0,
+                  BRep_Tool::Degenerated(anEdge) ? 1 : 0,
+                  BRep_Tool::Tolerance(anEdge),
+                  aKind,
+                  f,
+                  l,
+                  (int)aVerts.Extent());
+      for (TopExp_Explorer aVertExp(anEdge, TopAbs_VERTEX); aVertExp.More(); aVertExp.Next())
+      {
+        const TopoDS_Vertex aV = TopoDS::Vertex(aVertExp.Current());
+        const gp_Pnt        aP = BRep_Tool::Pnt(aV);
+        std::printf(" (%.9f,%.9f,%.9f) vt=%.3e", aP.X(), aP.Y(), aP.Z(),
+                    BRep_Tool::Tolerance(aV));
+      }
+      std::printf("\n");
+      // Pcurve representation on this face, read exactly the way
+      // `ShapeAnalysis_Edge::PCurve(edge, face, ..., orient=true)` reads it
+      // (surface+location overload, range swapped for a REVERSED edge), so the
+      // 2D junction points can be compared with the port's `check_lacking`.
+      TopLoc_Location             aLoc;
+      const occ::handle<Geom_Surface>& aFaceSurf = BRep_Tool::Surface(aRow.face, aLoc);
+      if (!aFaceSurf.IsNull())
+      {
+        ShapeAnalysis_Edge        sae;
+        occ::handle<Geom2d_Curve> aC2d;
+        double                    aF = 0., aL = 0.;
+        const bool ok = sae.PCurve(anEdge, aFaceSurf, aLoc, aC2d, aF, aL, true);
+        if (ok && !aC2d.IsNull())
+        {
+          const Geom2dAdaptor_Curve anAd(aC2d);
+          const gp_Pnt2d            aP1 = aC2d->Value(aF);
+          const gp_Pnt2d            aP2 = aC2d->Value(aL);
+          std::printf("      PC type=%d range=(%.12f,%.12f) d0a=(%.9f,%.9f) "
+                      "d0b=(%.9f,%.9f)\n",
+                      (int)anAd.GetType(),
+                      aF,
+                      aL,
+                      aP1.X(),
+                      aP1.Y(),
+                      aP2.X(),
+                      aP2.Y());
+        }
+        else
+        {
+          std::printf("      PC null ok=%d\n", ok ? 1 : 0);
+        }
+      }
+    }
+  }
+  return 0;
+}
 
 // `--edgerep`: per-edge representation census. `BRepCheck_Edge::Minimum`
 // (`BRepCheck_Edge.cxx:74-148`) decides `No3DCurve` / `InvalidDegeneratedFlag`

@@ -761,6 +761,8 @@ S1 的 `occt-geom/src/law/` / `geom_fill/` 已接线到 `BRepFill_*` / `ChFi3d`�
 
 ## 10. 收尾与文档同步
 
+当前源码级缺口以 [`occt_code_port_audit_2026-11-28.md`](occt_code_port_audit_2026-11-28.md) 为入口。该审查直接扫描/阅读 Rust 实现并列出代码位置，不以 goal/state 文档或覆盖率命中数推断功能状态；README 中标注 2026-11-12 的总体数字仅作历史快照。
+
 每波收尾时同步更新：
 
 - `specs/_tasks.md` —— 任务台账（新增 T 编号、记录收口证据与门禁读数）

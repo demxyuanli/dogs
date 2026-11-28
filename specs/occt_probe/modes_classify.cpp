@@ -1,4 +1,4 @@
-﻿// `argv[2]` modes: `--fcls2d`, `--cylall`, `--cylface`, `--cyl` / `--sph`,
+// `argv[2]` modes: `--fcls2d`, `--cylall`, `--cylface`, `--cyl` / `--sph`,
 // `--facek`, `--infsolid`, `--infprobe`.
 #include "occt_probe_common.h"
 // `--infsolid`: the `ShapeFix_Solid` single-shell gate (`ShapeFix_Solid.cxx:528-541`)
@@ -8,6 +8,13 @@
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 // `--infprobe`: `BRepClass3d_SClassifier::PerformInfinitePoint` (`:82-199`).
+#include <BRepAdaptor_Curve.hxx>
+#include <Extrema_ExtCC.hxx>
+#include <Extrema_ExtPElC.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <Geom_Line.hxx>
+#include <NCollection_UBTree.hxx>
+#include <NCollection_Sequence.hxx>
 #include <BRepClass3d_SolidExplorer.hxx>
 #include <math_BullardGenerator.hxx>
 #include <IntCurvesFace_Intersector.hxx>
@@ -15,8 +22,130 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Geom_Surface.hxx>
+#include <ElCLib.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
+
+// Copy of `BRepClass3d_BndBoxTreeSelectorLine` (`BRepClass3d_BndBoxTree.cxx:75-156`,
+// `hxx:60-140`): `Accept` is not exported from TKTopAlgo, so the probe rebuilds
+// the selector to expose the line/edge/vertex hits that seed `parmin` in
+// `BRepClass3d_SClassifier::Perform` (`cxx:305-361`).
+class ProbeLineSelector : public NCollection_UBTree<int, Bnd_Box>::Selector
+{
+public:
+  struct EdgeParam
+  {
+    TopoDS_Edge myE;
+    double      myParam;
+    double      myLParam;
+  };
+  struct VertParam
+  {
+    TopoDS_Vertex myV;
+    double        myLParam;
+  };
+
+  explicit ProbeLineSelector(
+    const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theMapOfShape)
+      : myMapOfShape(theMapOfShape),
+        myIsValid(true)
+  {
+  }
+
+  bool Reject(const Bnd_Box& theBox) const override { return (theBox.IsOut(myL)); }
+
+  void SetCurrentLine(const gp_Lin& theL, const double theMaxParam)
+  {
+    myL = theL;
+    myLC.Load(new Geom_Line(theL), -Precision::PConfusion(), theMaxParam);
+  }
+
+  bool Accept(const int& theObj) override
+  {
+    if (theObj > myMapOfShape.Extent())
+    {
+      return false;
+    }
+    const TopoDS_Shape& shp = myMapOfShape(theObj);
+    TopAbs_ShapeEnum    sht = shp.ShapeType();
+    if (sht == TopAbs_EDGE)
+    {
+      const TopoDS_Edge& E       = TopoDS::Edge(shp);
+      double             EdgeTSq = BRep_Tool::Tolerance(E);
+      EdgeTSq *= EdgeTSq;
+      double            f, l;
+      BRepAdaptor_Curve C(E);
+      BRep_Tool::Range(E, f, l);
+      Extrema_ExtCC ExtCC(C, myLC, f, l, myLC.FirstParameter(), myLC.LastParameter());
+      if (ExtCC.IsDone())
+      {
+        if (ExtCC.IsParallel())
+        {
+          myIsValid = false;
+        }
+        else if (ExtCC.NbExt() > 0)
+        {
+          bool IsInside = false;
+          for (int i = 1; i <= ExtCC.NbExt(); i++)
+          {
+            if (ExtCC.SquareDistance(i) < EdgeTSq)
+            {
+              Extrema_POnCurv P1, P2;
+              ExtCC.Points(i, P1, P2);
+              EdgeParam EP;
+              EP.myE      = E;
+              EP.myParam  = P1.Parameter();
+              EP.myLParam = P2.Parameter();
+              myEP.Append(EP);
+              IsInside = true;
+            }
+          }
+          if (IsInside)
+          {
+            return true;
+          }
+        }
+      }
+    }
+    else if (sht == TopAbs_VERTEX)
+    {
+      const TopoDS_Vertex& V       = TopoDS::Vertex(shp);
+      double               VertTSq = BRep_Tool::Tolerance(V);
+      VertTSq *= VertTSq;
+      Extrema_ExtPElC ExtPL(BRep_Tool::Pnt(V),
+                            myL,
+                            Precision::Confusion(),
+                            -Precision::Infinite(),
+                            Precision::Infinite());
+      if (ExtPL.IsDone() && ExtPL.NbExt() > 0)
+      {
+        if (ExtPL.SquareDistance(1) < VertTSq)
+        {
+          Extrema_POnCurv PP;
+          PP = ExtPL.Point(1);
+          VertParam VP;
+          VP.myV      = V;
+          VP.myLParam = PP.Parameter();
+          myVP.Append(VP);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  const NCollection_Sequence<EdgeParam>& Edges() const { return myEP; }
+  const NCollection_Sequence<VertParam>& Verts() const { return myVP; }
+  bool                                   IsValid() const { return myIsValid; }
+
+private:
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& myMapOfShape;
+  gp_Lin                                                               myL;
+  GeomAdaptor_Curve                                                    myLC;
+  bool                                                                 myIsValid;
+  NCollection_Sequence<EdgeParam>                                      myEP;
+  NCollection_Sequence<VertParam>                                      myVP;
+};
 
 // `FaceNormal` (`BRepClass3d_SClassifier.cxx:606-627`): D1U x D1V, reversed for a
 // REVERSED face. Duplicated here because the original is file-static.
@@ -391,7 +520,9 @@ std::optional<int> runClassifyModes(const ProbeCtx& theCtx)
       BRepClass3d_SolidClassifier aSc(aSol);
       aSc.PerformInfinitePoint(Precision::Confusion());
       std::cout << "INFSOLID shell=" << si << " orient=" << (int)aS.Orientation()
-                << " closed=" << (aS.Closed() ? 1 : 0) << " faces=" << nFaces << " edges=" << nEdges
+                << " closed=" << (aS.Closed() ? 1 : 0)
+                << " isclosed=" << (BRep_Tool::IsClosed(aS) ? 1 : 0)
+                << " faces=" << nFaces << " edges=" << nEdges
                 << " free=" << nFree << " closedw=" << nClosed << " openw=" << nOpen
                 << " state=" << (int)aSc.State() << "\n";
       {
@@ -419,6 +550,392 @@ std::optional<int> runClassifyModes(const ProbeCtx& theCtx)
                   << aBox.CornerMin().Z() << "]-[" << aBox.CornerMax().X() << ","
                   << aBox.CornerMax().Y() << "," << aBox.CornerMax().Z() << "]\n";
       }
+    }
+    return 0;
+  }
+  if (argc > 2 && std::string(argv[2]) == "--collect")
+  {
+    // Replay of `CollectSolids` (`ShapeFix_Solid.cxx:115-302`) per multi-shell
+    // solid of the read shape, with the two numbers that decide every hole: the
+    // infinite-point verdict of shell1 and the vertex state of shell2.
+    // Port counterpart: `record_dump <same file> --infsolid` with
+    // `RECORD_PHASE=1`, which prints the same `COLLECT` lines from the port's
+    // `shape_fix_solid::create_solids::collect_solids`.
+    int si = 0;
+    for (TopExp_Explorer exS(aShape, TopAbs_SOLID); exS.More(); exS.Next(), ++si)
+    {
+      NCollection_Sequence<TopoDS_Shape> aSeqShells;
+      for (TopExp_Explorer exSh(exS.Current(), TopAbs_SHELL); exSh.More(); exSh.Next())
+        aSeqShells.Append(exSh.Current());
+      if (aSeqShells.Length() < 2)
+        continue;
+      NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>          aMapHoles;
+      NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> aMapStatus;
+      std::cout << "COLLECT solid=" << si << " shells=" << aSeqShells.Length() << "\n";
+      for (int i = 1; i <= aSeqShells.Length(); i++)
+      {
+        const TopoDS_Shell aShell1 = TopoDS::Shell(aSeqShells.Value(i));
+        TopExp_Explorer    aExpEdges(aShell1, TopAbs_EDGE);
+        int                nFaces1 = 0;
+        int                nEdges1 = 0;
+        for (TopExp_Explorer exF(aShell1, TopAbs_FACE); exF.More(); exF.Next()) nFaces1++;
+        for (TopExp_Explorer exE(aShell1, TopAbs_EDGE); exE.More(); exE.Next()) nEdges1++;
+        if (!BRep_Tool::IsClosed(aShell1) || !aExpEdges.More())
+        {
+          std::cout << "COLLECT i=" << i << " faces=" << nFaces1 << " edges=" << nEdges1
+                    << " skip=notclosed\n";
+          continue;
+        }
+        BRep_Builder B;
+        TopoDS_Solid solid;
+        B.MakeSolid(solid);
+        B.Add(solid, aShell1);
+        BRepClass3d_SolidClassifier bsc3d(solid);
+        bsc3d.PerformInfinitePoint(Precision::Confusion());
+        const TopAbs_State infinstatus = bsc3d.State();
+        const int st = (infinstatus == TopAbs_IN ? 1 : (infinstatus == TopAbs_OUT ? 2 : 0));
+        aMapStatus.Bind(aShell1, st);
+        std::cout << "COLLECT i=" << i << " faces=" << nFaces1 << " edges=" << nEdges1
+                  << " inf=" << (int)infinstatus << " st=" << st << "\n";
+        if (!st)
+        {
+          continue;
+        }
+        for (int j = 1; j <= aSeqShells.Length(); j++)
+        {
+          if (i == j)
+          {
+            continue;
+          }
+          const TopoDS_Shape& aShell2 = aSeqShells.Value(j);
+          if (!BRep_Tool::IsClosed(aShell2))
+          {
+            continue;
+          }
+          if (aMapHoles.Contains(aShell2))
+          {
+            continue;
+          }
+          TopAbs_State                                                  pointstatus = TopAbs_UNKNOWN;
+          int                                                           numon       = 0;
+          NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> amapVert;
+          for (TopExp_Explorer aExpVert(aShell2, TopAbs_VERTEX);
+               aExpVert.More() && amapVert.Extent() < 10; aExpVert.Next())
+          {
+            amapVert.Add(aExpVert.Current());
+          }
+          int k = 1;
+          gp_Pnt            aDecided(0.0, 0.0, 0.0);
+          for (; k <= amapVert.Extent()
+                 && (pointstatus == TopAbs_UNKNOWN || (pointstatus == TopAbs_ON && numon < 3));
+               k++)
+          {
+            const TopoDS_Vertex aV  = TopoDS::Vertex(amapVert.FindKey(k));
+            const gp_Pnt        aPf = BRep_Tool::Pnt(aV);
+            aDecided = aPf;
+            bsc3d.Perform(aPf, Precision::Confusion());
+            pointstatus = bsc3d.State();
+            if (pointstatus == TopAbs_ON)
+            {
+              numon++;
+            }
+          }
+          if (numon == 3 && pointstatus == TopAbs_ON)
+          {
+            pointstatus = TopAbs_OUT;
+          }
+          const bool isHole = (pointstatus != infinstatus);
+          Bnd_Box aBox2;
+          BRepBndLib::Add(aShell2, aBox2);
+          const gp_Pnt a2Min = aBox2.CornerMin();
+          const gp_Pnt a2Max = aBox2.CornerMax();
+          std::cout << "COLLECT pair i=" << i << " j=" << j << " nvert=" << amapVert.Extent()
+                    << " tested=" << (k - 1) << " pt=" << (int)pointstatus << " on=" << numon
+                    << " hole=" << (isHole ? 1 : 0) << " p=" << std::setprecision(17)
+                    << aDecided.X() << "," << aDecided.Y() << "," << aDecided.Z()
+                    << " b2=[" << a2Min.X() << " " << a2Min.Y() << " " << a2Min.Z() << " "
+                    << a2Max.X() << " " << a2Max.Y() << " " << a2Max.Z() << "]\n";
+          if (isHole)
+          {
+            if (aMapHoles.Contains(aShell2))
+              aMapHoles.Remove(aShell2);
+            else
+              aMapHoles.Add(aShell2);
+          }
+        }
+      }
+      int nHoles = 0;
+      for (NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator aIt(aMapHoles);
+           aIt.More(); aIt.Next())
+        nHoles++;
+      std::cout << "COLLECT solid=" << si << " holes=" << nHoles << "\n";
+    }
+    return 0;
+  }
+  if (argc > 2 && std::string(argv[2]) == "--solidrep")
+  {
+    // One line per solid occurrence: the shell/face counts, the
+    // `BRepGProp::VolumeProperties` mass and the bbox. Port counterpart:
+    // `record_dump --solidrep` (same five columns), so a shape whose shells are
+    // grouped into a different number of solids shows up as a row only one side
+    // has.
+    int i = 0;
+    for (TopExp_Explorer exS(aShape, TopAbs_SOLID); exS.More(); exS.Next(), ++i)
+    {
+      const TopoDS_Shape& aS = exS.Current();
+      int nShells = 0, nFaces = 0;
+      for (TopExp_Explorer exSh(aS, TopAbs_SHELL); exSh.More(); exSh.Next()) nShells++;
+      for (TopExp_Explorer exF(aS, TopAbs_FACE); exF.More(); exF.Next()) nFaces++;
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aS, aProps);
+      Bnd_Box aBox;
+      BRepBndLib::Add(aS, aBox);
+      const gp_Pnt aMin = aBox.CornerMin();
+      const gp_Pnt aMax = aBox.CornerMax();
+      std::cout << "SOLIDREP i=" << i << " orient=" << (int)aS.Orientation() << " shells=" << nShells
+                << " faces=" << nFaces << " volume=" << std::setprecision(17) << aProps.Mass()
+                << " bbox=[" << aMin.X() << " " << aMin.Y() << " " << aMin.Z() << " " << aMax.X()
+                << " " << aMax.Y() << " " << aMax.Z() << "]\n";
+    }
+    std::cout << "SOLIDREP total=" << i << "\n";
+    return 0;
+  }
+  if (argc > 7 && std::string(argv[2]) == "--ptcls")
+  {
+    // Ground truth for `BRepClass3d_SClassifier::Perform` on one solid of the
+    // read shape: `--ptcls <solidIdx> <shellIdx> <x> <y> <z>`. A negative
+    // `shellIdx` classifies against the whole solid, otherwise the solid is
+    // rebuilt from that one shell, which is exactly what `CollectSolids` feeds
+    // its classifier (`ShapeFix_Solid.cxx:158-170`). Port counterpart:
+    // `record_dump <same file> --ptin x y z --solid i --shell j`.
+    const int    aSolidIdx = std::atoi(argv[3]);
+    const int    aShellIdx = std::atoi(argv[4]);
+    const gp_Pnt aP(std::atof(argv[5]), std::atof(argv[6]), std::atof(argv[7]));
+    int          si = 0;
+    TopoDS_Shape aTarget;
+    for (TopExp_Explorer exS(aShape, TopAbs_SOLID); exS.More(); exS.Next(), ++si)
+    {
+      if (si == aSolidIdx)
+      {
+        aTarget = exS.Current();
+        break;
+      }
+    }
+    if (aTarget.IsNull())
+    {
+      std::cout << "PTCLS solid=" << aSolidIdx << " missing\n";
+      return 0;
+    }
+    if (aShellIdx >= 0)
+    {
+      NCollection_Sequence<TopoDS_Shape> aSeqShells;
+      for (TopExp_Explorer exSh(aTarget, TopAbs_SHELL); exSh.More(); exSh.Next())
+        aSeqShells.Append(exSh.Current());
+      if (aShellIdx + 1 > aSeqShells.Length())
+      {
+        std::cout << "PTCLS solid=" << aSolidIdx << " shell=" << aShellIdx << " missing\n";
+        return 0;
+      }
+      BRep_Builder B;
+      TopoDS_Solid aOne;
+      B.MakeSolid(aOne);
+      B.Add(aOne, aSeqShells.Value(aShellIdx + 1));
+      aTarget = aOne;
+    }
+    // The remaining args are `x y z` triples applied in order to ONE classifier:
+    // `BRepClass3d_SolidExplorer` advances `myFirstFace` on every `Segment`, so
+    // the n-th verdict of a `CollectSolids` pair loop is not the verdict of a
+    // fresh classifier on the same point.
+    BRepClass3d_SolidClassifier aCls(aTarget);
+    std::cout << std::setprecision(17);
+    for (int a = 5; a + 2 < argc; a += 3)
+    {
+      const gp_Pnt aPi(std::atof(argv[a]), std::atof(argv[a + 1]), std::atof(argv[a + 2]));
+      aCls.Perform(aPi, Precision::Confusion());
+      std::cout << "PTCLS solid=" << aSolidIdx << " shell=" << aShellIdx
+                << " k=" << ((a - 5) / 3) << " state=" << (int)aCls.State() << " p=" << aPi.X()
+                << "," << aPi.Y() << "," << aPi.Z() << "\n";
+    }
+    return 0;
+  }
+  if (argc > 7 && std::string(argv[2]) == "--ptdump")
+  {
+    // Per-face replay of the `BRepClass3d_SClassifier::Perform` segment loop
+    // (`BRepClass3d_SClassifier.cxx:363-509`) on one solid, so the port's
+    // `SClassifier::scan_faces` can be diffed hit by hit with `CLS_TRACE=1`.
+    // Args: `--ptdump <solidIdx> <shellIdx> <x> <y> <z>`; negative shellIdx
+    // means the whole solid.
+    const int    aSolidIdx = std::atoi(argv[3]);
+    const int    aShellIdx = std::atoi(argv[4]);
+    const gp_Pnt aP(std::atof(argv[5]), std::atof(argv[6]), std::atof(argv[7]));
+    const double aTol = Precision::Confusion();
+    int          si   = 0;
+    TopoDS_Shape aTarget;
+    for (TopExp_Explorer exS(aShape, TopAbs_SOLID); exS.More(); exS.Next(), ++si)
+    {
+      if (si == aSolidIdx)
+      {
+        aTarget = exS.Current();
+        break;
+      }
+    }
+    if (aTarget.IsNull())
+    {
+      std::cout << "PTDUMP solid=" << aSolidIdx << " missing\n";
+      return 0;
+    }
+    if (aShellIdx >= 0)
+    {
+      NCollection_Sequence<TopoDS_Shape> aSeqShells;
+      for (TopExp_Explorer exSh(aTarget, TopAbs_SHELL); exSh.More(); exSh.Next())
+        aSeqShells.Append(exSh.Current());
+      BRep_Builder B;
+      TopoDS_Solid aOne;
+      B.MakeSolid(aOne);
+      B.Add(aOne, aSeqShells.Value(aShellIdx + 1));
+      aTarget = aOne;
+    }
+    BRepClass3d_SolidExplorer aSE(aTarget);
+    gp_Lin                    L;
+    double                    Par = 0.0;
+    const int                 aFlag = aSE.Segment(aP, L, Par);
+    std::cout << "PTDUMP flag=" << aFlag << " par=" << std::setprecision(17) << Par
+              << " origin=" << L.Location().X() << "," << L.Location().Y() << ","
+              << L.Location().Z() << " dir=" << L.Direction().X() << "," << L.Direction().Y()
+              << "," << L.Direction().Z() << std::endl;
+    if (aFlag != 0)
+    {
+      return 0;
+    }
+    // Line / edge / vertex interference (`BRepClass3d_SClassifier.cxx:305-361`):
+    // the `parmin` seeded here competes with the face loop, and the face loop
+    // only overwrites it with a smaller `|w|`, so a missing edge hit flips the
+    // verdict even when every face hit matches.
+    {
+      ProbeLineSelector aSel(aSE.GetMapEV());
+      aSel.SetCurrentLine(L, Par);
+      const int aSels = aSE.GetTree().Select(aSel);
+      std::cout << "PTDUMP sels=" << aSels << " nedge=" << aSel.Edges().Length()
+                << " nvert=" << aSel.Verts().Length() << " valid=" << aSel.IsValid()
+                << std::endl;
+      for (int i = 1; i <= aSel.Verts().Length(); ++i)
+      {
+        const ProbeLineSelector::VertParam& aVp = aSel.Verts().Value(i);
+        const gp_Pnt                        aPp = BRep_Tool::Pnt(aVp.myV);
+        std::cout << "PTDUMP lvert lp=" << aVp.myLParam << " p=" << aPp.X() << "," << aPp.Y()
+                  << "," << aPp.Z() << "\n";
+      }
+      for (int i = 1; i <= aSel.Edges().Length(); ++i)
+      {
+        const ProbeLineSelector::EdgeParam& aEp = aSel.Edges().Value(i);
+        std::cout << "PTDUMP ledge lp=" << aEp.myLParam << " par=" << aEp.myParam << "\n";
+      }
+    }
+    int aFaceNo = 0;
+    // `RejectShell` / `RejectFace` always return false
+    // (`BRepClass3d_SolidExplorer.cxx:1037-1040`, `:1084-1087`), so the loop
+    // reduces to every face in `TopExp` order, exactly like the port's
+    // `SolidExplorer::faces`.
+    for (TopExp_Explorer exF(aTarget, TopAbs_FACE); exF.More(); exF.Next(), ++aFaceNo)
+    {
+        const TopoDS_Face                f(TopoDS::Face(exF.Current()));
+        // Reuse the explorer's intersectors (the real loop does,
+        // `cxx:375`), so any state left by `Segment` is reproduced.
+        IntCurvesFace_Intersector&       aIn = aSE.Intersector(f);
+        const bool                       aInterOk = true;
+        double                           addW = std::max(10 * aTol, 0.01 * Par);
+        const double                     AddW = addW;
+        const Bnd_Box                    aBoxF = aIn.Bounding();
+        if (!aBoxF.IsVoid() && !aBoxF.IsWhole())
+        {
+          double aXmin, aYmin, aZmin, aXmax, aYmax, aZmax;
+          aBoxF.Get(aXmin, aYmin, aZmin, aXmax, aYmax, aZmax);
+          const double x[2] = {aXmin, aXmax}, y[2] = {aYmin, aYmax}, z[2] = {aZmin, aZmax};
+          double       aPar = Par;
+          bool         anInf = false;
+          for (int ii = 0; ii < 2 && !anInf; ii++)
+            for (int jj = 0; jj < 2 && !anInf; jj++)
+              for (int kk = 0; kk < 2; kk++)
+              {
+                if (std::abs(x[ii] - L.Location().X()) < 1.e+20
+                    && std::abs(y[jj] - L.Location().Y()) < 1.e+20
+                    && std::abs(z[kk] - L.Location().Z()) < 1.e+20)
+                {
+                  const double aPp = ElCLib::Parameter(L, gp_Pnt(x[ii], y[jj], z[kk]));
+                  if (aPp > aPar)
+                  {
+                    aPar = aPp;
+                  }
+                }
+                else
+                {
+                  anInf = true;
+                  break;
+                }
+              }
+          const double aBoxAdd = anInf ? 1.e+20 : (aPar - Par);
+          addW                 = std::max(addW, aBoxAdd);
+        }
+        const double minW = -AddW;
+        const double maxW = std::min(Par * 10, Par + addW);
+        aIn.Perform(L, minW, maxW);
+        if (!aIn.IsDone() || aIn.NbPnt() == 0)
+        {
+          continue;
+        }
+        for (int i = 1; i <= aIn.NbPnt(); ++i)
+        {
+          std::cout << "PTDUMP face=" << aFaceNo << " hit w=" << aIn.WParameter(i)
+                    << " state=" << (int)aIn.State(i) << " tran=" << (int)aIn.Transition(i)
+                    << " par=" << Par << "\n";
+        }
+    }
+    {
+      // Same walk as `cxx:444-488`, transcribed, so the replay's verdict can be
+      // printed next to the real `BRepClass3d_SClassifier` verdict.
+      double aParmin = RealLast();
+      int    aState  = 0;
+      bool   aFaulty = false;
+      for (TopExp_Explorer exF(aTarget, TopAbs_FACE); exF.More() && !aFaulty; exF.Next())
+      {
+        const TopoDS_Face          f(TopoDS::Face(exF.Current()));
+        IntCurvesFace_Intersector& aIn = aSE.Intersector(f);
+        for (int i = 1; i <= aIn.NbPnt(); ++i)
+        {
+          if (std::abs(aIn.WParameter(i)) < std::abs(aParmin) - Precision::PConfusion())
+          {
+            aParmin                = aIn.WParameter(i);
+            const TopAbs_State aSt = aIn.State(i);
+            if (std::abs(aParmin) <= aTol)
+            {
+              aState = 2;
+              break;
+            }
+            else if (aSt == TopAbs_IN)
+            {
+              IntCurveSurface_TransitionOnCurve aTran = aIn.Transition(i);
+              if (aTran == IntCurveSurface_Tangent)
+              {
+                continue;
+              }
+              if (aParmin < 0)
+              {
+                aTran = (aTran == IntCurveSurface_Out ? IntCurveSurface_In : IntCurveSurface_Out);
+              }
+              aState = (aTran == IntCurveSurface_Out ? 3 : 4);
+            }
+            else if (aSt == TopAbs_ON)
+            {
+              aFaulty = true;
+              break;
+            }
+          }
+        }
+      }
+      BRepClass3d_SolidClassifier aReal(aTarget);
+      aReal.Perform(aP, Precision::Confusion());
+      std::cout << "PTDUMP replayState=" << aState << " replayPar=" << aParmin
+                << " realState=" << (int)aReal.State() << std::endl;
     }
     return 0;
   }
