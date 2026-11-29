@@ -263,3 +263,116 @@ attempt after P0-P2, with per-thread contexts.
 - Do not disable T312 XSAlgo CheckPCurves; it is a deliberate parity gate.
 - Do not trade geometry accuracy for speed; every optimization must keep the
   existing record/gate output.
+
+## 6. Second pass (2026-11-29): where the 3x really is
+
+Read-only, release, same machine, no mesh/record:
+
+| model | port read | port no-fix | OCCT read | OCCT no-fix |
+|---|---:|---:|---:|---:|
+| Honda | 63.6s | 8.3s | 22.8s | 3.0s |
+| end4 | ~75.7s | (unreliable under load) | 22.7s | 8.0s |
+
+The port no-fix number is from a temporary DOGS_NOFIX diagnostic (top-level
+FixShape gates zeroed, reverted and not committed); OCCT no-fix is
+occt_probe --nofix. The end4 port no-fix run overlapped another record_dump
+and is not usable; only Honda supports the split.
+
+What the split says:
+
+- Honda fix delta: port 55.3s vs OCCT 19.8s (2.8x).
+- Honda base delta: port 8.3s vs OCCT 3.0s (2.8x).
+- The absolute gap is 35.5s in the fix pass and 5.3s outside it. Fixing one
+  cache (uv_from_iso is 4.2s) cannot close it.
+- Port ShapeFix_Face on Honda is 30s (first round 11.5s, second 16.2s, seam
+  1.8s). On end4 the profiled split is first 9.6s, second 33.5s, of which
+  FixSelfIntersection 21.8s, rebuild/apply 11.7s; heal 29.3s in the same
+  profiled run.
+
+The equal 2.8x on both sides means two layers: a systematic per-operation
+constant factor, plus specific missing state/caches inside ShapeFix. The plan
+below attacks both, in that order of confidence.
+
+### SF-1 ShapeFix_Wire state (largest, OCCT-faithful)
+
+OCCT ShapeFix_Face owns myFixWire and reuses it for both rounds
+(ShapeFix_Face.cxx:348-349). ShapeFix_Wire owns myAnalyzer, myWireData and
+myFixEdge (ShapeFix_Wire.cxx:249-269); the analyzer is reloaded only after a
+topology-changing self-intersection fix (cxx:1226-1228).
+
+The port instead has free functions perform_wire_first_round /
+perform_wire_second_round (wire_fix/notched/perform.rs) that rebuild
+stored_manifold_edges, ShapeFixEdge and the projector cache per stage. This is
+the structural difference behind the 30s/43.5s ShapeFix_Face totals.
+
+Work: add a WireFixContext owned by ShapeFixFace (edge view, surface,
+ShapeAnalysisSurface, ShapeFixEdge, ProjectorCache, context) and pass it
+through both rounds; recompute the edge view only when the wire changes.
+Expected: 10-20s of Honda fix and 15-25s of the end4 fix; risk medium because
+it touches every ShapeFix_Wire call site.
+
+### SF-2 ShapeAnalysis_Surface iso/box cache
+
+OCCT caches the four boundary isos and their boxes on the analysis surface
+(myIsoUF/UL/VF/VL, myIsoBoxes; ShapeAnalysis_Surface.cxx:1542, :1898-1922),
+then uses box distance to skip a candidate (:1608, :1674). The port's
+uv_from_iso is a free function that rebuilds all six iso candidates per sample
+(iso_param.rs:444).
+
+Work: per-projection IsoCache for the four boundary isos and boxes, threaded
+next to ext_grid; box-distance pruning with the same candidate order.
+Expected: the measured 4.2s of uv_from_iso, plus part of the first-round
+projection time; risk low.
+
+### SF-3 ShapeFix_Face per-face rebuild
+
+The end4 second round spends 11.7s outside FixSelfIntersection on
+context.apply / stored_children / stored_faces / empty-copied-face. OCCT
+works through ShapeExtend_WireData and the reshape map; the port re-walks the
+shape for each stage. Cache the child/wire view for the face pass and read
+replacements from the map; invalidate on replace. Expected 5-8s on end4,
+smaller on Honda; risk low-medium.
+
+### SF-4 CheckPCurves / EncodeRegularity
+
+Honda check is 9s and encode 3s after the Extrema fix. Both are still
+ShapeAnalysis_Surface / ShapeFix_Edge consumers; compare their cxx branches
+and reuse SF-1/SF-2 state instead of constructing tools per curve. Expected
+3-6s; risk medium.
+
+### BASE-1 systematic per-operation cost
+
+The no-fix path is already 2.8x (8.3s vs 3.0s) for Honda. Candidate causes to
+measure with a sampling profiler, not guess:
+
+- GeometryRegistry global RwLock per pcurve/edge lookup (single-threaded read
+  path still pays the lock).
+- TopoShape / Arc clones in traversals, especially stored_manifold_edges
+  returning Vec<TopoShape>.
+- dyn Surface / dyn Curve dispatch and by-value GpPnt / BndBox arguments in
+  the inner loops.
+
+Work: borrow/index-based traversal views, per-reader (not global) registry, and
+avoid cloning the edge list in the ShapeFix loops. Expected 2-4s of the 5.3s
+base delta; risk medium, wide call sites.
+
+### MESH-1 and WR-1 (separate budgets)
+
+Not part of the read comparison above, but they explain the end-to-end 3x:
+port render Honda 39.6s vs OCCT 20.9s; end4 58.4s vs 15-20s. Mesh is 2-4x
+and should be its own track (parallelism or BRepMesh hot loops). Writer
+transfer is 76.6s for end4 and needs the arena/interner work (P2), not
+ShapeFix.
+
+### Order and acceptance
+
+1. SF-1 + SF-2: same subsystem, expected 15-25s Honda / 20-30s end4.
+2. SF-3 + SF-4: 8-14s.
+3. BASE-1: 2-4s, after a profiler run.
+4. MESH-1 / WR-1 only if the end-to-end number is the target.
+
+Acceptance for every item: record hash bit-identical, step_obj_gates 4/4,
+Honda read target below 40s and end4 below 55s (medians of 3 runs, same
+binary, nofix split repeated). Do not judge from one run: parse_records moved
+0.8s -> 1.7s on this host during the investigation, which alone invalidates a
+3x/2x wall comparison.
