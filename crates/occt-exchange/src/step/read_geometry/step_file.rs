@@ -321,9 +321,12 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
 
     // `STEPCAFControl_Reader::Transfer`'s color pass (`cxx:754-760`):
     // `ReadColors(WS, Doc, ...)` after the shapes have been transferred.
+    mark("roots_done");
     super::read_colors::read_colors(&mut model, &resolver, &rep_index);
     mark("read_colors");
     crate::step::read_topology::dump_face_time();
+    occt_topo::shhealing::dump_pcchk_time();
+    occt_topo::pcurve_full::dump_newton_time();
 
     let warnings = resolver.warnings.into_inner();
     Ok((model, warnings))

@@ -1,6 +1,56 @@
 //! `ShapeAnalysis_Surface::ValueOfUV` (`ShapeAnalysis_Surface.cxx:1245-1515`) with the `SurfaceNewton` polish (`cxx:1065-1156`) and `NextValueOfUV`.
 
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Diagnostic only (`DOGS_NEWTON_TIME`): how `NextValueOfUV` answers each sample,
+// so the sampled-approximation cost can be attributed to the Newton arm, the C0
+// knot arm or the global extrema arm instead of guessed. Inert when unset.
+mod nv_time {
+    use super::{AtomicU64, Ordering};
+
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_NEWTON: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_NEWTON_ISO: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_KNOT: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_GENERAL: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_NEWTON: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_KNOT: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_GENERAL: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("DOGS_NEWTON_TIME").is_some())
+    }
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "STEP_NEWTON_TIME calls={} newton={} newton_iso={} knot={} general={} t_newton={:.3}s t_knot={:.3}s t_general={:.3}s",
+            N.load(Ordering::Relaxed),
+            N_NEWTON.load(Ordering::Relaxed),
+            N_NEWTON_ISO.load(Ordering::Relaxed),
+            N_KNOT.load(Ordering::Relaxed),
+            N_GENERAL.load(Ordering::Relaxed),
+            s(&T_NEWTON),
+            s(&T_KNOT),
+            s(&T_GENERAL)
+        );
+    }
+}
+
+/// Print the `DOGS_NEWTON_TIME` totals (`STEP_NEWTON_TIME`).
+pub fn dump_newton_time() {
+    nv_time::dump();
+    occt_geom::extrema_surf::dump_gen_ps_time();
+}
 
 /// `ShapeAnalysis_Surface::ValueOfUV` (`ShapeAnalysis_Surface.cxx:1245-1515`):
 /// the closest `(u, v)` of a 3D point on a surface.
@@ -59,6 +109,23 @@ use super::*;
 /// sites - the conic-extrusion attempt (`cxx:1309`) and the residue polish
 /// (`cxx:1390-1401`).
 pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
+    let mut grid = None;
+    value_of_uv_reuse(s, p, preci, &mut grid)
+}
+
+/// [`value_of_uv`] with the caller's `Extrema_ExtPS` instance: `ShapeAnalysis_Surface`
+/// keeps one `myExtPS` member and initializes it once behind `myExtOK`
+/// (`ShapeAnalysis_Surface.cxx:1350-1358`), so every `ValueOfUV` after the
+/// first reuses the `Extrema_GenExtPS` grid (`Extrema_GenExtPS.cxx:531-536`)
+/// instead of rebuilding it. The grid depends only on the surface, the window
+/// and the sample counts, so reuse is bit-identical; see
+/// [`occt_geom::extrema_surf::point_surface_extrema_box_reuse`].
+pub(crate) fn value_of_uv_reuse<'a>(
+    s: &'a dyn Surface,
+    p: &GpPnt,
+    preci: f64,
+    grid: &mut Option<occt_geom::extrema_surf::ExtPs<'a>>,
+) -> GpPnt2d {
     // `cxx:1254` `Bounds(uf, ul, vf, vl)` (`ShapeAnalysis_Surface.lxx:54-64`,
     // the surface's own parameter bounds buffered at construction).
     let (uf, ul) = s.u_range();
@@ -171,13 +238,14 @@ pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
         du = sa_u_delt(s).min(occt_geom::approx_same_parameter::u_resolution(s, preci));
         dv = sa_v_delt(s).min(occt_geom::approx_same_parameter::v_resolution(s, preci));
     }
-    let e = occt_geom::extrema_surf::point_surface_extrema_box(
+    let e = occt_geom::extrema_surf::point_surface_extrema_box_reuse(
         s,
         p,
         uf - du,
         ul + du,
         vf - dv,
         vl + dv,
+        grid,
     );
     let dbg_vou = crate::debug_flags::value("ZZ_VOU").is_some();
     if dbg_vou {
@@ -262,7 +330,19 @@ pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
 /// infinite-`U` `GeomAbs_SurfaceOfExtrusion` Newton arm (`cxx:1306-1313`),
 /// which leaves before the tail - see [`conic_extrusion_newton_arm`].
 pub(crate) fn value_of_uv_with_gap(s: &dyn Surface, p: &GpPnt, preci: f64) -> (GpPnt2d, f64) {
-    let q = value_of_uv(s, p, preci);
+    let mut grid = None;
+    value_of_uv_with_gap_reuse(s, p, preci, &mut grid)
+}
+
+/// [`value_of_uv_with_gap`] with the caller's reused `Extrema_ExtPS` instance
+/// (see [`value_of_uv_reuse`]).
+pub(crate) fn value_of_uv_with_gap_reuse<'a>(
+    s: &'a dyn Surface,
+    p: &GpPnt,
+    preci: f64,
+    grid: &mut Option<occt_geom::extrema_surf::ExtPs<'a>>,
+) -> (GpPnt2d, f64) {
+    let q = value_of_uv_reuse(s, p, preci, grid);
     let gap = if conic_extrusion_newton_arm(s, p, preci) {
         -1.0
     } else {
@@ -466,6 +546,21 @@ pub(crate) fn next_value_of_uv(
     preci: f64,
     maxpreci: f64,
 ) -> (GpPnt2d, f64) {
+    let mut grid = None;
+    next_value_of_uv_reuse(s, p2d_prev, p3d, preci, maxpreci, &mut grid)
+}
+
+/// [`next_value_of_uv`] with the caller's reused `Extrema_ExtPS` instance for
+/// its `ValueOfUV` fall-throughs (see [`value_of_uv_reuse`]); the Newton arm
+/// does not read it.
+pub(crate) fn next_value_of_uv_reuse<'a>(
+    s: &'a dyn Surface,
+    p2d_prev: &GpPnt2d,
+    p3d: &GpPnt,
+    preci: f64,
+    maxpreci: f64,
+    grid: &mut Option<occt_geom::extrema_surf::ExtPs<'a>>,
+) -> (GpPnt2d, f64) {
     use crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType as TypeKind;
     let dbg2 = crate::debug_flags::value("ZZ_VOU").is_some();
     if dbg2 {
@@ -482,6 +577,10 @@ pub(crate) fn next_value_of_uv(
             | TypeKind::SurfaceOfRevolution
             | TypeKind::OffsetSurface
     );
+    let nv = nv_time::on();
+    if nv {
+        nv_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     if takes_newton {
         // `cxx:1182-1213`: near a C0 knot the Newton step is unreliable, so the
         // global solve is used instead.
@@ -499,7 +598,12 @@ pub(crate) fn next_value_of_uv(
                     .iter()
                     .any(|k| (k - p2d_prev.y()).abs() < occt_core::precision::CONFUSION);
             if on_u_knot || on_v_knot {
-                let r = value_of_uv_with_gap(s, p3d, preci);
+                let tk = std::time::Instant::now();
+                let r = value_of_uv_with_gap_reuse(s, p3d, preci, grid);
+                if nv {
+                    nv_time::N_KNOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    nv_time::add(&nv_time::T_KNOT, tk);
+                }
                 if dbg2 {
                     eprintln!("ZZ_VOU2 knot -> ({:.17},{:.17})", r.0.x(), r.0.y());
                 }
@@ -507,11 +611,22 @@ pub(crate) fn next_value_of_uv(
             }
         }
         // `cxx:1215-1237`.
-        if let Some((sol, res)) = surface_newton(s, p2d_prev, p3d, preci) {
+        let tn = std::time::Instant::now();
+        let newton = surface_newton(s, p2d_prev, p3d, preci);
+        if nv {
+            nv_time::add(&nv_time::T_NEWTON, tn);
+        }
+        if let Some((sol, res)) = newton {
             let gap = p3d.distance(&s.value(sol.x(), sol.y()));
+            if nv {
+                nv_time::N_NEWTON.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             if res == 2 || (maxpreci > 0.0 && gap - maxpreci > occt_core::precision::CONFUSION) {
                 // `cxx:1226-1230`: `UVFromIso` writes back into `U` / `V`.
                 let (gap_val, u, v) = uv_from_iso(s, p3d, preci, sol.x(), sol.y());
+                if nv {
+                    nv_time::N_NEWTON_ISO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 if gap >= gap_val {
                     if dbg2 {
                         eprintln!("ZZ_VOU2 newton+iso -> ({u:.17},{v:.17}) gap={gap_val:.9e}");
@@ -526,7 +641,12 @@ pub(crate) fn next_value_of_uv(
         }
     }
     // `cxx:1240`.
-    let r = value_of_uv_with_gap(s, p3d, preci);
+    let tg = std::time::Instant::now();
+    let r = value_of_uv_with_gap_reuse(s, p3d, preci, grid);
+    if nv {
+        nv_time::N_GENERAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        nv_time::add(&nv_time::T_GENERAL, tg);
+    }
     if dbg2 {
         eprintln!("ZZ_VOU2 fallthrough -> ({:.17},{:.17})", r.0.x(), r.0.y());
     }

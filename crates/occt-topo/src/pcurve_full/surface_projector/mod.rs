@@ -41,6 +41,7 @@ pub(crate) use closed_state::*;
 pub use curve_projection::*;
 pub(crate) use iso_param::*;
 pub(crate) use newton_uv::*;
+pub use newton_uv::dump_newton_time;
 use period_jump::*;
 pub use projector::*;
 pub use reparam::*;

@@ -7,6 +7,46 @@ use super::point_params::{ExtremaElementType, ExtremaPOnSurfParams};
 use occt_core::bnd::BndSphere;
 use occt_math::{MathFunctionSetRoot, MathVector};
 
+// Diagnostic only (`DOGS_GENPS_TIME`): splits the `Extrema_GenExtPS` budget
+// between the cached parametric grid, the distance/mesh scan and the Newton
+// refinements, so a slow point projection can be attributed instead of guessed.
+mod gen_ps_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static T_GRID: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_SCAN: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_FIND: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_FIND: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("DOGS_GENPS_TIME").is_some())
+    }
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "STEP_GENPS_TIME grid={:.3}s scan={:.3}s find={:.3}s find_runs={}",
+            s(&T_GRID),
+            s(&T_SCAN),
+            s(&T_FIND),
+            N_FIND.load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// Print the `DOGS_GENPS_TIME` totals (`STEP_GENPS_TIME`).
+pub fn dump_gen_ps_time() {
+    gen_ps_time::dump();
+}
+
 // ---------------------------------------------------------------------------
 // Extrema_GenExtPS
 // ---------------------------------------------------------------------------
@@ -309,6 +349,11 @@ impl<'a> ExtremaGenExtPs<'a> {
     fn build_grid(&mut self, point: &GpPnt) {
         let s = self.s.expect("Extrema_GenExtPS: surface not set");
 
+        let t_grid = if gen_ps_time::on() {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         if !self.init {
             // cxx:534: build parametric grid for complex geometry.
             self.grid_points(s);
@@ -385,6 +430,14 @@ impl<'a> ExtremaGenExtPs<'a> {
             self.init = true;
         }
 
+        if let Some(t) = t_grid {
+            gen_ps_time::add(&gen_ps_time::T_GRID, t);
+        }
+        let t_scan = if gen_ps_time::on() {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let usample = self.usample as usize;
         let vsample = self.vsample as usize;
 
@@ -490,6 +543,9 @@ impl<'a> ExtremaGenExtPs<'a> {
                 self.face_pnt_params[no_u][self.vsample as usize].set_sqr_distance(f64::MAX);
             }
         }
+        if let Some(t) = t_scan {
+            gen_ps_time::add(&gen_ps_time::T_SCAN, t);
+        }
     }
 
     /// Extrema_GenExtPS::BuildTree (cxx:856-931). The grid spheres are the
@@ -576,6 +632,11 @@ impl<'a> ExtremaGenExtPs<'a> {
 
     /// Extrema_GenExtPS::FindSolution (cxx:933-952).
     fn find_solution(&mut self, _p: &GpPnt, params: &ExtremaPOnSurfParams) {
+        let t = if gen_ps_time::on() {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let mut tol = MathVector::new(1, 2);
         tol.set_value(1, self.tolu);
         tol.set_value(2, self.tolv);
@@ -597,6 +658,10 @@ impl<'a> ExtremaGenExtPs<'a> {
         solver.perform_with_bounds(&mut self.f, &uv, &uv_inf, &uv_sup, false);
 
         self.done = true;
+        if let Some(t) = t {
+            gen_ps_time::add(&gen_ps_time::T_FIND, t);
+            gen_ps_time::N_FIND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Extrema_GenExtPS::SetFlag (cxx:954-957).

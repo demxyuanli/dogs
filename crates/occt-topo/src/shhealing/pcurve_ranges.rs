@@ -894,21 +894,84 @@ fn pcurve_on_reversed(edge: &Edge, face: &Face) -> Option<Arc<dyn Curve2d>> {
 /// separate gap inside `fix_add_pcurve`.
 const CHECK_PCURVE_REPROJECT: bool = true;
 
+// Diagnostic only (`DOGS_PCCHECK_TIME`): splits the `CheckPCurve` budget so a
+// slow STEP read can be attributed to the actual stage instead of guessed. All
+// counters are inert when the variable is unset.
+mod pcchk_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_COS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_SPAN: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_TMP: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_FIXSP: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_ADD: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_WB: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_ADD: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_USED: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_DROP_SPAN: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_DROP_DIST: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("DOGS_PCCHECK_TIME").is_some())
+    }
+
+    pub(super) fn add(c: &AtomicU64, t: Option<std::time::Instant>) {
+        if let Some(t) = t {
+            c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "STEP_PCCHECK_TIME calls={} pcurve={:.3}s span={:.3}s tmp={:.3}s fixsp={:.3}s add_pcurve={:.3}s write_back={:.3}s add_runs={} add_used={} drop_span={} drop_dist={}",
+            N.load(Ordering::Relaxed),
+            s(&T_COS),
+            s(&T_SPAN),
+            s(&T_TMP),
+            s(&T_FIXSP),
+            s(&T_ADD),
+            s(&T_WB),
+            N_ADD.load(Ordering::Relaxed),
+            N_USED.load(Ordering::Relaxed),
+            N_DROP_SPAN.load(Ordering::Relaxed),
+            N_DROP_DIST.load(Ordering::Relaxed)
+        );
+    }
+}
+
 /// `XSAlgo_ShapeProcessor::CheckPCurve` (`XSAlgo_ShapeProcessor.cxx:344-505`).
 pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: bool) -> bool {
-    let Some((c2d, p1, p2)) = curve_on_surface_oriented(edge, face, false) else {
+    let to = pcchk_time::on();
+    if to {
+        pcchk_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let t = if to { Some(std::time::Instant::now()) } else { None };
+    let found = curve_on_surface_oriented(edge, face, false);
+    pcchk_time::add(&pcchk_time::T_COS, t);
+    let Some((c2d, p1, p2)) = found else {
         return false;
     };
     let Some(surf) = BRepTool::face_surface(face) else {
         return false;
     };
+    let t = if to { Some(std::time::Instant::now()) } else { None };
     let uv1 = c2d.d0(p1);
     let uv2 = c2d.d0(p2);
     let (u1, u2) = surf.u_range();
     let (v1, v2) = surf.v_range();
     let span_x = (uv1.x() - uv2.x()).abs();
     let span_y = (uv1.y() - uv2.y()).abs();
+    pcchk_time::add(&pcchk_time::T_SPAN, t);
     if span_x / 8.0 > (u2 / 6.0 - u1 / 6.0) || span_y / 8.0 > (v2 / 6.0 - v1 / 6.0) {
+        if to {
+            pcchk_time::N_DROP_SPAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if crate::debug_flags::pc_set() {
             eprintln!(
                 "PCSPAN edge={:p} uv1=({:.6},{:.6}) uv2=({:.6},{:.6}) u=[{u1:.6},{u2:.6}] v=[{v1:.6},{v2:.6}] span=({span_x:.6},{span_y:.6})",
@@ -958,6 +1021,9 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
             );
         }
         GeometryRegistry::global().remove_pcurves_on_surface(&edge.0, &face.0);
+        if to {
+            pcchk_time::N_DROP_DIST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         return false;
     }
     // `XSAlgo_ShapeProcessor.cxx:403-505`: temporary-edge FixSameParameter,
@@ -967,7 +1033,10 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     if !CHECK_PCURVE_REPROJECT {
         return true;
     }
-    let Some(mut tmp) = make_edge_on_curve(edge) else {
+    let t = if to { Some(std::time::Instant::now()) } else { None };
+    let tar = make_edge_on_curve(edge);
+    pcchk_time::add(&pcchk_time::T_TMP, t);
+    let Some(mut tmp) = tar else {
         return false;
     };
     let face_key = GeometryRegistry::shape_key(&face.0);
@@ -995,7 +1064,9 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
             b
         );
     }
+    let t = if to { Some(std::time::Instant::now()) } else { None };
     fix_same_parameter(&tmp, face);
+    pcchk_time::add(&pcchk_time::T_FIXSP, t);
     if std::env::var_os("DOGS_PCCHK_TRACE").is_some() {
         eprintln!(
             "PCCHK-TMP edge={:p} face={:p} tol={:.9e} same_range={} same_p={}",
@@ -1027,10 +1098,29 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     let mut used_reproject = false;
     if tol > 1.0_f64.min(2.0 * preci) || !same_range {
         if let Some(pr) = make_edge_on_curve(edge) {
+            if to {
+                pcchk_time::N_ADD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let t0 = std::time::Instant::now();
             // `XSAlgo` drives its own `ShapeFix_Edge`, so this cache is fresh.
             let mut cache = crate::pcurve_full::ProjectorCache::new();
             let _ = fix_add_pcurve(&pr, face, is_seam, preci, &mut cache);
             fix_same_parameter(&pr, face);
+            pcchk_time::add(&pcchk_time::T_ADD, t);
+            if to && t0.elapsed().as_secs_f64() > 0.02 {
+                let kind = BRepTool::face_surface(face)
+                    .map(|s| crate::pcurve_full::classify_surface_kind(s.as_ref()));
+                let c3d = BRepTool::edge_curve(edge);
+                eprintln!(
+                    "PCCHK-SLOW {:.3}s seam={} surf={:?} bsp3d={} tol={:.3e} preci={:.3e}",
+                    t0.elapsed().as_secs_f64(),
+                    is_seam as u8,
+                    kind,
+                    c3d.is_some_and(|c| c.bspline_poles().is_some()),
+                    BRepTool::edge_tolerance(&pr),
+                    preci
+                );
+            }
             let tol_pr = BRepTool::edge_tolerance(&pr);
             if tol_pr < tol || !same_range {
                 same_range = reg.edge_geom(&pr.0).map(|g| g.same_range).unwrap_or(true);
@@ -1038,9 +1128,13 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
                 tol = tol_pr;
                 tmp = pr;
                 used_reproject = true;
+                if to {
+                    pcchk_time::N_USED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
     }
+    let t = if to { Some(std::time::Instant::now()) } else { None };
     let Some((out_pc, out_f, out_l)) = curve_on_surface_oriented(&tmp, face, false) else {
         return false;
     };
@@ -1114,5 +1208,11 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     if BRepTool::same_parameter(edge) {
         reg.set_same_parameter(&edge.0, same_param);
     }
+    pcchk_time::add(&pcchk_time::T_WB, t);
     true
+}
+
+/// Print the `DOGS_PCCHECK_TIME` totals (`STEP_PCCHECK_TIME`).
+pub fn dump_pcchk_time() {
+    pcchk_time::dump();
 }

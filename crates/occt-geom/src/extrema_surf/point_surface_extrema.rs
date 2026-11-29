@@ -267,6 +267,74 @@ impl<'a> ExtPs<'a> {
         ExtPs::with_window(p, s, u0, u1, v0, v1, tolu, tolv)
     }
 
+    /// Whether this `Extrema_ExtPS` already holds exactly the initialization
+    /// the caller would ask for, so `Perform` can keep the parametric grid that
+    /// `Extrema_GenExtPS::BuildGrid` builds behind its `myInit` guard
+    /// (`Extrema_GenExtPS.cxx:531-536`).
+    ///
+    /// `ShapeAnalysis_Surface::ValueOfUV` keeps one `myExtPS` member and calls
+    /// `Initialize` only while `!myExtOK` (`ShapeAnalysis_Surface.cxx:
+    /// 1350-1358`), i.e. once per `ShapeAnalysis_Surface`: every later
+    /// `ValueOfUV` on the same surface reuses that grid. The port mirrors the
+    /// same lifetime from `value_of_uv`, keyed on the surface identity, the
+    /// clamped window and the two tolerances, so a reuse can only happen for
+    /// an initialization OCCT would also have skipped. The comparison is
+    /// bit-exact: a grid built for a different window would change the
+    /// extrema grid, so it is never reused.
+    pub fn matches_initialization(
+        &self,
+        s: &dyn Surface,
+        uinf: f64,
+        usup: f64,
+        vinf: f64,
+        vsup: f64,
+        tolu: f64,
+        tolv: f64,
+    ) -> bool {
+        let clamp = |a: f64, lo: bool, hi: bool| {
+            if lo {
+                -1e10
+            } else if hi {
+                1e10
+            } else {
+                a
+            }
+        };
+        let uinf = clamp(
+            uinf,
+            precision::Precision::is_negative_infinite(uinf),
+            false,
+        );
+        let usup = clamp(
+            usup,
+            false,
+            precision::Precision::is_positive_infinite(usup),
+        );
+        let vinf = clamp(
+            vinf,
+            precision::Precision::is_negative_infinite(vinf),
+            false,
+        );
+        let vsup = clamp(
+            vsup,
+            false,
+            precision::Precision::is_positive_infinite(vsup),
+        );
+        self.gen.is_some()
+            && self.flag == ExtremaExtFlag::Min
+            && self.algo == ExtremaExtAlgo::Grad
+            && self.uinf == uinf
+            && self.usup == usup
+            && self.vinf == vinf
+            && self.vsup == vsup
+            && self.tolu == tolu
+            && self.tolv == tolv
+            && self
+                .s
+                .map(|cur| std::ptr::eq(cur as *const dyn Surface, s as *const dyn Surface))
+                .unwrap_or(false)
+    }
+
     /// `Extrema_ExtPS::Initialize` (`cxx:202-265`).
     pub fn initialize(
         &mut self,

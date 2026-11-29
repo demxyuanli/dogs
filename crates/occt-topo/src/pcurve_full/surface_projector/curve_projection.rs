@@ -66,6 +66,19 @@ use super::*;
 ///   are ported below; they fire before `getLine` and are what turns a
 ///   B-spline edge with uneven parameterization into the `ProjLib` result
 ///   instead of a straight pcurve.
+#[derive(Default)]
+struct ProjTime {
+    analytic: f64,
+    invalid: f64,
+    projlib: f64,
+    projlib_hit: bool,
+    prolog: f64,
+    sample_loop: f64,
+    corr: f64,
+    interp: f64,
+    n: usize,
+}
+
 pub fn project_curve_on_surface_perform(
     curve: &dyn Curve,
     surf: &dyn Surface,
@@ -76,11 +89,63 @@ pub fn project_curve_on_surface_perform(
     tol_last: f64,
     cache: &mut super::super::projection_cache::ProjectorCache,
 ) -> Option<Arc<dyn Curve2d>> {
+    let to = std::env::var_os("DOGS_PCCHECK_TIME").is_some();
+    let t_all = std::time::Instant::now();
+    let mut acc = ProjTime::default();
+    let out = project_curve_on_surface_inner(
+        curve,
+        surf,
+        first,
+        last,
+        preci,
+        tol_first,
+        tol_last,
+        cache,
+        to,
+        &mut acc,
+    );
+    if to && t_all.elapsed().as_secs_f64() > 0.02 {
+        eprintln!(
+            "PCCHK-PROJ {:.3}s n={} prelog={:.3}s loop={:.3}s corr={:.3}s interp={:.3}s analytic={:.3}s invalid={:.3}s projlib={:.3}s hit={}",
+            t_all.elapsed().as_secs_f64(),
+            acc.n,
+            acc.prolog,
+            acc.sample_loop,
+            acc.corr,
+            acc.interp,
+            acc.analytic,
+            acc.invalid,
+            acc.projlib,
+            acc.projlib_hit as u8
+        );
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_curve_on_surface_inner(
+    curve: &dyn Curve,
+    surf: &dyn Surface,
+    first: f64,
+    last: f64,
+    preci: f64,
+    tol_first: f64,
+    tol_last: f64,
+    cache: &mut super::super::projection_cache::ProjectorCache,
+    to: bool,
+    acc: &mut ProjTime,
+) -> Option<Arc<dyn Curve2d>> {
+    let t_start = std::time::Instant::now();
     cache.done4 = false;
     if !first.is_finite() || !last.is_finite() || last - first < 1e-15 {
         return None;
     }
-    if let Some(c2d) = project_analytic(curve, surf) {
+    let ta = if to { Some(std::time::Instant::now()) } else { None };
+    let ana = project_analytic(curve, surf);
+    if to {
+        acc.analytic = ta.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+    }
+    if let Some(c2d) = ana {
         return Some(c2d);
     }
     // `Perform:cxx:738-748`: `isBSplineCurveInvalid` then `PerformByProjLib`.
@@ -89,13 +154,24 @@ pub fn project_curve_on_surface_perform(
     // instead of the sampled approximation below, which is what produces the
     // degree-3 fit on a sliver face rather than the straight pcurve `getLine`
     // would accept.
-    if is_bspline_curve_invalid(curve, first, last) {
+    let tb = if to { Some(std::time::Instant::now()) } else { None };
+    let invalid = is_bspline_curve_invalid(curve, first, last);
+    if to {
+        acc.invalid = tb.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+    }
+    if invalid {
+        let tp = std::time::Instant::now();
         let r = perform_by_projlib(curve, surf, first, last);
         if let Some(c2d) = r {
+            if to {
+                acc.projlib = tp.elapsed().as_secs_f64();
+                acc.projlib_hit = true;
+            }
             return Some(c2d);
         }
     }
     let n = generate_curve_point_count(curve, first, last);
+    acc.n = n;
     let mut t_vals: Vec<f64> = (0..n)
         .map(|i| {
             if i == 0 {
@@ -115,6 +191,9 @@ pub fn project_curve_on_surface_perform(
     // refills `myCache` from its two endpoints (`cxx:1122-1142`).
     let mut gl = super::super::projection_cache::GetLineOut::default();
     let trace_gl = crate::debug_flags::iges_trace();
+    if to {
+        acc.prolog = t_start.elapsed().as_secs_f64();
+    }
     let hit = super::super::projection_cache::line_pcurve_from_points(surf, &pts3d, &t_vals, preci, cache, &mut gl);
     if trace_gl {
         let a = &pts3d[0];
@@ -278,6 +357,11 @@ pub fn project_curve_on_surface_perform(
     let mut need_resolve_v_jump = false;
     let mut prev_p3d = GpPnt::zero();
     let mut prev_p2d = GpPnt2d::zero();
+    // `ShapeAnalysis_Surface::myExtPS` (`ShapeAnalysis_Surface.cxx:1350-1358`):
+    // one `Extrema_ExtPS` for the whole surface, initialized once, so
+    // `Extrema_GenExtPS::BuildGrid`'s `myInit` grid (`cxx:531-536`) is built
+    // once per projected curve instead of once per sample.
+    let mut ext_grid: Option<occt_geom::extrema_surf::ExtPs<'_>> = None;
     for ii in 1..=n {
         // `cxx:1313`: the sample order may be reversed.
         let pnt_index = if change_cycle_val { n - ii + 1 } else { ii };
@@ -311,12 +395,13 @@ pub fn project_curve_on_surface_perform(
                 } else if pnt_index == n {
                     p2d = value_p2;
                 } else {
-                    let (q, g) = next_value_of_uv(
+                    let (q, g) = next_value_of_uv_reuse(
                         surf,
                         &p2d,
                         &p3d,
                         preci,
                         occt_core::precision::CONFUSION + 1000.0 * gap,
+                        &mut ext_grid,
                     );
                     p2d = q;
                     gap = g;
@@ -351,12 +436,13 @@ pub fn project_curve_on_surface_perform(
             // globally.
             match cache.find(&p3d, preci * preci) {
                 Some(cache_pnt) => {
-                    let (q, g) = next_value_of_uv(
+                    let (q, g) = next_value_of_uv_reuse(
                         surf,
                         &cache_pnt.second,
                         &p3d,
                         preci,
                         occt_core::precision::CONFUSION + gap,
+                        &mut ext_grid,
                     );
                     p2d = q;
                     gap = g;
@@ -366,19 +452,20 @@ pub fn project_curve_on_surface_perform(
                     }
                 }
                 None => {
-                    let (q, g) = value_of_uv_with_gap(surf, &p3d, preci);
+                    let (q, g) = value_of_uv_with_gap_reuse(surf, &p3d, preci, &mut ext_grid);
                     p2d = q;
                     gap = g;
                 }
             }
         } else {
             // `cxx:1432`: the interior sample walks from the previous one.
-            let (q, g) = next_value_of_uv(
+            let (q, g) = next_value_of_uv_reuse(
                 surf,
                 &p2d,
                 &p3d,
                 preci,
                 occt_core::precision::CONFUSION + 1000.0 * gap,
+                &mut ext_grid,
             );
             p2d = q;
             gap = g;
@@ -426,6 +513,10 @@ pub fn project_curve_on_surface_perform(
             p2d = GpPnt2d::new(2.0 * p2d.x() - base.x(), 2.0 * p2d.y() - base.y());
         }
     }
+    if to {
+        acc.sample_loop = acc.prolog + t_start.elapsed().as_secs_f64();
+    }
+    let t_corr0 = std::time::Instant::now();
     // `approxPCurve` (`cxx:1466-1470`): the singularities of the surface
     // (`ShapeAnalysis_Surface::ComputeSingularities`) feed both the
     // degenerate-point projection of the sampled pcurve and the singularity
@@ -462,10 +553,17 @@ pub fn project_curve_on_surface_perform(
         &mut pts3d,
         &mut pts,
     );
+    if to {
+        acc.corr = t_corr0.elapsed().as_secs_f64();
+    }
     // `Perform:cxx:771`: `theC2D = interpolatePCurve(aNbPini, aPoints2d, aParams)`,
     // the single other source of `theC2D` besides `getLine`. A `None` result is
     // OCCT's null `theC2D` (`cxx:773`, `ShapeExtend_FAIL1`).
+    let t_interp0 = std::time::Instant::now();
     let c2d = super::super::projection_cache::interpolate_pcurve(&pts, &t_vals, preci)?;
+    if to {
+        acc.interp = t_interp0.elapsed().as_secs_f64();
+    }
     // `cxx:1892-1903`: `myCache` is refilled from the pcurve just built, so the
     // next pcurve on this surface is projected from these endpoints.
     let change_cycle = cache.change_cycle(&pts3d[0], &pts3d[pts3d.len() - 1]);

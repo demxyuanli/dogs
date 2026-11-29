@@ -381,19 +381,39 @@ pub fn point_surface_extrema_box(
     v0: f64,
     v1: f64,
 ) -> ExtremaPair {
+    let mut engine = None;
+    point_surface_extrema_box_reuse(s, p, u0, u1, v0, v1, &mut engine)
+}
+
+/// [`point_surface_extrema_box`] with the `Extrema_ExtPS` instance carried by
+/// the caller, the way `ShapeAnalysis_Surface` carries `myExtPS`: the caller
+/// holds one instance for a whole surface and only re-initializes when the
+/// window changes, so `Extrema_GenExtPS::BuildGrid`'s `myInit` grid
+/// (`Extrema_GenExtPS.cxx:531-536`) is built once instead of per projected
+/// sample. The grid is a pure function of the surface, the window and the
+/// sample counts, so a reuse returns bit-identical results; a different
+/// window re-initializes and rebuilds.
+pub fn point_surface_extrema_box_reuse<'a>(
+    s: &'a dyn Surface,
+    p: &GpPnt,
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    engine: &mut Option<ExtPs<'a>>,
+) -> ExtremaPair {
     let ok = |a: f64, b: f64| a.is_finite() && b.is_finite() && b > a;
     if !ok(u0, u1) || !ok(v0, v1) {
         return point_surface_extrema(s, p).unwrap_or_else(|| no_solution_pair(p));
     }
-    let mut ex = ExtPs::new();
-    // `myExtPS.SetFlag(Extrema_ExtFlag_MIN)` before `Initialize`
-    // (`ShapeAnalysis_Surface.cxx:1350`). Without it the engine keeps both the
-    // minimum and the maximum arm, and on a degenerate boundary the maximum
-    // arm's Newton lands on extra, equally-near solutions along the collapsed
-    // iso line (acs10 FACE[26] pinch vertex), which changes which UV the caller
-    // picks.
+    let mut ex = engine.take().unwrap_or_else(ExtPs::new);
+    // `myExtPS.SetFlag(Extrema_ExtFlag_MIN)` then
+    // `myExtPS.Initialize(SurfAdapt, ...)` under `if (!myExtOK)`
+    // (`ShapeAnalysis_Surface.cxx:1350-1358`).
     ex.set_flag(ExtremaExtFlag::Min);
-    ex.initialize(s, u0, u1, v0, v1, PCONFUSION, PCONFUSION);
+    if !ex.matches_initialization(s, u0, u1, v0, v1, PCONFUSION, PCONFUSION) {
+        ex.initialize(s, u0, u1, v0, v1, PCONFUSION, PCONFUSION);
+    }
     ex.perform(p);
     // `ShapeAnalysis_Surface.cxx:1359-1371`: the winner is the first entry of
     // `myExtPS` whose **squared** distance is strictly smaller than the running
@@ -424,6 +444,7 @@ pub fn point_surface_extrema_box(
         }
     }
     if let Some(e) = best {
+        *engine = Some(ex);
         return e;
     }
     // OCCT (A15 / T-67 remainder): `Extrema_ExtPS::Perform` over the expanded
@@ -434,6 +455,7 @@ pub fn point_surface_extrema_box(
     // (`point_surface_newton_all_box`) plus a natural-bounds fallback here; both
     // are port additions with no OCCT counterpart, so the faithful answer is
     // "no solution" (`v2 == None`, which is what the caller filters on).
+    *engine = Some(ex);
     no_solution_pair(p)
 }
 
