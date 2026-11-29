@@ -1,6 +1,17 @@
 use super::super::*;
 use super::statics::*;
 use super::fix_tails;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Diagnostic only (DOGS_FIX_TIME): ShapeFix_Wire second-round stage totals.
+static W2_N: AtomicU64 = AtomicU64::new(0);
+static W2_REORDER: AtomicU64 = AtomicU64::new(0);
+static W2_NOTCHED: AtomicU64 = AtomicU64::new(0);
+static W2_TAILS: AtomicU64 = AtomicU64::new(0);
+static W2_SELF: AtomicU64 = AtomicU64::new(0);
+static W2_LACKING: AtomicU64 = AtomicU64::new(0);
+static W2_VTOL: AtomicU64 = AtomicU64::new(0);
+static W2_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 
 /// First wire round of `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:365-480`).
@@ -324,12 +335,17 @@ pub fn perform_wire_second_round(
     modes: &WireFixModes,
 ) -> WireSecondRoundStatus {
     let mut status = WireSecondRoundStatus::default();
+    let ft = std::env::var_os("DOGS_FIX_TIME").is_some();
+    let t_all = std::time::Instant::now();
+    let t_reorder = std::time::Instant::now();
     // `cxx:316-328` again at the start of the second `Perform`.
     let mut reorder_ok = check_order_3d_closed(wire, modes.closed_mode);
     if need_fix(modes.fix_reorder_mode, !reorder_ok) {
         let (ok, _) = fix_reorder_wire_3d_closed(wire, modes.closed_mode);
         reorder_ok = ok;
     }
+    let d_reorder = t_reorder.elapsed().as_secs_f64();
+    let t_notched = std::time::Instant::now();
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
         && fix_notched_edges(
@@ -343,6 +359,8 @@ pub fn perform_wire_second_round(
         status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
     }
+    let d_notched = t_notched.elapsed().as_secs_f64();
+    let t_tails = std::time::Instant::now();
     if modes.fix_tail_mode != 0
         && fix_tails(
             wire,
@@ -354,9 +372,11 @@ pub fn perform_wire_second_round(
         status.fixed = true;
         let _ = fix_shifted_wire(wire, face);
     }
+    let d_tails = t_tails.elapsed().as_secs_f64();
     // `cxx:428-443`: FixSelfIntersection under
     // `NeedFix(myFixSelfIntersectionMode, myClosedMode)`, with the
     // adjacent-edge arm forced off while `ReorderOK` is false.
+    let t_self = std::time::Instant::now();
     let mut inter = FixSelfIntersectionResult {
         done: false,
         removed_segment: false,
@@ -380,6 +400,8 @@ pub fn perform_wire_second_round(
     }
     status.fixed |= inter.done;
     status.removed_segment = inter.removed_segment;
+    let d_self = t_self.elapsed().as_secs_f64();
+    let t_lacking = std::time::Instant::now();
     if need_fix(modes.fix_lacking_mode, reorder_ok) {
         status.fixed |= fix_lacking_all(
             wire,
@@ -397,9 +419,38 @@ pub fn perform_wire_second_round(
             modes.fix_lacking_mode
         );
     }
+    let d_lacking = t_lacking.elapsed().as_secs_f64();
+    let t_vtol = std::time::Instant::now();
     if need_fix(modes.fix_vertex_tolerance_mode, true) {
         for edge in stored_manifold_edges(wire) {
             fix_vertex_tolerance_edge_on_face(&edge, face);
+        }
+    }
+    let d_vtol = t_vtol.elapsed().as_secs_f64();
+    if ft {
+        let total = t_all.elapsed().as_secs_f64();
+        W2_N.fetch_add(1, Ordering::Relaxed);
+        W2_REORDER.fetch_add((d_reorder * 1e9) as u64, Ordering::Relaxed);
+        W2_NOTCHED.fetch_add((d_notched * 1e9) as u64, Ordering::Relaxed);
+        W2_TAILS.fetch_add((d_tails * 1e9) as u64, Ordering::Relaxed);
+        W2_SELF.fetch_add((d_self * 1e9) as u64, Ordering::Relaxed);
+        W2_LACKING.fetch_add((d_lacking * 1e9) as u64, Ordering::Relaxed);
+        W2_VTOL.fetch_add((d_vtol * 1e9) as u64, Ordering::Relaxed);
+        W2_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
+        let n = W2_N.load(Ordering::Relaxed);
+        let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        if n % 500 == 0 {
+            eprintln!(
+                "DOGS_FIX2 wires={} reorder={:.2}s notched={:.2}s tails={:.2}s self={:.2}s lacking={:.2}s vtol={:.2}s total={:.2}s",
+                n,
+                secs(&W2_REORDER),
+                secs(&W2_NOTCHED),
+                secs(&W2_TAILS),
+                secs(&W2_SELF),
+                secs(&W2_LACKING),
+                secs(&W2_VTOL),
+                secs(&W2_TOTAL)
+            );
         }
     }
     if crate::debug_flags::iges_trace_wire() {

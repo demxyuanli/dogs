@@ -9,6 +9,14 @@
 //! (`RemoveLoop`, both its internal variants) and the two drivers.
 
 use super::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Diagnostic only (DOGS_FIX_TIME): FixSelfIntersection sub-stage totals.
+static SI_N: AtomicU64 = AtomicU64::new(0);
+static SI_EDGE: AtomicU64 = AtomicU64::new(0);
+static SI_ADJ: AtomicU64 = AtomicU64::new(0);
+static SI_TAIL: AtomicU64 = AtomicU64::new(0);
+static SI_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 use occt_core::convert::ParameterisationType;
 use occt_core::gp::{GpAx3, GpPln};
@@ -458,11 +466,14 @@ pub fn fix_self_intersection(
     intersecting_edges: bool,
     topo_mode: bool,
 ) -> FixSelfIntersectionResult {
+    let ft = std::env::var_os("DOGS_FIX_TIME").is_some();
+    let t_all = std::time::Instant::now();
     // `cxx:1090-1091`.
     let mut nb = edges_of_wire(wire).len();
     let mut done_any = false;
 
     // `cxx:1096-1119`: `myRemoveLoopMode < 1`.
+    let t_edge = std::time::Instant::now();
     let mut num = 1usize;
     while num <= nb {
         if fix_self_intersecting_edge(wire, face, num, preci) {
@@ -470,10 +481,12 @@ pub fn fix_self_intersection(
         }
         num += 1;
     }
+    let d_edge = t_edge.elapsed().as_secs_f64();
 
     // `cxx:1121-1197`: adjacent-edge self-intersections.
     // `Perform` forces this mode off when `ReorderOK` is false (`cxx:430-434`).
     let closed_mode = true; // `ShapeFix_Wire.cxx:171`
+    let t_adj = std::time::Instant::now();
     if intersecting_edges {
         let mut num = if closed_mode { 1usize } else { 2 };
         while nb > 1 && num <= nb {
@@ -508,6 +521,7 @@ pub fn fix_self_intersection(
         }
     }
 
+    let d_adj = t_adj.elapsed().as_secs_f64();
     // `cxx:1199-1223`: the non-adjacent tail. The gate
     // `NeedFix(myFixNonAdjacentIntersectingEdgesMode = -1)` takes the default
     // `need = true` (`ShapeFix_Root.lxx:101-104`), so it always runs.
@@ -519,7 +533,29 @@ pub fn fix_self_intersection(
     // `Apply`) -- and the substitutions die with `ITool` here, so the
     // substitution-free context is faithful.
     let mut itool_ctx = IdentityReShape;
+    let t_tail = std::time::Instant::now();
     let st = fix_self_intersect_wire(wire, face, SHAPE_FIX_INTERSECTION_MAX_TOL, &mut itool_ctx);
+    let d_tail = t_tail.elapsed().as_secs_f64();
+    if ft {
+        let total = t_all.elapsed().as_secs_f64();
+        SI_N.fetch_add(1, Ordering::Relaxed);
+        SI_EDGE.fetch_add((d_edge * 1e9) as u64, Ordering::Relaxed);
+        SI_ADJ.fetch_add((d_adj * 1e9) as u64, Ordering::Relaxed);
+        SI_TAIL.fetch_add((d_tail * 1e9) as u64, Ordering::Relaxed);
+        SI_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
+        let n = SI_N.load(Ordering::Relaxed);
+        let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        if n % 500 == 0 {
+            eprintln!(
+                "DOGS_FIX3 wires={} edge={:.2}s adj={:.2}s tail={:.2}s total={:.2}s",
+                n,
+                secs(&SI_EDGE),
+                secs(&SI_ADJ),
+                secs(&SI_TAIL),
+                secs(&SI_TOTAL)
+            );
+        }
+    }
     if st.done {
         done_any = true; // `cxx:1207`: `myStatusSelfIntersection |= DONE5`
     }

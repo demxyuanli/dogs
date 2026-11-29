@@ -30,6 +30,25 @@ Per-item profile with RECORD_PHASE (logging inflates totals; ratios matter):
 So read time is dominated by ShapeFix (about 91s of 136.5s in the profiled
 run), not by entity resolution or pcurve association.
 
+ShapeFix_Face stage split measured with DOGS_FIX_TIME on the same 8,500 faces
+(profile run; the sums are the hot-path share, not wall time):
+
+| stage | time |
+|---|---:|
+| first wire round | 9.6s |
+| second wire round | 33.5s |
+| - of which FixSelfIntersection | 21.8s |
+| -- adjacent-edge pairs (FixIntersectingEdges) | 12.6s |
+| -- single-edge self-intersection | 8.3s |
+| -- non-adjacent tail | 0.8s |
+| - of which second-round rebuild/apply overhead | 11.7s |
+| periodic / seam / tail | 0.3s |
+
+Reference: OCCT 8.0.0 on the same end4 source (read + mesh + record, defl 0.1)
+takes 43.3s wall. The port read+record on the same settings is about 132s
+(read ~74s + render ~58s), so there is roughly a 3x gap, almost all in
+ShapeFix and the 2D intersector.
+
 ### end4 rt-step (source read -> write STEP -> re-read -> record)
 
 | stage | time |
@@ -78,17 +97,29 @@ sub-shape tree per styled item.
 
 ## 3. Roadmap
 
-### P0 - SBSM heal context hoist (read, quick win)
+### P0 - SBSM heal context hoist (investigated, rejected as-is)
 
 Files: crates/occt-exchange/src/step/read_topology/translate_shell_solid.rs,
 resolve_shell_based_surface_model.
 
-Experiment: open_heal_context at SBSM root, let child shells see the open
-context, close once on the compound. Confirm against
-StepToTopoDS_TranslateShellBasedSurfaceModel / STEPControl_ActorRead that
-FixShape is applied once per transfer root, not per child shell.
+Attempted 2026-11-29: open one heal context at the SBSM root, let child shells
+skip their per-shell ShapeFix_Shape, run one ShapeFixShape over the compound
+(compound arm clears the same-parameter/vertex-tol tails for children), then
+close once. Record/gate semantics looked right, but end4 source read went
+75.7s -> 196.4s. The cause is the shared ShapeBuild_ReShape: every child
+perform calls Context()->Apply while the replacement map grows with the
+8,771 shells, so the per-child apply cost grows too (effectively O(n^2)).
+The previous per-shell independent contexts were faster.
 
-Acceptance: end4 read time, end4/Honda rt-step records unchanged except known
+Revised options:
+1. Keep per-shell contexts and only share what is cheap (does not remove the
+   measured 29.3s tail).
+2. Make the reader's ReShape apply/lookup sub-linear per child (index the
+   replacements by TShape address instead of walking the map), then retry P0.
+3. Leave heal granularity alone and take P1 (self-intersection and
+   second-round overhead), which is the larger measured share.
+
+Acceptance for a retry: end4 read below 75s, records unchanged except known
 REAL diffs; step_obj_gates 4/4.
 
 ### P1 - ShapeFix_Face stage profile and optimization (read, biggest single item)
@@ -100,20 +131,42 @@ ShapeFix_Face.cxx / ShapeFix_Wire.cxx.
 
 Expected: 20-40s of end4 read. Acceptance as P0.
 
+Measured split (8,500 faces, DOGS_FIX_TIME):
+
+| sub-stage | time | share |
+|---|---:|---:|
+| second round - FixSelfIntersection | 21.8s | 50% |
+| -- adjacent-edge pair check | 12.6s | 29% |
+| -- single-edge self-intersection | 8.3s | 19% |
+| second round - rebuild/apply overhead | 11.7s | 27% |
+| first wire round | 9.6s | 22% |
+
 Code-level candidates already visible:
 
-- crates/occt-topo/src/shhealing/wire_fix/notched/perform.rs:138-177 calls
-  stored_manifold_edges(wire) in the while condition, again in the body, and
-  again for is_seam_use on every iteration. For a wire with E edges this is
-  O(E^2) Vec rebuilds; hoist the vector once and update it only when the wire
-  actually changes. Same pattern appears in several FixEdgeCurves loops.
-- ShapeFix_Face::perform runs a first and a second wire round per face
-  (perform.rs:116, :232). On one-face shells the second round is often a no-op;
-  measure the split before changing, and keep both rounds if they still fix
-  the same cases as cxx.
-- The per-face context.apply / stored_children / stored_faces calls each build
-  a Vec; a scratch buffer or a lazy child iterator would remove the allocations
-  without changing control flow.
+- FixIntersectingEdges / CheckIntersectingEdges
+  (crates/occt-topo/src/shhealing/wire_self_inter.rs:219+) uses the full edge
+  domains for every adjacent pair and calls Geom2dIntGInter::perform, which
+  polygonises both B-spline pcurves (Geom2dIntIntPolyPolyGen, min samples 20)
+  and intersects the polygons. 12.6s for 9,500 wires means ~0.36ms per pair.
+  Compare with OCCT's Geom2dInt_GInter / IntCurve_IntPolyPolyGen: check the
+  sampling/deflection parameters and the segment bbox pruning. A faithful
+  tuning of the polygon approximation is the main algorithmic lever; do not
+  invent a predicate that skips the check.
+- CheckSelfIntersectingEdge (wire_self_inter.rs:90) runs the single-curve
+  polygon self-intersection for every B-spline pcurve (8.3s). A curve already
+  known to be non-self-intersecting (e.g. a line/conic, which the intersector
+  already short-circuits) is cheap, so the cost is the B-spline families.
+  Profile the polygoniser before touching the checker.
+- ShapeFix_Wire FIXEdgeCurves paths rebuild stored_manifold_edges(wire) in the
+  while condition, in the body, and in is_seam_use on every iteration
+  (wire_fix/notched/perform.rs:138-177). For a wire with E edges this is O(E^2)
+  Vec rebuilds; hoist the vector once and update it only when the wire changes.
+- The second-round rebuild/apply overhead (11.7s) is context.apply /
+  stored_children / stored_faces / empty_copied_face per face. Use a scratch
+  child iterator or cache the child list for the duration of the face pass.
+- The first round (9.6s on end4, which has zero PCURVE records) is dominated by
+  FixAddPCurve: every edge gets a projected 2D curve. Check that the projected
+  curve is stored once and reused by the second round; do not recompute it.
 
 ### P1b - OCCT data-structure comparison
 

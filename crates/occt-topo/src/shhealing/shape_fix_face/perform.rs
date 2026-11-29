@@ -1,6 +1,7 @@
 //! `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:345-736`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use occt_core::precision::CONFUSION;
@@ -24,6 +25,21 @@ const DONE5: i32 = 0x0010;
 const DONE6: i32 = 0x0020;
 const DONE7: i32 = 0x0040;
 const DONE8: i32 = 0x0080;
+
+// Diagnostic only (DOGS_FIX_TIME): ShapeFix_Face stage totals on the read path.
+static FIX_N: AtomicU64 = AtomicU64::new(0);
+static FIX_INIT: AtomicU64 = AtomicU64::new(0);
+static FIX_FIRST: AtomicU64 = AtomicU64::new(0);
+static FIX_PERIODIC: AtomicU64 = AtomicU64::new(0);
+static FIX_SEAM: AtomicU64 = AtomicU64::new(0);
+static FIX_SECOND: AtomicU64 = AtomicU64::new(0);
+static FIX_TAIL: AtomicU64 = AtomicU64::new(0);
+static FIX_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+fn fix_time_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DOGS_FIX_TIME").is_some())
+}
 
 fn shape_key(shape: &TopoShape) -> usize {
     Arc::as_ptr(&shape.tshape) as usize
@@ -102,9 +118,13 @@ impl ShapeFixFace {
                 return false;
             }
         }
+        let ft = fix_time_on();
+        let t_all = std::time::Instant::now();
+        let t_init = std::time::Instant::now();
         let a_init_face = initial_face.0.clone();
         let mut face = apply_face(&initial_face, &mut self.context);
         self.face = Some(face.clone());
+        let d_init = t_init.elapsed().as_secs_f64();
 
         let saved_precision = self.precision;
         let builder = TopoBuilder::new();
@@ -113,6 +133,7 @@ impl ShapeFixFace {
         let mut is_replaced = false;
         let mut reorder_done5 = false;
 
+        let t_first = std::time::Instant::now();
         if self.modes.need_fix_wire() {
             // `cxx:388-395`: Apply then EmptyCopied tmpFace FORWARD.
             let mut s = face.0.clone();
@@ -208,16 +229,22 @@ impl ShapeFixFace {
             }
         }
 
+        let d_first = t_first.elapsed().as_secs_f64();
         // `cxx:493-494`.
         self.result = Some(face.0.clone());
         let sav_shape = face.0.clone();
+        let t_periodic = std::time::Instant::now();
         if self.modes.need_fix_periodic_degenerated() {
             self.fix_periodic_degenerated();
         }
+        let d_periodic = t_periodic.elapsed().as_secs_f64();
+        let t_seam = std::time::Instant::now();
         if self.modes.need_fix_missing_seam() && self.fix_missing_seam() {
             self.status |= DONE3;
         }
+        let d_seam = t_seam.elapsed().as_secs_f64();
 
+        let t_second = std::time::Instant::now();
         let root = self.result.clone().unwrap_or_else(|| face.0.clone());
         let second_modes = self.wire_modes.second_wire_round();
         let wire_precision = self.precision;
@@ -341,8 +368,10 @@ impl ShapeFixFace {
             }
         }
 
+        let d_second = t_second.elapsed().as_secs_f64();
         self.precision = saved_precision;
 
+        let t_tail = std::time::Instant::now();
         // `cxx:752-774`: reorder-only Replace chain then Apply(aInitFace).
         if self.status != 0 && !is_replaced && !is_same(&a_init_face, &sav_shape) {
             if !map_reordered_wires.is_empty() {
@@ -373,6 +402,34 @@ impl ShapeFixFace {
                 }
             }
             self.result = Some(self.context.apply(&final_root));
+        }
+        let d_tail = t_tail.elapsed().as_secs_f64();
+
+        if ft {
+            let total = t_all.elapsed().as_secs_f64();
+            FIX_N.fetch_add(1, Ordering::Relaxed);
+            FIX_INIT.fetch_add((d_init * 1e9) as u64, Ordering::Relaxed);
+            FIX_FIRST.fetch_add((d_first * 1e9) as u64, Ordering::Relaxed);
+            FIX_PERIODIC.fetch_add((d_periodic * 1e9) as u64, Ordering::Relaxed);
+            FIX_SEAM.fetch_add((d_seam * 1e9) as u64, Ordering::Relaxed);
+            FIX_SECOND.fetch_add((d_second * 1e9) as u64, Ordering::Relaxed);
+            FIX_TAIL.fetch_add((d_tail * 1e9) as u64, Ordering::Relaxed);
+            FIX_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
+            let n = FIX_N.load(Ordering::Relaxed);
+            let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+            if n % 500 == 0 {
+                eprintln!(
+                    "DOGS_FIX faces={} init={:.2}s first={:.2}s periodic={:.2}s seam={:.2}s second={:.2}s tail={:.2}s total={:.2}s",
+                    n,
+                    secs(&FIX_INIT),
+                    secs(&FIX_FIRST),
+                    secs(&FIX_PERIODIC),
+                    secs(&FIX_SEAM),
+                    secs(&FIX_SECOND),
+                    secs(&FIX_TAIL),
+                    secs(&FIX_TOTAL)
+                );
+            }
         }
 
         self.status != 0
