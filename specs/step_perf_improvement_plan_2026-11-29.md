@@ -156,6 +156,26 @@ Code-level candidates already visible:
   First measure samples-per-curve and segment-pair counts against OCCT's
   Intf_InterferencePolygon2d; then add the same bbox/sweep rejection OCCT uses.
   Do not skip the check with an invented predicate.
+
+P1a measurement (2026-11-29):
+
+- The self-intersection path made 6,785 calls on end4, with 179.5 segments on
+  average (min 18, max 600) and 1.21M segments total. That is roughly 100M
+  segment-pair bbox checks for 8.3s, i.e. the cost is the nested polygon loop,
+  not the curve sampling itself.
+- Intf_InterferencePolygon2d (crates/occt-geombase/src/intf/
+  interference_polygon2d.rs) already carries OCCT's per-segment Bnd_Box2d
+  rejection in both Interference(Obje) and Interference(Obje1, Obje2)
+  (cxx:178-210 / :141-174). There is no missing pruning rule to add.
+- A candidate that builds each polygon's segment boxes once instead of once per
+  pair was implemented. Measurements were then dominated by host slowdown
+  (parse_records 0.8s -> 1.7s, source read 75.7s -> 174s for the same binary
+  and settings), so the candidate could not be shown to help and was reverted;
+  no gate was run on it.
+- Next for P1a: a stable microbenchmark on a fixed pcurve set (same process,
+  cache on/off), counting intersect() calls and box constructions. Only then
+  decide between box reuse, avoiding the per-pair Vec in Intersect, or a faster
+  segment intersector. Do not change the OCCT pair set.
 - CheckSelfIntersectingEdge (wire_self_inter.rs:90) runs the single-curve
   polygon self-intersection for every B-spline pcurve (8.3s). A curve already
   known to be non-self-intersecting (e.g. a line/conic, which the intersector
