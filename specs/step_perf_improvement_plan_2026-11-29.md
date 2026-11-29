@@ -149,9 +149,13 @@ Code-level candidates already visible:
   polygonises both B-spline pcurves (Geom2dIntIntPolyPolyGen, min samples 20)
   and intersects the polygons. 12.6s for 9,500 wires means ~0.36ms per pair.
   Compare with OCCT's Geom2dInt_GInter / IntCurve_IntPolyPolyGen: check the
-  sampling/deflection parameters and the segment bbox pruning. A faithful
-  tuning of the polygon approximation is the main algorithmic lever; do not
-  invent a predicate that skips the check.
+  sampling/deflection parameters and the segment bbox pruning. The port's
+  kernel is Geom2dIntIntPolyPolyGen (crates/occt-geom2d/src/geom2d_int/
+  int_poly_poly_gen): perform_poly / perform_self_poly test polygon segment
+  pairs, so the sample count per B-spline pcurve directly drives the cost.
+  First measure samples-per-curve and segment-pair counts against OCCT's
+  Intf_InterferencePolygon2d; then add the same bbox/sweep rejection OCCT uses.
+  Do not skip the check with an invented predicate.
 - CheckSelfIntersectingEdge (wire_self_inter.rs:90) runs the single-curve
   polygon self-intersection for every B-spline pcurve (8.3s). A curve already
   known to be non-self-intersecting (e.g. a line/conic, which the intersector
