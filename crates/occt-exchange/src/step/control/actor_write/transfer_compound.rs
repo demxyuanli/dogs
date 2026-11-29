@@ -1,8 +1,17 @@
 //! `TransferCompound` / `TransferSubShape` (`ActorWrite.cxx:1729-2071`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use occt_topo::abs::ShapeType;
+
+// Diagnostic only (DOGS_WRITE): TransferSubShape stage totals.
+static SUB_N: AtomicU64 = AtomicU64::new(0);
+static SUB_FIND: AtomicU64 = AtomicU64::new(0);
+static SUB_PART: AtomicU64 = AtomicU64::new(0);
+static SUB_TRANSFER: AtomicU64 = AtomicU64::new(0);
+static SUB_ASM: AtomicU64 = AtomicU64::new(0);
+static SUB_TOTAL: AtomicU64 = AtomicU64::new(0);
 use occt_topo::shape::TopoShape;
 
 use crate::step::construct::{Assembly, Part};
@@ -30,6 +39,14 @@ pub(crate) fn transfer_compound(
     let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
     let the_shape = mapper.value().clone();
     let params = actor.write_params();
+    let trace = std::env::var_os("DOGS_WRITE").is_some();
+    if trace {
+        eprintln!(
+            "DOGS_WRITE transfer_compound type={:?} children={}",
+            the_shape.shape_type(),
+            direct_children(&the_shape).len()
+        );
+    }
 
     let is_nm_mode = params.write_nonmanifold != 0;
     let is_manifold = if is_nm_mode {
@@ -67,11 +84,22 @@ pub(crate) fn transfer_compound(
     if !free_vertices.is_empty() {
         rep_item_seq.push(make_compound_of(&free_vertices));
     }
+    if trace {
+        eprintln!(
+            "DOGS_WRITE transfer_compound rep_items={} free_vertices={}",
+            rep_item_seq.len(),
+            free_vertices.len()
+        );
+    }
 
     let binder = transient_result(Arc::new(StepGeomItem::with_id(
         "SHAPE_DEFINITION_REPRESENTATION",
         sdr0 as i32,
     )));
+    // Tail of the result chain binder builds below. Kept so each child's
+    // copied results can be spliced in one link instead of calling
+    // add_next_result (which walks the whole chain) per result.
+    let mut parent_tail = binder.clone();
 
     let mut item_seq: Vec<Arc<StepGeomItem>> = Vec::new();
     item_seq.push(actor.default_axis());
@@ -80,7 +108,15 @@ pub(crate) fn transfer_compound(
         ctx.next_level();
     }
 
-    for item in &rep_item_seq {
+    for (idx, item) in rep_item_seq.iter().enumerate() {
+        let t_item = std::time::Instant::now();
+        if trace && (idx % 25 == 0 || idx + 1 == rep_item_seq.len()) {
+            eprintln!(
+                "DOGS_WRITE compound item {}/{}",
+                idx + 1,
+                rep_item_seq.len()
+            );
+        }
         let subs = shape_mapper(item.clone());
         let mut ax1: Option<Arc<StepGeomItem>> = None;
         let bnd = actor.transfer_sub_shape(
@@ -96,6 +132,10 @@ pub(crate) fn transfer_compound(
             item_seq.push(ax);
         }
         // Copy binder results onto upper binder (`cxx:1857-1866`).
+        let t_copy = std::time::Instant::now();
+        let mut n_copy = 0usize;
+        let mut local_head: Option<BinderHandle> = None;
+        let mut local_tail: Option<BinderHandle> = None;
         let mut cur = bnd;
         let mut seen: Vec<BinderHandle> = Vec::new();
         while let Some(b) = cur {
@@ -103,12 +143,42 @@ pub(crate) fn transfer_compound(
                 break;
             }
             seen.push(b.clone());
+            n_copy += 1;
             if let Some(simple) = b.as_any().downcast_ref::<SimpleBinderOfTransient>() {
                 if let Some(res) = simple.result() {
-                    binder.add_next_result(transient_result(res));
+                    let nb = transient_result(res);
+                    if let Some(tail) = &local_tail {
+                        tail.set_next_result(Some(nb.clone()));
+                    } else {
+                        local_head = Some(nb.clone());
+                    }
+                    local_tail = Some(nb);
                 }
             }
             cur = b.next_result();
+        }
+        if let Some(head) = local_head {
+            if parent_tail.next_result().is_none() {
+                parent_tail.set_next_result(Some(head));
+            } else {
+                // Defensive: another producer appended between items (not
+                // expected in this loop) - fall back to the scan.
+                parent_tail.add_next_result(head);
+            }
+            if let Some(tail) = local_tail {
+                parent_tail = tail;
+            }
+        }
+        let item_s = t_item.elapsed().as_secs_f64();
+        let copy_s = t_copy.elapsed().as_secs_f64();
+        if trace && (copy_s > 0.2 || n_copy > 1000 || item_s > 0.5) {
+            eprintln!(
+                "DOGS_WRITE compound item {} copy={:.3}s results={} total={:.3}s",
+                idx + 1,
+                copy_s,
+                n_copy,
+                item_s
+            );
         }
     }
     {
@@ -149,6 +219,8 @@ pub(crate) fn transfer_sub_shape(
     let mapper0 = start.as_any().downcast_ref::<ShapeMapper>()?;
     let shape = mapper0.value().clone();
     let params = actor.write_params();
+    let trace = std::env::var_os("DOGS_WRITE").is_some();
+    let t0 = std::time::Instant::now();
 
     let mut sh0 = shape.clone();
     let mut is_shape_located = false;
@@ -168,6 +240,8 @@ pub(crate) fn transfer_sub_shape(
     }
 
     let resbind_existing = fp.find(mapper.as_ref());
+    let d_find = t0.elapsed().as_secs_f64();
+    let t_part = std::time::Instant::now();
     let mut sdr = sdr0;
     let mut iasdr = false;
     if let Some(ref b) = resbind_existing {
@@ -198,6 +272,8 @@ pub(crate) fn transfer_sub_shape(
         "SHAPE_DEFINITION_REPRESENTATION",
         sdr as i32,
     )));
+    let d_part = t_part.elapsed().as_secs_f64();
+    let t_transfer = std::time::Instant::now();
 
     let mut is_just_transferred = false;
     let mut resbind = resbind_existing;
@@ -217,6 +293,8 @@ pub(crate) fn transfer_sub_shape(
         is_just_transferred = true;
         let _ = resbind1;
     }
+    let d_transfer = t_transfer.elapsed().as_secs_f64();
+    let t_asm = std::time::Instant::now();
 
     // Assembly placement (`cxx:1980-2015`) via GeomToStep makers.
     let ax0 = actor.default_axis();
@@ -303,6 +381,7 @@ pub(crate) fn transfer_sub_shape(
     );
 
     // Roots for assembly link + part (`cxx:2018-2041`).
+    let d_asm = t_asm.elapsed().as_secs_f64();
     let mut roots: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::new();
     roots.push(cdsr as Arc<dyn std::any::Any + Send + Sync>);
     let _ = mkitem.item_value(); // keep MakeRelationship draft for nauo_id side effects
@@ -348,5 +427,28 @@ pub(crate) fn transfer_sub_shape(
         }
     }
 
+    if trace {
+        let total = t0.elapsed().as_secs_f64();
+        SUB_N.fetch_add(1, Ordering::Relaxed);
+        SUB_FIND.fetch_add((d_find * 1e9) as u64, Ordering::Relaxed);
+        SUB_PART.fetch_add((d_part * 1e9) as u64, Ordering::Relaxed);
+        SUB_TRANSFER.fetch_add((d_transfer * 1e9) as u64, Ordering::Relaxed);
+        SUB_ASM.fetch_add((d_asm * 1e9) as u64, Ordering::Relaxed);
+        SUB_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
+        let n = SUB_N.load(Ordering::Relaxed);
+        let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        if n % 200 == 0 || total > 1.0 {
+            eprintln!(
+                "DOGS_WRITE TransferSubShape n={} find={:.2}s part={:.2}s transfer={:.2}s asm={:.2}s total={:.2}s last_total={:.3}s",
+                n,
+                secs(&SUB_FIND),
+                secs(&SUB_PART),
+                secs(&SUB_TRANSFER),
+                secs(&SUB_ASM),
+                secs(&SUB_TOTAL),
+                total
+            );
+        }
+    }
     Some(resprod)
 }

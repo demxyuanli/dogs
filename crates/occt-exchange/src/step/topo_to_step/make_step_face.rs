@@ -1,7 +1,15 @@
 //! `TopoDSToStep_MakeStepFace` (`TopoDSToStep_MakeStepFace.cxx`).
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+// Diagnostic only (DOGS_WRITE): aggregate MakeStepFace stage totals.
+static FACE_N: AtomicU64 = AtomicU64::new(0);
+static FACE_SURF: AtomicU64 = AtomicU64::new(0);
+static FACE_WIRES: AtomicU64 = AtomicU64::new(0);
+static FACE_PC: AtomicU64 = AtomicU64::new(0);
+static FACE_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 use occt_core::gp::{GpAx2, GpCirc, GpPnt};
 use occt_core::kernel::geomabs::Shape as GeomAbsShape;
@@ -60,6 +68,8 @@ impl MakeStepFace {
         factors: &StepDataFactors,
         write_nonmanifold: i32,
     ) {
+        let trace = std::env::var_os("DOGS_WRITE").is_some();
+        let t_all = std::time::Instant::now();
         // Face given with relative orientation; work on FORWARD (`cxx:109-111`).
         let mut sh = a_face.0.clone();
         sh = sh.oriented(Orientation::Forward);
@@ -107,6 +117,9 @@ impl MakeStepFace {
         }
 
         let wires = wires_of_face(&forward_face);
+        if trace {
+            eprintln!("DOGS_WRITE face begin wires={}", wires.len());
+        }
         if wires.is_empty() {
             if let Some(b) = result_from_shape(fp, &a_face.0) {
                 b.add_warning(" Face without wire not mapped");
@@ -141,6 +154,7 @@ impl MakeStepFace {
         a_tool.set_surface_reversed(false);
 
         // GeomToStep_MakeSurface (`MakeStepFace.cxx` surface Init).
+        let t_surf = std::time::Instant::now();
         let Some(surface_item) = emit_surface(surf.as_ref(), factors) else {
             if let Some(b) = result_from_shape(fp, &a_face.0) {
                 b.add_warning(" Face without Step surface not mapped");
@@ -149,6 +163,7 @@ impl MakeStepFace {
             self.root.done = false;
             return;
         };
+        let d_surf = t_surf.elapsed().as_secs_f64();
 
         let mut bounds: Vec<Arc<StepGeomItem>> = Vec::new();
         let mut mk_wire = MakeStepWire::new();
@@ -160,6 +175,7 @@ impl MakeStepFace {
         // i.e. `wire_fwd == face_forward`. A further negation on the REVERSED
         // arm inverted FACE_BOUND vs OCCT / WriteCtx (Shape-1: 42/21 vs 32/31).
         let face_forward = a_face.0.orientation().is_forward();
+        let t_wires = std::time::Instant::now();
         for w in wires.iter() {
             mk_wire.init(w, a_tool, fp, factors, write_nonmanifold);
             if !mk_wire.is_done() {
@@ -175,6 +191,7 @@ impl MakeStepFace {
             bounds.push(Arc::new(fb));
         }
 
+        let d_wires = t_wires.elapsed().as_secs_f64();
         if bounds.is_empty() {
             self.error = MakeFaceError::NoWireMapped;
             self.root.done = false;
@@ -182,13 +199,16 @@ impl MakeStepFace {
         }
 
         // `MakeStepFace.cxx:329-460`: attach PCURVEs to SURFACE_CURVE / SEAM_CURVE.
+        let mut d_pc = 0.0f64;
         if !a_tool.faceted() && a_tool.pcurve_mode() != 0 {
+            let t_pc = std::time::Instant::now();
             attach_pcurves(
                 &forward_face,
                 &surface_item,
                 a_tool,
                 factors,
             );
+            d_pc = t_pc.elapsed().as_secs_f64();
         }
 
         let same_sense = a_face.0.orientation() == Orientation::Forward;
@@ -204,6 +224,32 @@ impl MakeStepFace {
         self.error = MakeFaceError::FaceDone;
         self.root.done = true;
         self.result = Some(item);
+        if trace {
+            let total = t_all.elapsed().as_secs_f64();
+            FACE_N.fetch_add(1, Ordering::Relaxed);
+            FACE_SURF.fetch_add((d_surf * 1e9) as u64, Ordering::Relaxed);
+            FACE_WIRES.fetch_add((d_wires * 1e9) as u64, Ordering::Relaxed);
+            FACE_PC.fetch_add((d_pc * 1e9) as u64, Ordering::Relaxed);
+            FACE_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
+            let n = FACE_N.load(Ordering::Relaxed);
+            let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+            if n % 200 == 0 {
+                eprintln!(
+                    "DOGS_WRITE MakeStepFace progress faces={} surf={:.2}s wires={:.2}s pcurves={:.2}s total={:.2}s",
+                    n,
+                    secs(&FACE_SURF),
+                    secs(&FACE_WIRES),
+                    secs(&FACE_PC),
+                    secs(&FACE_TOTAL)
+                );
+            }
+            if total > 1.0 {
+                eprintln!(
+                    "DOGS_WRITE MakeStepFace slow {:.3}s surf={:.3}s wires={:.3}s pc={:.3}s",
+                    total, d_surf, d_wires, d_pc
+                );
+            }
+        }
         let _ = (ShapeType::Face, TopoShape::new, Wire::new, factors);
     }
 

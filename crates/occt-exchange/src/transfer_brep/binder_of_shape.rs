@@ -144,6 +144,9 @@ impl Binder for BinderOfShape {
             c.next = next;
         }
     }
+    fn take_next_result(&self) -> Option<BinderHandle> {
+        self.core.write().ok().and_then(|mut c| c.next.take())
+    }
     fn add_next_result(&self, next: BinderHandle) {
         if self.next_result().is_none() {
             self.set_next_result(Some(next));

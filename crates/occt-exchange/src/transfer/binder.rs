@@ -39,6 +39,8 @@ pub trait Binder: Send + Sync {
     }
     fn next_result(&self) -> Option<BinderHandle>;
     fn set_next_result(&self, next: Option<BinderHandle>);
+    /// Detach the next link (used by the iterative drop of a long chain).
+    fn take_next_result(&self) -> Option<BinderHandle>;
     /// `AddResult` next-chain (`Binder.cxx:75-104`).
     fn add_next_result(&self, next: BinderHandle);
     fn merge(&self, other: &dyn Binder);
@@ -65,6 +67,18 @@ struct BinderCore {
     warnings: Vec<String>,
     fails: Vec<(String, String)>,
     next: Option<BinderHandle>,
+}
+
+impl Drop for BinderCore {
+    fn drop(&mut self) {
+        // A compound/assembly transfer builds next chains with millions of
+        // links; the recursive Arc drop would exhaust the thread stack.
+        let mut cur = self.next.take();
+        while let Some(b) = cur {
+            cur = b.take_next_result();
+            // b's next is now detached, so dropping b does not recurse.
+        }
+    }
 }
 
 impl BinderCore {
@@ -194,6 +208,9 @@ macro_rules! impl_binder_core {
                 if let Ok(mut c) = self.core.write() {
                     c.next = next;
                 }
+            }
+            fn take_next_result(&self) -> Option<BinderHandle> {
+                self.core.write().ok().and_then(|mut c| c.next.take())
             }
             fn add_next_result(&self, next: BinderHandle) {
                 add_next_result_chain(self, next);
@@ -437,6 +454,9 @@ impl Binder for BinderOfTransientInteger {
     }
     fn set_next_result(&self, next: Option<BinderHandle>) {
         self.inner.set_next_result(next);
+    }
+    fn take_next_result(&self) -> Option<BinderHandle> {
+        self.inner.take_next_result()
     }
     fn add_next_result(&self, next: BinderHandle) {
         self.inner.add_next_result(next);

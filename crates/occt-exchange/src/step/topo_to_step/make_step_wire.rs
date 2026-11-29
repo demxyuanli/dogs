@@ -62,6 +62,12 @@ impl MakeStepWire {
         write_nonmanifold: i32,
     ) {
         a_tool.set_current_wire(a_wire.clone());
+        if std::env::var_os("DOGS_WRITE").is_some() {
+            eprintln!(
+                "DOGS_WRITE wire begin edges={}",
+                edges_of_wire(a_wire).len()
+            );
+        }
 
         if a_tool.is_bound(&a_wire.0) {
             self.error = MakeWireError::WireDone;

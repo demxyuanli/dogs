@@ -84,17 +84,23 @@ fn should_avoid(ty: ShapeType, to_avoid: ShapeType) -> bool {
     to_avoid != ShapeType::Shape && to_avoid == ty
 }
 
-fn explorer_walk(s: &TopoShape, to_find: ShapeType, to_avoid: ShapeType, out: &mut Vec<TopoShape>) {
-    let ty = s.shape_type();
-    if ty == to_find {
-        out.push(s.clone());
-        return;
-    }
-    if !is_more_complex(ty, to_find) || should_avoid(ty, to_avoid) {
-        return;
-    }
-    for child in cumulated_children(s) {
-        explorer_walk(&child, to_find, to_avoid, out);
+fn explorer_walk(root: &TopoShape, to_find: ShapeType, to_avoid: ShapeType, out: &mut Vec<TopoShape>) {
+    // TopExp_Explorer keeps an explicit stack (TopExp_Explorer.cxx:110-172), so a
+    // deep compound chain cannot exhaust the call stack here. Push children in
+    // reverse to keep the recursive pre-order (first child visited first).
+    let mut stack = vec![root.clone()];
+    while let Some(s) = stack.pop() {
+        let ty = s.shape_type();
+        if ty == to_find {
+            out.push(s);
+            continue;
+        }
+        if !is_more_complex(ty, to_find) || should_avoid(ty, to_avoid) {
+            continue;
+        }
+        for child in cumulated_children(&s).into_iter().rev() {
+            stack.push(child);
+        }
     }
 }
 

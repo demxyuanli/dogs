@@ -1,8 +1,12 @@
 //! `TopoDSToStep_MakeStepEdge` (`TopoDSToStep_MakeStepEdge.cxx`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use occt_topo::abs::Orientation;
+
+// Diagnostic only (DOGS_WRITE): first slow edges, sampled for stage ratios.
+static SLOW_N: AtomicU64 = AtomicU64::new(0);
 use occt_topo::brep_tool::BRepTool;
 use occt_topo::shape::{Edge, Face, TopoShape, Vertex};
 use occt_topo::topo_tools::{edge_vertices, explorer_shapes, is_same};
@@ -50,6 +54,12 @@ impl MakeStepEdge {
         write_nonmanifold: i32,
     ) {
         a_tool.set_current_edge(a_edge.clone());
+        let trace = std::env::var_os("DOGS_WRITE").is_some();
+        let t0 = std::time::Instant::now();
+        if trace {
+            let (f, l) = BRepTool::edge_parameters(a_edge);
+            eprintln!("DOGS_WRITE edge begin range=({f:.6},{l:.6})");
+        }
 
         if write_nonmanifold != 0 {
             if let Some(existing) = find_typed_edge(fp, &a_edge.0) {
@@ -67,6 +77,7 @@ impl MakeStepEdge {
             return;
         }
 
+        let t_seam = std::time::Instant::now();
         let mut is_seam = false;
         if let Some(face) = a_tool.current_face() {
             // `BRep_Tool::IsClosed(E, F)` stand-in via seam occurrence count.
@@ -78,6 +89,7 @@ impl MakeStepEdge {
             }
             is_seam = count >= 2;
         }
+        let d_seam = t_seam.elapsed().as_secs_f64();
 
         if matches!(
             a_edge.0.orientation(),
@@ -91,6 +103,7 @@ impl MakeStepEdge {
             return;
         }
 
+        let t_vert = std::time::Instant::now();
         let (vfirst, vlast) = edge_vertices(a_edge);
         let Some(vfirst) = vfirst else {
             self.error = MakeEdgeError::EdgeOther;
@@ -123,9 +136,25 @@ impl MakeStepEdge {
             return;
         };
 
+        let d_vert = t_vert.elapsed().as_secs_f64();
         // GeomToStep_MakeCurve (`cxx:260-261`): null geometry when not done;
         // `cxx:263-309` synthesizes from pcurve when 3d is absent.
+        let curve_kind = BRepTool::edge_curve(a_edge)
+            .map(|c| {
+                if c.is_line() {
+                    ("line", 0usize)
+                } else if c.gp_circ().is_some() {
+                    ("circle", 0)
+                } else if let Some(p) = c.bspline_poles() {
+                    ("bspline", p.len())
+                } else {
+                    ("other", 0)
+                }
+            })
+            .unwrap_or(("none", 0));
+        let t_curve = std::time::Instant::now();
         let mut curve_item = emit_edge_curve_geom(a_edge, a_tool, factors);
+        let d_curve = t_curve.elapsed().as_secs_f64();
 
         // `MakeStepEdge.cxx:332-353`: when `PCurveMode() != 0`, wrap the 3d
         // curve in `SURFACE_CURVE` / `SEAM_CURVE` with an empty associated
@@ -154,6 +183,17 @@ impl MakeStepEdge {
         }
         ec.reals.push(1.0); // same_sense .T.
 
+        if trace {
+            let total = t0.elapsed().as_secs_f64();
+            if total > 0.005
+                && SLOW_N.fetch_add(1, Ordering::Relaxed) < 20
+            {
+                eprintln!(
+                    "DOGS_WRITE edge slow seam={:.3}s vert={:.3}s curve={:.3}s total={:.3}s kind={}({})",
+                    d_seam, d_vert, d_curve, total, curve_kind.0, curve_kind.1
+                );
+            }
+        }
         let item = Arc::new(ec);
         a_tool.bind(&a_edge.0, item.clone());
         self.error = MakeEdgeError::EdgeDone;
