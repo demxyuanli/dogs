@@ -307,35 +307,32 @@ impl IgesWriter {
         // branch applies (and is `None` for the orientations OCCT leaves alone).
         let reversal = face_reversal(f);
         let surf_idx = self.emit_face_surface(f, reversal.as_ref())?;
-        // `ShapeAnalysis::OuterWire` / `TransferFace` walk a FORWARD face
-        // (`ShapeAnalysis.cxx:238-264`; BRep-mode `TransferFace` Reverse()s
-        // first at `BRepToIGESBRep_Entity.cxx:535+`). TotCross2D on a REVERSED
-        // face flips the outer/hole sign, which swaps the 144 contours.
-        let face_fwd = Face(
-            f.0.clone()
-                .oriented(occt_topo::abs::Orientation::Forward),
-        );
-        // `BRepToIGES_BRShell.cxx:126-237`: a REVERSED face is first copied and
-        // `B.MakeFace(aFace, ...)` re-creates the face, which resets its
-        // orientation to FORWARD (`TopoDS_Builder.cxx:28-32`). The wires are
-        // added from the REVERSED original with `Oriented(W.Orientation())`
-        // (`cxx:153-154`, `:167-168`), so exploring the FORWARD copy yields them
-        // REVERSED, and `ShapeExtend_WireData::Init` then prepends each edge and
-        // flips its orientation (`ShapeExtend_WireData.cxx:74-121`).
-        // `wire_data_edges` performs that same reversal, so the wires handed to
-        // it must carry the face's REVERSED orientation.
-        //
-        // UNPORTED (`cxx:135-142`): when `UReversed()` is null OCCT returns a
-        // null entity, i.e. it drops the face. `emit_face_surface` still emits
-        // such a face with its own surface, so the flip below stays consistent
-        // with the un-mirrored p-curves the rest of this path writes.
+        // `TransferFace` explores a FORWARD copy (`BRepToIGES_BRShell.cxx:122`,
+        // `:151`, `:275`); `ShapeAnalysis::OuterWire` does the same internally
+        // (`ShapeAnalysis.cxx:240-241`).
+        let face_fwd = Face(f.0.clone().oriented(occt_topo::abs::Orientation::Forward));
+        // `ShapeAnalysis::OuterWire` (`ShapeAnalysis.cxx:238-264`) explores a        // FORWARD copy of the face (`cxx:240-241`), so the wires it measures sit
+        // at their stored orientation. `TransferFace` calls it twice: on the
+        // REVERSED original (`BRepToIGES_BRShell.cxx:149`, only to order the wire
+        // insertion) and on the rebuilt face (`cxx:275`, the contour the 144
+        // entity carries). The rebuilt face holds the emission-time wire
+        // orientation set below over U-mirrored pcurves (`cxx:143`, `:175-181`);
+        // the mirror and that orientation switch each negate a wire's signed
+        // area, so both calls pick the same wire as this pre-switch list.
         let mut wires = wires_of_face(&face_fwd);
+        let outer_index = occt_topo::meshing::model_builder::outer_of_wires(&wires, &face_fwd)
+            .and_then(|o| {
+                wires
+                    .iter()
+                    .position(|w| Arc::as_ptr(&w.0.tshape) == Arc::as_ptr(&o.0.tshape))
+            });
         if f.0.orientation() == occt_topo::abs::Orientation::Reversed {
             for w in wires.iter_mut() {
                 let o = w.0.orientation().reversed();
                 w.0 = w.0.clone().oriented(o);
             }
         }
+        let outer_wire = outer_index.map(|i| wires[i].clone());
         if occt_topo::debug_flags::iges_trace_wire() {
             for w in &wires {
                 let raw = w.0.tshape.read().expect("poisoned TShape lock").children.clone();
@@ -420,11 +417,6 @@ impl IgesWriter {
             }
             _ => (0.0, 1.0, 0.0, 1.0),
         };
-        // `ShapeAlgo::AlgoContainer()->OuterWire(aFace)` (`cxx:275`) resolves to
-        // `ShapeAnalysis::OuterWire` (`ShapeAnalysis.cxx`: the last wire, or the
-        // first one with a non-negative `TotCross2D`) on the FORWARD face.
-        let outer_wire =
-            occt_topo::meshing::model_builder::outer_of_wires(&wires, &face_fwd);
         let mut curve_refs: Vec<usize> = Vec::new();
         let mut outer_curve: Option<usize> = None;
         let mut inner_curves: Vec<usize> = Vec::new();

@@ -54,7 +54,7 @@ pub(super) fn get_shells(lfaces: &[TopoShape], multi_edges: &HashSet<ShapeMapKey
     let mut faces_in_shell = 1usize;
     let mut seq_unconnect: Vec<TopoShape> = Vec::new();
 
-    let phase = std::env::var_os("RECORD_PHASE").is_some();
+    let phase = crate::debug_flags::record_phase();
     let t_pass = std::time::Instant::now();
     let mut iters = 0usize;
     while face_idx < processing.len() {

@@ -431,7 +431,7 @@ pub fn point_surface_extrema_box_reuse<'a>(
         if dbg {
             let (u, v, q) = ex.point(n);
             eprintln!(
-                "ZZ_EXTPS n={n}/{nb} uv=({u:.17},{v:.17}) d2={d2:.9e} q=({:.9},{:.9},{:.9})",
+                "ZZ_EXTPS n={n}/{nb} uv=({u:.17e},{v:.17e}) d2={d2:.17e} q=({:.9},{:.9},{:.9})",
                 q.x(),
                 q.y(),
                 q.z()

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use occt_topo::topo_tools::ShapeMapKey;
 
 use crate::if_select::enums::ReturnStatus;
+use crate::step::caf_attr_scan::AttrScan;
 use crate::step::dim_tol::GdtEntityIndex;
 use crate::transfer::process::TransientProcess;
 use crate::xs_control::XsWorkSession;
@@ -58,6 +59,11 @@ pub struct CafReader {
 
     pub(crate) file_path: Option<String>,
     pub(crate) content: Option<String>,
+    /// `AttrScan` of `content`. `AttrScan::from_content` parses every record,
+    /// and the `ReadColors` / `ReadNames` / `ReadLayers` / ... passes all ask
+    /// for the same scan, so it is built once and invalidated by `ReadFile` /
+    /// `ReadStream` / `Init`.
+    pub(crate) attr_scan_cache: std::cell::OnceCell<AttrScan>,
     pub(crate) session: Option<Arc<Mutex<XsWorkSession>>>,
 }
 
@@ -83,6 +89,7 @@ impl CafReader {
             files: HashMap::new(),
             file_path: None,
             content: None,
+            attr_scan_cache: std::cell::OnceCell::new(),
             session: None,
         }
     }
@@ -102,6 +109,7 @@ impl CafReader {
         self.gdt_map.clear();
         self.entity_labels.clear();
         self.gdt_index = None;
+        self.attr_scan_cache = std::cell::OnceCell::new();
     }
 
     /// TransientProcess from the attached work session, when present.
@@ -121,6 +129,7 @@ impl CafReader {
             Ok(content) => {
                 self.file_path = Some(the_file_name.to_string());
                 self.content = Some(content);
+                self.attr_scan_cache = std::cell::OnceCell::new();
                 ReturnStatus::RetDone
             }
             Err(_) => ReturnStatus::RetError,
@@ -131,6 +140,7 @@ impl CafReader {
     pub fn read_stream(&mut self, the_name: &str, content: &str) -> ReturnStatus {
         self.file_path = Some(the_name.to_string());
         self.content = Some(content.to_string());
+        self.attr_scan_cache = std::cell::OnceCell::new();
         ReturnStatus::RetDone
     }
 

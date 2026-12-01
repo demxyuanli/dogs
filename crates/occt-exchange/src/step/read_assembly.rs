@@ -272,17 +272,24 @@ pub(in crate::step) fn nauo_target(
     None
 }
 
-/// Applies a placement to a transferred child, baking it into a copy as
-/// `STEPControl_ActorRead::ApplyTransformation` does (`cxx:950-961`). The
-/// geometry registry is location-blind, so the placement cannot ride on
-/// `TopoShape::location` (same mechanism as `MAPPED_ITEM`).
+/// Applies a placement to a transferred child as
+/// `STEPControl_ActorRead::ApplyTransformation` does (`cxx:950-961`):
+/// `aShape.Move(TopLoc_Location(Trsf))`. Keeping the placement as a
+/// `TopLoc_Location` (rather than baking a transformed copy) preserves the
+/// `TShape` sharing OCCT relies on: a writer's `STEPControl_ActorWrite::
+/// TransferSubShape` (`cxx:1916-1930`) strips the location and binds by the
+/// unlocated `TShape`, so repeated instances reuse one representation. Geometry
+/// access applies the location through `BRepTool::*_world`
+/// (`BRep_Tool.cxx:110-141`).
 fn place(shape: &TopoShape, trsf: Option<&occt_core::gp::GpTrsf>) -> TopoShape {
+    let mut placed = shape.clone();
     match trsf {
         Some(t) if t.form() != occt_core::gp::TrsfForm::Identity => {
-            occt_topo::shape_ops::transformed_copy(shape, t).unwrap_or_else(|_| shape.clone())
+            placed.move_location(&occt_core::toploc::TopLocLocation::from_transformation(t));
         }
-        _ => shape.clone(),
+        _ => {}
     }
+    placed
 }
 
 /// Emits one document node per product that owns geometry, walking the tree

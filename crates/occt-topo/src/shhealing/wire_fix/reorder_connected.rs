@@ -1,6 +1,33 @@
 use super::*;
 use crate::shape_fix_compose_shell::{ReShape, SharedReShape};
 
+/// Temporary diagnostic switch (`ZZ_PORT_FC`), off unless the environment
+/// variable is set. Used to trace one junction while aligning the reader.
+pub(in crate::shhealing) fn fc_trace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ZZ_PORT_FC").is_some())
+}
+
+/// True when `p` is within 1e-3 of the junction under investigation.
+pub(in crate::shhealing) fn fc_near_target(p: &occt_core::gp::GpPnt) -> bool {
+    (p.x() - 218.13154181552).abs() < 1.0e-3
+        && (p.y() - 91.674868726223).abs() < 1.0e-3
+        && (p.z() + 31.11383601752).abs() < 1.0e-3
+}
+
+/// True when one of `wire`'s edge endpoints is near the junction under
+/// investigation. Only called when [`fc_trace_on`] holds.
+pub(in crate::shhealing) fn fc_wire_has_target(wire: &Wire) -> bool {
+    for e in stored_manifold_edges(wire) {
+        for v in [first_vertex(&e), last_vertex(&e)].into_iter().flatten() {
+            if fc_near_target(&BRepTool::vertex_point(&v)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// `V.Oriented(anOrientation)` (`TopoDS_Shape::Oriented`): the same `TShape`
 /// carried with another orientation, which is what `FixConnected` hands to
 /// `Context()->Replace`.
@@ -260,12 +287,71 @@ pub(in crate::shhealing) fn check_connected(wire: &Wire, precision_par: f64, pre
         // `cxx:711-714`: null vertices -> FAIL2.
         return ConnectedCheck::Fail2;
     };
+    let trace = fc_trace_on();
+    let p1 = BRepTool::vertex_point(&v1);
+    let p2 = BRepTool::vertex_point(&v2);
+    if trace && (fc_near_target(&p1) || fc_near_target(&p2)) {
+        eprintln!(
+            "ZZFCJ num={num} nb={nb} n1={n1} n2={n2} same={} v1={:p} v2={:p} p1={:.12},{:.12},{:.12} p2={:.12},{:.12},{:.12}",
+            is_same(&v1.0, &v2.0),
+            &*v1.0.tshape,
+            &*v2.0.tshape,
+            p1.x(),
+            p1.y(),
+            p1.z(),
+            p2.x(),
+            p2.y(),
+            p2.z()
+        );
+        for (m, e) in stored_manifold_edges(wire).iter().enumerate() {
+            let f = first_vertex(e);
+            let l = last_vertex(e);
+            let fmt = |v: &Option<Vertex>| match v {
+                Some(v) => {
+                    let q = BRepTool::vertex_point(v);
+                    format!(
+                        "{:p} p={:.12},{:.12},{:.12} tol={:.9e}",
+                        &*v.0.tshape,
+                        q.x(),
+                        q.y(),
+                        q.z(),
+                        BRepTool::vertex_tolerance(v)
+                    )
+                }
+                None => "null".to_string(),
+            };
+            eprintln!(
+                "ZZFCW m={} e={:p} ori={:?} e1={} e2={} fv={} lv={}",
+                m + 1,
+                &*e.0.tshape,
+                e.0.orientation(),
+                m + 1 == n1,
+                m + 1 == n2,
+                fmt(&f),
+                fmt(&l)
+            );
+        }
+    }
     if is_same(&v1.0, &v2.0) {
         return ConnectedCheck::None;
     }
-    let p1 = BRepTool::vertex_point(&v1);
-    let p2 = BRepTool::vertex_point(&v2);
     let min3d = p1.distance(&p2);
+    if trace && min3d <= occt_core::precision::REAL_SMALL {
+        eprintln!(
+            "ZZFC done1-cand num={} nb={} n1={} n2={} min3d={:.6e} p1={:.12},{:.12},{:.12} p2={:.12},{:.12},{:.12}",
+            num,
+            nb,
+            n1,
+            n2,
+            min3d,
+            p1.x(),
+            p1.y(),
+            p1.z(),
+            p2.x(),
+            p2.y(),
+            p2.z()
+        );
+    }
     if min3d <= occt_core::precision::REAL_SMALL {
         return ConnectedCheck::Done1;
     }
@@ -359,6 +445,17 @@ pub(in crate::shhealing) fn fix_connected_one(
         } else {
             (v1.clone(), v2.clone())
         };
+        if fc_trace_on() {
+            eprintln!(
+                "ZZFC done1-merge num={} nb={} n1={} n2={} v2_is_last={} arm={}",
+                num,
+                nb,
+                n1,
+                n2,
+                v2_is_last,
+                if v2_is_last { "a" } else { "b" }
+            );
+        }
         if let Some(c) = ctx.as_deref_mut() {
             let repl = oriented_like(&keep, drop.0.orientation());
             c.replace(&drop.0, &repl);

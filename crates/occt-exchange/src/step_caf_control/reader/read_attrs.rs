@@ -101,11 +101,11 @@ impl CafReader {
         }
     }
 
-    fn attr_scan(&self) -> AttrScan {
-        match &self.content {
+    fn attr_scan(&self) -> &AttrScan {
+        self.attr_scan_cache.get_or_init(|| match &self.content {
             Some(c) => AttrScan::from_content(c).unwrap_or_default(),
             None => AttrScan::default(),
-        }
+        })
     }
 
     /// `ReadColors` (`cxx:1485-1547`).
@@ -183,7 +183,7 @@ impl CafReader {
     pub fn read_shuos(&self, doc: &mut XcafDocument) -> bool {
         let scan = self.attr_scan();
         let mut s_tool = ShapeTool::set(doc, doc.root);
-        for shuo in scan.shuos {
+        for shuo in &scan.shuos {
             let (Some(upper_id), Some(next_id)) = (shuo.upper_usage, shuo.next_usage) else {
                 continue;
             };

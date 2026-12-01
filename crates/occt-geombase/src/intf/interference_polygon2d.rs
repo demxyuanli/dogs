@@ -268,6 +268,14 @@ impl IntfInterferencePolygon2d {
         if self.base.self_intf && i_obje1.abs_diff(i_obje2) <= 1 {
             return;
         }
+        let zz_intf = std::env::var_os("ZZ_INTF").is_some();
+        if zz_intf {
+            eprintln!(
+                "ZZ_INTF pair=({i_obje1},{i_obje2}) O=({:.17},{:.17})-({:.17},{:.17}) T=({:.17},{:.17})-({:.17},{:.17}) tol={:.6e}",
+                beg_o.x(), beg_o.y(), end_o.x(), end_o.y(), beg_t.x(), beg_t.y(), end_t.x(), end_t.y(),
+                self.base.tolerance
+            );
+        }
 
         let mut nbpi = 0usize;
         let mut par_o = [0.0f64; 9];
@@ -662,6 +670,12 @@ impl IntfInterferencePolygon2d {
         }
 
         if nbpi == 1 {
+            if zz_intf {
+                eprintln!(
+                    "ZZ_INTF nbpi=1 edge_sp={} parOSP={par_osp:.17} parTSP={par_tsp:.17} sin={sin_teta:.6e} rayIntf={ray_intf:.6e} dbOT={db_ot:.6e} deOT={de_ot:.6e} dbTO={db_to:.6e} deTO={de_to:.6e}",
+                    edge_sp as i32
+                );
+            }
             if edge_sp {
                 pi_val[0] = IntfSectionPoint::with_2d(
                     &GpPnt2d::new(
@@ -694,6 +708,9 @@ impl IntfInterferencePolygon2d {
                 self.base.s_poins.push(pi_val[0]);
             }
         } else if nbpi >= 2 {
+            if zz_intf {
+                eprintln!("ZZ_INTF nbpi={nbpi} -> tangent zone");
+            }
             let mut tz = IntfTangentZone::new();
             if nbpi == 2 {
                 let p1 = pi_val[0];
@@ -772,6 +789,8 @@ impl IntfInterferencePolygon2d {
                     decal2 += 1;
                 }
             }
+        } else if zz_intf {
+            eprintln!("ZZ_INTF nbpi=0 sin={sin_teta:.6e} tol={:.6e}", self.base.tolerance);
         }
     }
 }

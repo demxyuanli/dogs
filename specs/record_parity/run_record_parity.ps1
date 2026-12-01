@@ -19,6 +19,10 @@
 #   REAL    geometry differs above the noise floor
 #   THRESH  mesh node/triangle totals differ (deflection tie-break, not a defect)
 #   TINY    floating fields below 1e-6 relative (last-digit noise)
+#   KNIFE   a REAL cell whose exact pair is listed in specs\record_parity\
+#           knife_edge.txt with its evidence: a discontinuity on both sides of
+#           which the same input lands on different samples. Reported, not a
+#           failure; the entry stops matching as soon as either value moves.
 # A record the run never produced is not a verdict: a non-zero side exit code,
 # a missing record or a record older than its own input is reported as FAIL and
 # fails the gate instead of being diffed. Each printed row labels its bands
@@ -47,6 +51,48 @@ $Port = Join-Path $Repo "target\$Profile\examples\record_dump.exe"
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
+
+# Reproducibility: the port and the probe both read diagnostic switches from the
+# environment (`debug_flags::value`, `std::env::var` in `crates/*/src`). A shell
+# that still carries one of them from an investigation makes every child print
+# megabytes of trace to stderr and turns a three-minute flex model into a
+# ten-minute one; it also changes what the record contains when the switch is
+# one of the dump modes. Clear them here so a run is graded on the default
+# pipeline, and print what was cleared instead of silently dropping it.
+$script:DiagEnvPattern = '^(ZZ|DOGS_|OCC_|PROBE_|CLS_|IGES_|PORT_|RECORD_|FSTAT_|PCDUMP|MAT2D_|FSRDBG|DBG|SPLIT_DBG|PLNDBG|SFS_PROBE|SHARING_CENSUS|UVISO|UVEDGE|PCRAW|PCREV|PCINIT|PCSET_BT|PCPROJ|EDGEBOX|FACEBOX|FG$|DOVR|DUMP_OBJ|CHKDBG|EDEFPROBE|EINFO|EPROBE|POSTFACE|PREDC|ICF_TRACE|INF3D_TRACE|GCFTRACE|GEXT_DBG|MSHFACEDBG)'
+$script:ClearedEnv = @(Get-ChildItem Env: | Where-Object { $_.Name -match $script:DiagEnvPattern } | ForEach-Object { $_.Name })
+foreach ($n in $script:ClearedEnv) { Remove-Item ("Env:" + $n) -ErrorAction SilentlyContinue }
+if ($script:ClearedEnv.Count -gt 0) {
+    Write-Host ("env      cleared diagnostic switches: {0}" -f ($script:ClearedEnv -join ',')) -ForegroundColor DarkGray
+}
+
+# KNIFE band: a REAL cell whose two values are reproduced *exactly* by an entry
+# in specs\record_parity\knife_edge.txt. The entry names the model, the mode,
+# the cell label and both values, so it stops matching the moment any of the
+# three moves: a knife-edge record cannot hide a later regression, it only says
+# "this exact pair of numbers is a documented discontinuity, not a defect".
+# The cells are printed as KNIFE and do not fail the gate, but they are not
+# silently dropped either (a new pair needs a new line with its evidence).
+$script:KnifePath = Join-Path $PSScriptRoot 'knife_edge.txt'
+$script:Knife = @{}
+$script:CurModel = ''
+$script:CurMode = ''
+if (Test-Path -LiteralPath $script:KnifePath) {
+    foreach ($raw in Get-Content -LiteralPath $script:KnifePath) {
+        $line = $raw.Trim()
+        if ($line -eq '' -or $line.StartsWith('#')) { continue }
+        $f = $line -split '\|', 6
+        if ($f.Count -lt 5) { throw "knife_edge.txt: bad line: $line" }
+        $note = if ($f.Count -ge 6) { $f[5].Trim() } else { '' }
+        $script:Knife["$($f[0].Trim())|$($f[1].Trim())|$($f[2].Trim())|$($f[3].Trim())|$($f[4].Trim())"] = $note
+    }
+}
+
+function Knife-Note([string] $label, [string] $aText, [string] $bText) {
+    $key = "$script:CurModel|$script:CurMode|$label|$aText|$bText"
+    if ($script:Knife.ContainsKey($key)) { return $script:Knife[$key] }
+    return $null
+}
 
 function Num([string] $s) {
     $v = 0.0
@@ -88,10 +134,15 @@ function Cell($v) {
 }
 
 function Grade($Bands, [string] $label, $aText, $bText, [string] $detail = '') {
-    $line = "$label  occ=$(Cell $aText)  port=$(Cell $bText)"
+    $aT = Cell $aText
+    $bT = Cell $bText
+    $line = "$label  occ=$aT  port=$bT"
     if ($detail) { $line += "  $detail" }
-    switch (Classify (Num (Cell $aText)) (Num (Cell $bText))) {
-        'REAL' { $Bands.real.Add($line) }
+    switch (Classify (Num $aT) (Num $bT)) {
+        'REAL' {
+            $note = Knife-Note $label $aT $bT
+            if ($null -ne $note) { $Bands.knife.Add("$line  [$note]") } else { $Bands.real.Add($line) }
+        }
         'TINY' { $Bands.tiny.Add($line) }
     }
 }
@@ -112,7 +163,10 @@ function GradeList($Bands, [string] $label, $aText, $bText, [string] $detail = '
         if ($c -eq 'REAL') { $band = 'REAL'; break }
         if ($c -eq 'TINY') { $band = 'TINY' }
     }
-    if ($band -eq 'REAL') { $Bands.real.Add($line) }
+    if ($band -eq 'REAL') {
+        $note = Knife-Note $label $aT $bT
+        if ($null -ne $note) { $Bands.knife.Add("$line  [$note]") } else { $Bands.real.Add($line) }
+    }
     elseif ($band -eq 'TINY') { $Bands.tiny.Add($line) }
 }
 
@@ -165,7 +219,8 @@ function Compare-Record([string] $occPath, [string] $portPath) {
     $real = New-Object System.Collections.Generic.List[string]
     $thresh = New-Object System.Collections.Generic.List[string]
     $tiny = New-Object System.Collections.Generic.List[string]
-    $bands = @{ real = $real; thresh = $thresh; tiny = $tiny }
+    $knife = New-Object System.Collections.Generic.List[string]
+    $bands = @{ real = $real; thresh = $thresh; tiny = $tiny; knife = $knife }
     $a = Parse-Record $occPath
     $b = Parse-Record $portPath
 
@@ -293,7 +348,7 @@ function Compare-Record([string] $occPath, [string] $portPath) {
         }
         Grade $bands "MESH.$k" $ma[$k] $mb[$k]
     }
-    return [pscustomobject]@{ Struct = $struct; Real = $real; Thresh = $thresh; Tiny = $tiny }
+    return [pscustomobject]@{ Struct = $struct; Real = $real; Thresh = $thresh; Tiny = $tiny; Knife = $knife }
 }
 
 function Get-RoundtripModels([string] $Repo, [string] $Set) {
@@ -341,6 +396,7 @@ if ($want.Count -gt 0) {
 
 $bad = 0
 $realBad = 0
+$knifeOnly = 0
 $threshOnly = 0
 $tinyOnly = 0
 $rows = @()
@@ -348,6 +404,8 @@ foreach ($m in $models) {
     $stem = $m.BaseName
     $src = $m.FullName
     foreach ($mode in $Modes) {
+        $script:CurModel = $stem
+        $script:CurMode = $mode
         $occRec = Join-Path $Work "$stem.occ.$mode.txt"
         $portRec = Join-Path $Work "$stem.port.$mode.txt"
         # A killed or crashed run must not leave the previous run's record in
@@ -470,19 +528,21 @@ foreach ($m in $models) {
         }
 
         $cmp = Compare-Record $occRec $portRec
-        if ($cmp.Struct.Count -eq 0 -and $cmp.Real.Count -eq 0 -and $cmp.Thresh.Count -eq 0 -and $cmp.Tiny.Count -eq 0) {
+        if ($cmp.Struct.Count -eq 0 -and $cmp.Real.Count -eq 0 -and $cmp.Thresh.Count -eq 0 -and $cmp.Tiny.Count -eq 0 -and $cmp.Knife.Count -eq 0) {
             $rows += [pscustomobject]@{ Model = $stem; Mode = $mode; Result = 'OK'; Fields = '' }
         }
         else {
             $lines = @("RECORD parity $stem ($mode)")
             if ($cmp.Struct.Count -gt 0) { $lines += 'STRUCTURAL (decision differs)'; $lines += $cmp.Struct }
             if ($cmp.Real.Count -gt 0) { $lines += 'REAL (geometry differs above the noise floor)'; $lines += $cmp.Real }
+            if ($cmp.Knife.Count -gt 0) { $lines += 'KNIFE (documented discontinuity: exact pair is in knife_edge.txt)'; $lines += $cmp.Knife }
             if ($cmp.Thresh.Count -gt 0) { $lines += 'THRESHOLD (mesh counts: deflection tie-break, not a defect)'; $lines += $cmp.Thresh }
             if ($cmp.Tiny.Count -gt 0) { $lines += 'TINY (below 1e-6 relative: last-digit noise)'; $lines += $cmp.Tiny }
             Set-Content -LiteralPath $diffPath -Value $lines
             $groups = @()
             if ($cmp.Struct.Count -gt 0) { $groups += @{ Name = 'STRUCT'; List = $cmp.Struct } }
             if ($cmp.Real.Count -gt 0) { $groups += @{ Name = 'REAL'; List = $cmp.Real } }
+            if ($cmp.Knife.Count -gt 0) { $groups += @{ Name = 'KNIFE'; List = $cmp.Knife } }
             if ($cmp.Thresh.Count -gt 0) { $groups += @{ Name = 'THRESH'; List = $cmp.Thresh } }
             if ($cmp.Tiny.Count -gt 0) { $groups += @{ Name = 'TINY'; List = $cmp.Tiny } }
             # One prefixed group per band: the summary column used to concatenate
@@ -497,6 +557,7 @@ foreach ($m in $models) {
             switch ($result) {
                 'STRUCT' { $bad++ }
                 'REAL' { $realBad++ }
+                'KNIFE' { $knifeOnly++ }
                 'THRESH' { $threshOnly++ }
                 'TINY' { $tinyOnly++ }
             }
@@ -510,12 +571,13 @@ $rows | ForEach-Object {
         'OK' { Write-Host ("OK      {0,-22} {1}" -f $row.Model, $row.Mode) -ForegroundColor Green }
         'THRESH' { Write-Host ("THRESH  {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor DarkGray }
         'TINY' { Write-Host ("TINY    {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Yellow }
+        'KNIFE' { Write-Host ("KNIFE   {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Cyan }
         'REAL' { Write-Host ("REAL    {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Magenta }
         'FAIL' { Write-Host ("FAIL    {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Red }
         default { Write-Host ("STRUCT  {0,-22} {1}  {2}" -f $row.Model, $row.Mode, $row.Fields) -ForegroundColor Red }
     }
 }
-Write-Host ("records: {0}  structural: {1}  real: {2}  threshold-only: {3}  tiny-only: {4}  detail: {5}" -f $rows.Count, $bad, $realBad, $threshOnly, $tinyOnly, $Work)
+Write-Host ("records: {0}  structural: {1}  real: {2}  knife-only: {3}  threshold-only: {4}  tiny-only: {5}  detail: {6}" -f $rows.Count, $bad, $realBad, $knifeOnly, $threshOnly, $tinyOnly, $Work)
 # Failing = a decision differs, or geometry differs above the noise floor.
-# THRESH/TINY are printed for the record and do not fail the gate.
+# KNIFE/THRESH/TINY are printed for the record and do not fail the gate.
 exit ($bad + $realBad)

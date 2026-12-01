@@ -387,6 +387,12 @@ fn perform_face(
     // `NeedFix(myFixMissingSeamMode)`.
     sff.perform_fix_missing_seam();
     let seam_ret = sff.status & 0x0004 != 0;
+    if seam_ret && occt_topo::debug_flags::iges_trace_face() {
+        let n = sff.result.as_ref().map(|r| faces_of(r).len()).unwrap_or(0);
+        if n > 1 {
+            eprintln!("SEAMCOMPOSE faces={n}");
+        }
+    }
     if seam_ret {
         if let Some(res) = sff.result.clone() {
             let sub_faces = sub_faces_of(&res);
@@ -459,6 +465,12 @@ fn perform_face(
             if sff.fix_small_area_wire(face_modes.is_remove_small_face()) {
                 sff.status |= 0x0008; // ShapeExtend_DONE4
             }
+        }
+    }
+    if occt_topo::debug_flags::iges_trace_face() {
+        let n = faces_of(&res).len();
+        if n > 1 {
+            eprintln!("FACEMULTI n={n}");
         }
     }
 }
@@ -551,19 +563,57 @@ fn fix_face_second_part(
     need_check_split_wire: bool,
 ) -> TopoShape {
     let mut face = face.clone();
+    let trace_big = occt_topo::debug_flags::iges_trace_face()
+        && wires_stored_on_face(&face).len() >= 10;
+    if trace_big {
+        eprintln!(
+            "DBGSP2 enter face={:#x} wires={} splitremoved={need_check_split_wire}",
+            std::sync::Arc::as_ptr(&face.0.tshape) as usize,
+            wires_stored_on_face(&face).len()
+        );
+    }
     // cxx:640-683.
     if need_check_split_wire && split_face_after_removed_segment(&face, &mut sff.context) {
         sff.status |= 0x0080; // ShapeExtend_DONE8
+        if occt_topo::debug_flags::iges_trace_face() {
+            eprintln!(
+                "SPLITREMOVED face={:#x} wires={}",
+                std::sync::Arc::as_ptr(&face.0.tshape) as usize,
+                wires_stored_on_face(&face).len()
+            );
+        }
         let applied = sff.context.apply(&face.0);
         if applied.is_face() {
             face = Face(applied);
         }
         sff.face = Some(face.clone());
     }
+    if trace_big {
+        eprintln!(
+            "DBGSP2 after-splitremoved face={:#x} wires={}",
+            std::sync::Arc::as_ptr(&face.0.tshape) as usize,
+            wires_stored_on_face(&face).len()
+        );
+    }
     trace_face_wires("dbg-after-splitremoved", &face);
     let face = fix_face_wire_pairs(sff, &face);
+    if trace_big {
+        eprintln!(
+            "DBGSP2 after-wirepairs face={:#x} wires={}",
+            std::sync::Arc::as_ptr(&face.0.tshape) as usize,
+            wires_stored_on_face(&face).len()
+        );
+    }
     trace_face_wires("dbg-after-wirepairs", &face);
     let face = fix_face_orientation(sff, &face);
+    if trace_big {
+        eprintln!(
+            "DBGSP2 after-orientation face={:#x} wires={} mapwires={}",
+            std::sync::Arc::as_ptr(&face.0.tshape) as usize,
+            wires_stored_on_face(&face).len(),
+            sff.map_wires.len()
+        );
+    }
     trace_face_wires("dbg-after-orientation", &face);
     // `BRepTools::Update(myFace)` (`cxx:711`) only drops the cached
     // triangulation. None is stored at transfer time.
@@ -577,6 +627,10 @@ fn fix_face_second_part(
     if sff.modes.need_fix_split_face() && need_split && sff.map_wires.len() > 1 {
         sff.face = Some(face.clone());
         if sff.fix_split_face() {
+            if trace_big {
+                let n = sff.result.as_ref().map_or(0, |r| faces_of(r).len());
+                eprintln!("DBGSP2 split-face TRUE faces={n}");
+            }
             if let Some(res) = sff.result.clone() {
                 return res;
             }
@@ -590,7 +644,18 @@ fn fix_face_wire_pairs(sff: &mut ShapeFixFace, face: &Face) -> Face {
     sff.fix_wires_two_coinc_edges();
     trace_face_wires("dbg-pair-a", &sff.face.clone().unwrap_or_else(|| face.clone()));
     if sff.modes.need_fix_intersecting_wires() {
-        sff.fix_intersecting_wires();
+        let done = sff.fix_intersecting_wires();
+        if occt_topo::debug_flags::iges_trace_face() {
+            if let Some(f) = sff.face.clone() {
+                if wires_stored_on_face(&f).len() >= 10 {
+                    eprintln!(
+                        "DBGSP2 fix-intersecting done={done} face={:#x} wires={}",
+                        std::sync::Arc::as_ptr(&f.0.tshape) as usize,
+                        wires_stored_on_face(&f).len()
+                    );
+                }
+            }
+        }
         trace_face_wires("dbg-pair-b", &sff.face.clone().unwrap_or_else(|| face.clone()));
     }
     sff.face.clone().unwrap_or_else(|| face.clone())

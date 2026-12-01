@@ -516,6 +516,19 @@ fn prepare_bspline(model: &IgesModel, index: usize) -> Result<PreparedSpline, St
     }
     let mut new_nb = gp_poles.len();
     let mut seq_index: Vec<usize> = Vec::new();
+    if std::env::var_os("DOGS_IGES_126_TRACE").is_some() {
+        let first_k = knots.first().copied().unwrap_or(f64::NAN);
+        if (6.010739203e-6 - first_k).abs() < 1.0e-12 || first_k.abs() < 1.0e-12 {
+            eprintln!(
+                "I126 idx={index} degree={degree} poles_in={} knots_in={} distinct={} mults={:?} knot0={first_k:.12e} knotN={:.12e}",
+                gp_poles.len(),
+                knots.len(),
+                temp_k.len(),
+                temp_m,
+                knots.last().copied().unwrap_or(f64::NAN)
+            );
+        }
+    }
     let mut old_sum = 0i32;
     let mut mults = Vec::with_capacity(temp_k.len());
     for i in 0..temp_k.len() {

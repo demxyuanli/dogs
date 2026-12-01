@@ -1007,6 +1007,44 @@ pub fn shape_mapper(shape: TopoShape) -> FinderHandle {
     ShapeMapper::new(shape)
 }
 
+/// `STEPConstruct_Assembly::MakeRelationship` (`cxx:86-143`): the related
+/// `PRODUCT_DEFINITION` is read off the `SHAPE_DEFINITION_REPRESENTATION` being
+/// written — `SDR->Definition()` is its `PRODUCT_DEFINITION_SHAPE`, whose
+/// `Definition()` is the `PRODUCT_DEFINITION`. A repeated instance reuses the
+/// one its first transfer wrote instead of minting another product.
+pub fn product_definition_of_sdr(sdr: &Arc<StepGeomItem>) -> Option<Arc<StepGeomItem>> {
+    let pds = sdr.refs.first()?;
+    if !pds.type_name.contains("PRODUCT_DEFINITION_SHAPE") {
+        return None;
+    }
+    let pd = pds.refs.first()?;
+    (pd.type_name == "PRODUCT_DEFINITION").then(|| pd.clone())
+}
+
+/// First `PRODUCT_DEFINITION` reachable from an SDR on a binder's result chain.
+/// The chain also carries the entity-id-only SDR references this actor appends
+/// (`transfer_sub_shape`), so only an item with its `Definition()` populated
+/// qualifies.
+pub fn product_definition_of_binder(binder: &BinderHandle) -> Option<Arc<StepGeomItem>> {
+    let mut cur = Some(binder.clone());
+    let mut guard = 0usize;
+    while let Some(b) = cur {
+        guard += 1;
+        if guard > 1_000_000 {
+            break;
+        }
+        if let Some(item) = geom_item_arc(&b) {
+            if item.type_name.contains("SHAPE_DEFINITION_REPRESENTATION") && !item.refs.is_empty() {
+                if let Some(pd) = product_definition_of_sdr(&item) {
+                    return Some(pd);
+                }
+            }
+        }
+        cur = b.next_result();
+    }
+    None
+}
+
 pub fn collect_by_type(shape: &TopoShape, ty: ShapeType) -> Vec<TopoShape> {
     explorer_shapes(shape, ty)
 }

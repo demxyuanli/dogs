@@ -282,7 +282,7 @@ fn classify_wires(f: &Face) -> (Status, Vec<WireEntry>) {
         if !e.contains.is_empty() {
             nb_with_content += 1;
             if nb_with_content > 1 {
-                if crate::debug_flags::value("CHKDBG").is_some() {
+                if crate::debug_flags::chkdbg() {
                     for (i, e) in map.iter().enumerate() {
                         eprintln!(
                             "CHKDBG face={:#x} wire{i} key_ori={:?} contains={} box={}",
@@ -301,7 +301,7 @@ fn classify_wires(f: &Face) -> (Status, Vec<WireEntry>) {
     if let Some(wext) = map.iter().find(|e| !e.contains.is_empty()) {
         // `cxx:414-417`.
         if wext.contains.len() != nbwire - 1 {
-            if crate::debug_flags::value("CHKDBG").is_some() {
+            if crate::debug_flags::chkdbg() {
                 for (i, e) in map.iter().enumerate() {
                     eprintln!(
                         "CHKDBG face={:#x} wire{i} key_ori={:?} contains={} box={}",
@@ -478,7 +478,7 @@ fn is_inside(
 
         let p2d: GpPnt2d = pc2d.d0(param);
         let state = fclass2d.perform(p2d, false);
-        if crate::debug_flags::value("CHKDBG").is_some() {
+        if crate::debug_flags::chkdbg() {
             eprintln!(
                 "CHKDBGINS face={:#x} wire={:#x} edge={:#x} bien={wire_bien_oriente} param={param:.6} p2d=({:.6},{:.6}) state={:?}",
                 std::sync::Arc::as_ptr(&face.0.tshape) as usize,
@@ -573,7 +573,7 @@ fn pcurve_on_face(edge: &Edge, face: &Face) -> Option<(Arc<dyn Curve2d>, f64, f6
         // `BRep_Tool.cxx:367-372`: no stored representation -> `CurveOnPlane`
         // projection, planar surfaces only.
         let projected = crate::boptools_2d::curve_on_surface_oriented(edge, face, false);
-        if projected.is_none() && crate::debug_flags::value("CHKDBG").is_some() {
+        if projected.is_none() && crate::debug_flags::chkdbg() {
             let occ = reg.edge_pcurves_on_face(&edge.0, &face.0).len();
             let surface = BRepTool::face_surface(face);
             let verts = BRepTool::edge_vertices(edge);

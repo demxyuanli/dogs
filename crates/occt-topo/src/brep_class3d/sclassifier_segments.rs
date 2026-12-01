@@ -251,7 +251,7 @@ impl SClassifier {
         // `isFaultyLine` and `anIndFace` (`cxx:254-255`).
         let mut faulty = true;
         let mut ind_face: i32 = 0;
-        let trace = std::env::var_os("CLS_TRACE").is_some();
+        let trace = crate::debug_flags::cls_trace();
         while faulty {
             // `Segment` on the first pass, `OtherSegment` afterwards (`cxx:259-266`).
             let Some(seg) = (if ind_face == 0 {
@@ -432,7 +432,7 @@ impl SClassifier {
             }
 
             // Intersection points (`cxx:444-488`).
-            let trace = std::env::var_os("CLS_TRACE").is_some();
+            let trace = crate::debug_flags::cls_trace();
             if trace && inter.nb_pnt() > 0 {
                 eprintln!(
                     "CLS face fi={fi} nbpnt={} par={:.17}",

@@ -201,7 +201,8 @@ impl ShapeFixFace {
                 let w = wire_after_fix(&wire);
                 if wire_fixed {
                     self.context.replace(&child, &w.0);
-                    if edge_counts(&w).0 == 0 && edge_counts(&w).1 == 0 {
+                    let (m, nm) = edge_counts(&w);
+                    if m == 0 && nm == 0 {
                         self.status |= DONE5;
                         continue;
                     }

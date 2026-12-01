@@ -35,7 +35,7 @@ pub fn convert_to_periodic(surf: &Arc<dyn Surface>, preci: f64) -> Option<Arc<dy
     // ShapeAnalysis_Surface sas(mySurf); sas.IsU/VClosed(preci) (cxx:485-492).
     let u_closed = sa_is_u_closed(surf.as_ref(), preci);
     let v_closed = sa_is_v_closed(surf.as_ref(), preci);
-    if std::env::var_os("OCC_STEP_DBG").is_some() {
+    if crate::debug_flags::occ_step_dbg() {
         eprintln!(
             "  C2P uclosed={u_closed} vclosed={v_closed} up={} vp={} nu={} nv={} preci={preci:e}",
             bs.is_u_periodic(),
@@ -118,7 +118,7 @@ pub fn convert_to_periodic(surf: &Arc<dyn Surface>, preci: f64) -> Option<Arc<dy
     if !converted {
         return None;
     }
-    if std::env::var_os("OCC_STEP_DBG").is_some() {
+    if crate::debug_flags::occ_step_dbg() {
         let dv: Vec<f64> = {
             let mut d: Vec<f64> = Vec::new();
             for &x in bs.knots_v() {

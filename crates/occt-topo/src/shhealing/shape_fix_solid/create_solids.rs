@@ -60,7 +60,7 @@ fn state_of(status: i32) -> FaceState {
 /// `RECORD_PHASE=1` prints the same `COLLECT` lines as the probe's `--collect`
 /// replay of `CollectSolids`, so the two sides can be diffed pair by pair.
 fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32)>) {
-    let trace = std::env::var_os("RECORD_PHASE").is_some();
+    let trace = crate::debug_flags::record_phase();
     let signature = |shell: &TopoShape| {
         let b = crate::brep_bnd_lib::shape_bnd_box(shell);
         // Occurrences, not distinct shapes: the probe's `--collect` counts with
@@ -97,7 +97,7 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
         } else {
             let t_cls = std::time::Instant::now();
             let st = status_of(classify_infinite(shell1));
-            if std::env::var_os("RECORD_PHASE").is_some() {
+            if crate::debug_flags::record_phase() {
                 eprintln!(
                     "PHASE cs-classify faces={} st={st} {:.3}s",
                     faces_of(shell1).len(),
@@ -193,7 +193,7 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
                 }
             }
         }
-        if std::env::var_os("RECORD_PHASE").is_some() {
+        if crate::debug_flags::record_phase() {
             eprintln!(
                 "PHASE cs-pairs faces={} {:.3}s",
                 faces_of(shell1).len(),
@@ -279,7 +279,7 @@ pub fn create_solids(shape: &TopoShape) -> Option<Vec<TopoShape>> {
         out
     };
     let (roots, status) = collect_solids(&shells);
-    if std::env::var_os("RECORD_PHASE").is_some() {
+    if crate::debug_flags::record_phase() {
         eprintln!("PHASE cs-collect roots={}", roots.len());
     }
     let mut shell_solid: Vec<(TopoShape, TopoShape)> = Vec::new();
@@ -337,7 +337,7 @@ pub fn create_solids(shape: &TopoShape) -> Option<Vec<TopoShape>> {
             }
         }
     }
-    if std::env::var_os("RECORD_PHASE").is_some() {
+    if crate::debug_flags::record_phase() {
         eprintln!("PHASE cs-faceshells distinct={}", face_shells.len());
     }
     for (_, owners) in &face_shells {

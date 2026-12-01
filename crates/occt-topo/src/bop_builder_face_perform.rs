@@ -128,7 +128,7 @@ pub fn perform_shapes_to_avoid(fb: &mut FaceBuilder) -> Result<(), String> {
 }
 
 fn dbg_edges(face: Option<&Face>, tag: &str, edges: &[TopoShape]) {
-    if std::env::var("ZZ_FL").is_err() {
+    if !crate::debug_flags::zz_fl() {
         return;
     }
     if let Some(f) = face {
@@ -194,7 +194,7 @@ pub fn perform_loops(fb: &mut FaceBuilder) -> Result<(), String> {
     for w in wsp.wires() {
         fb.base.loops.push(w.clone());
     }
-    if std::env::var("ZZ_FL").is_ok() {
+    if crate::debug_flags::zz_fl() {
         for (i, w) in fb.base.loops.iter().enumerate() {
             let we = edges_of(w);
             eprintln!(

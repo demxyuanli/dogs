@@ -142,7 +142,7 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
             let p12 = pc1.4;
             let p31 = pc3.3;
             if (p12.distance(&p31) - p21.distance(&p22)).abs() > 2.0 * PCONFUSION {
-                if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                if crate::debug_flags::do_s_degen_trace() {
                     eprintln!("DEGEN_TRACE path=OCC7630");
                 }
                 return DegeneratedCheck::Remove;
@@ -156,7 +156,7 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     // pcurve.
     if n1 != n2 && BRepTool::is_degenerated(&e1) && !has_pcurve(&e1, face) {
         if BRepTool::is_degenerated(&e2) {
-            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+            if crate::debug_flags::do_s_degen_trace() {
                 eprintln!("DEGEN_TRACE path=OCC320");
             }
             return DegeneratedCheck::Remove;
@@ -231,14 +231,14 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     }
     if !lack && !dgnr {
         if BRepTool::is_degenerated(&e2) && !has_pcurve(&e2, face) {
-            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+            if crate::debug_flags::do_s_degen_trace() {
                 eprintln!("DEGEN_TRACE path=NoPCurve");
             }
             return DegeneratedCheck::Remove;
         }
         // Trace pcurve gaps that look like a missing V=0 singular edge so the
         // min_gap / prec_vtx miss can be compared with OCC NbSingularities.
-        if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+        if crate::debug_flags::do_s_degen_trace() {
             if let (Some((_, _, _, _, pb)), Some((_, _, _, a, _))) =
                 (pcurve_at(&e1, face), pcurve_at(&e2, face))
             {
@@ -279,7 +279,7 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     // the pcurve is no longer degenerate.
     if !is_degenerated_2d(surf.as_ref(), p2d1, p2d2, prec_vtx, 10.0) {
         if BRepTool::is_degenerated(&e2) {
-            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+            if crate::debug_flags::do_s_degen_trace() {
                 eprintln!("DEGEN_TRACE path=NotDeg2d");
             }
             return DegeneratedCheck::Remove;
@@ -294,7 +294,7 @@ pub(in crate::shhealing) fn check_degenerated(wire: &Wire, face: &Face, prec: f6
     if p2d1.distance(&p2d2) <= ads_max + occt_core::precision::REAL_SMALL {
         return DegeneratedCheck::None;
     }
-    if std::env::var("ZZ_DEGEN").is_ok() {
+    if crate::debug_flags::zz_degen() {
         eprintln!(
             "ZZ_DEGEN num={num} n1={n1} n2={n2} n3={n3} dgnr={dgnr} lack={lack} p2d1=({:.17},{:.17}) p2d2=({:.17},{:.17})",
             p2d1.x(), p2d1.y(), p2d2.x(), p2d2.y()
@@ -419,7 +419,7 @@ pub(in crate::shhealing) fn fix_degenerated(wire: &mut Wire, face: &Face, prec: 
         DegeneratedCheck::None => (false, false),
         // `cxx:2148-2152`: FAIL2 -> `WireData()->Remove(num)` + DONE3.
         DegeneratedCheck::Remove => {
-            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+            if crate::debug_flags::do_s_degen_trace() {
                 eprintln!("DEGEN_TRACE Remove");
             }
             wire_data_remove(wire, num);
@@ -481,12 +481,12 @@ pub(in crate::shhealing) fn fix_degenerated(wire: &mut Wire, face: &Face, prec: 
 
             // `cxx:2188-2198`: `Add` (DONE1) inserts, `Set` (DONE2) replaces.
             if lack {
-                if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                if crate::debug_flags::do_s_degen_trace() {
                     eprintln!("DEGEN_TRACE Lack");
                 }
                 wire_data_insert(wire, n2, &deg);
             } else {
-                if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+                if crate::debug_flags::do_s_degen_trace() {
                     eprintln!("DEGEN_TRACE Replace");
                 }
                 wire_data_set(wire, n2, &deg);
@@ -519,7 +519,7 @@ pub fn fix_degenerated_all(wire: &mut Wire, face: &Face, prec: f64) -> bool {
             && (prev_coded == 1 || (i == 1 && last_coded == 1))
             && wire_edges_nb(wire) > 1
         {
-            if std::env::var("DOGS_DEGEN_TRACE").is_ok() {
+            if crate::debug_flags::do_s_degen_trace() {
                 eprintln!("DEGEN_TRACE DupRemove");
             }
             wire_data_remove(wire, idx);

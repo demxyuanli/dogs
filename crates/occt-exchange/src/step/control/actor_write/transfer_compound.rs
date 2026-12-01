@@ -21,9 +21,9 @@ use crate::transfer::process::FinderProcess;
 
 use super::helpers::{
     direct_children, is_manifold_shape, make_assembly_cdsr_ownparams, make_compound_of,
-    make_item_defined_transform, part_drafts_to_geom_items, shape_mapper,
-    shape_rep_with_context, shape_representation_from_binder, shells_of_solid, transient_result,
-    used_tolerance, StepGeomItem,
+    make_item_defined_transform, part_drafts_to_geom_items, product_definition_of_binder,
+    shape_mapper, shape_rep_with_context, shape_representation_from_binder, shells_of_solid,
+    transient_result, used_tolerance, StepGeomItem,
 };
 use super::ActorWrite;
 use crate::step::control::write_params::StepDataFactors;
@@ -240,6 +240,15 @@ pub(crate) fn transfer_sub_shape(
     }
 
     let resbind_existing = fp.find(mapper.as_ref());
+    if trace {
+        eprintln!(
+            "DOGS_WRITE sub shape={:?} located={} tshape={} found={}",
+            shape.shape_type(),
+            is_shape_located,
+            sh0.shape_addr(),
+            resbind_existing.is_some()
+        );
+    }
     let d_find = t0.elapsed().as_secs_f64();
     let t_part = std::time::Instant::now();
     let mut sdr = sdr0;
@@ -267,6 +276,17 @@ pub(crate) fn transfer_sub_shape(
         part.make_sdr(0, &name, 1, params.write_schema);
         sdr = part.sdr_value().unwrap_or(sdr0);
     }
+    // `STEPConstruct_Part` drafts of this component. Built before the transfer
+    // so the `PRODUCT_DEFINITION` a component's own children relate to is the
+    // same item its SDR/PDS chain carries (`cxx:86-143`, see
+    // `ActorWrite::parent_pd_stack`). The SDR's used representation is patched
+    // in once the transfer has produced it (`SDR0->SetUsedRepresentation`,
+    // `cxx:1823`); the draft still carries the `#0` placeholder at that point.
+    let mut part_items = part_drafts_to_geom_items(&part.drafts, &std::collections::HashMap::new());
+    let child_pd = part_items
+        .iter()
+        .find(|i| i.type_name == "PRODUCT_DEFINITION")
+        .cloned();
 
     let resprod = transient_result(Arc::new(StepGeomItem::with_id(
         "SHAPE_DEFINITION_REPRESENTATION",
@@ -278,14 +298,24 @@ pub(crate) fn transfer_sub_shape(
     let mut is_just_transferred = false;
     let mut resbind = resbind_existing;
     if !iasdr || resbind.is_none() {
-        let resbind1 = actor.transfer_shape(
+        // `TransferSubShape` hands `sdr` down as the next level's `SDR0`, so the
+        // PDTool of this component is the parent product its children's NAUOs
+        // relate to (`cxx:88-92`).
+        if let Some(pd) = &child_pd {
+            actor.push_parent_pd(pd.clone());
+        }
+        let transferred = actor.transfer_shape(
             mapper.clone(),
             sdr,
             fp,
             factors,
             shape_group,
             is_manifold,
-        )?;
+        );
+        if child_pd.is_some() {
+            actor.pop_parent_pd();
+        }
+        let resbind1 = transferred?;
         resbind = Some(resbind1.clone());
         if let Some(old) = fp.find(mapper.as_ref()) {
             resbind1.add_next_result(old);
@@ -354,22 +384,46 @@ pub(crate) fn transfer_sub_shape(
         vec![ax0.clone()],
         actor.geom_rep_context(tol),
     );
-    let mut external = std::collections::HashMap::new();
-    external.insert(0usize, child_sr.clone());
-    let part_items = part_drafts_to_geom_items(&part.drafts, &external);
-    let related_pd = part_items
-        .iter()
-        .find(|i| i.type_name == "PRODUCT_DEFINITION")
-        .cloned()
-        .unwrap_or_else(|| Arc::new(StepGeomItem::new("PRODUCT_DEFINITION")));
-    let relating_pd = Arc::new(
-        StepGeomItem::new("PRODUCT_DEFINITION").with_args(vec![
-            "'design'".into(),
-            "''".into(),
-            "$".into(),
-            "$".into(),
-        ]),
-    );
+    // `SDR0->SetUsedRepresentation(shapeRep)` for this component's own SDR
+    // (`cxx:1823`), so points at the representation just transferred. The draft
+    // is still unshared here, so the placeholder `#0` can be replaced in place.
+    if !iasdr {
+        if let Some(index) = part.sdr_value() {
+            if let Some(item) = part_items.get_mut(index - 1) {
+                if let Some(patch) = Arc::get_mut(item) {
+                    if patch.refs.len() > 1 {
+                        patch.refs[1] = child_sr.clone();
+                    }
+                }
+            }
+        }
+    }
+    let related_pd = child_pd
+        .clone()
+        .or_else(|| resbind.as_ref().and_then(product_definition_of_binder))
+        .unwrap_or_else(|| {
+            // Last resort only: `MakeRelationship` has no product to point at.
+            Arc::new(StepGeomItem::new("PRODUCT_DEFINITION").with_args(vec![
+                "'design'".into(),
+                "''".into(),
+                "$".into(),
+                "$".into(),
+            ]))
+        });
+    // The NAUO's relating product is `SDR0`'s definition (`cxx:88-92`): the
+    // component this sub-shape is nested under, not always the root product.
+    let relating_pd = actor
+        .current_parent_pd()
+        .or_else(|| actor.root_pd())
+        .unwrap_or_else(|| {
+            // `SDR0` is only absent when the transfer has no root product.
+            Arc::new(StepGeomItem::new("PRODUCT_DEFINITION").with_args(vec![
+                "'design'".into(),
+                "''".into(),
+                "$".into(),
+                "$".into(),
+            ]))
+        });
     let child_name = actor.context.read().unwrap().get_product_name();
     let cdsr = make_assembly_cdsr_ownparams(
         &child_name,

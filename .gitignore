@@ -73,3 +73,15 @@ crates/occt-topo/_*.txt
 /specs/occt_probe/build_per_arc.bat
 /specs/occt_probe/run_extpc_cache.bat
 /crates/occt-topo/examples/zz_pc_class.rs
+
+# Session scratch dumps at the repo root (probe RECORD/stdout redirects)
+/work_*
+/vt_port.txt
+/1e-4
+
+# One-off debug drivers from a single RECORD-parity session
+/specs/occt_probe/ext_dbg.cxx
+/specs/occt_probe/extps_dbg.cxx
+/specs/occt_probe/fsr_dbg.cxx
+/specs/occt_probe/sas_dbg.cxx
+/specs/occt_probe/_patch144.py

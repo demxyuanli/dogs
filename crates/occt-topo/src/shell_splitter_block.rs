@@ -310,7 +310,7 @@ pub fn split_shell_block(block: &mut ConnexityBlock) {
     if m_faces.is_empty() {
         return;
     }
-    let dbg = std::env::var_os("SPLIT_DBG").is_some();
+    let dbg = crate::debug_flags::split_dbg();
     if dbg {
         eprintln!("[split] block faces={} live={}", shapes_val.len(), m_faces.len());
     }

@@ -367,6 +367,29 @@ pub fn shape_counts(shape: &TopoShape) -> HashMap<ShapeType, usize> {
     out
 }
 
+/// Per-type occurrence counts (every use of a shared sub-shape counted again),
+/// root included. This is the census of a plain `TopoDS_Iterator` walk, i.e. what
+/// a writer sees when it lays the shape out: `TopExp::MapShapes` above answers
+/// how many *distinct* shapes exist, this answers how many times they are used.
+/// The gap between the two is the amount of sub-shape sharing the shape carries,
+/// and it is what turns into duplicated STEP/IGES entities when a writer does not
+/// bind its results per `TShape` (`TopoDSToStep_Tool::Bind`).
+pub fn shape_occurrences(shape: &TopoShape) -> HashMap<ShapeType, usize> {
+    fn walk(s: &TopoShape, out: &mut HashMap<ShapeType, usize>) {
+        *out.entry(s.shape_type()).or_insert(0) += 1;
+        let children = {
+            let ts = s.tshape.read().expect("poisoned TShape lock");
+            ts.children.clone()
+        };
+        for c in &children {
+            walk(c, out);
+        }
+    }
+    let mut out = HashMap::new();
+    walk(shape, &mut out);
+    out
+}
+
 /// Distinct sub-shapes of one type.
 pub fn shapes_of(shape: &TopoShape, t: ShapeType) -> Vec<TopoShape> {
     map_shapes(shape, &[t]).remove(&t).unwrap_or_default()

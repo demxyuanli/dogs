@@ -83,6 +83,29 @@ pub(crate) fn line_pcurve_from_points(
     if nb < 2 || params.len() != nb {
         return None;
     }
+    // `IGES_TRACE` bail trace: every `nullptr` arm of `getLine` names its
+    // reason and the numbers that failed it, anchored on the curve's first 3D
+    // point so a run can be grepped for one edge.
+    let gline_trace = crate::debug_flags::iges_trace();
+    let cn1 = is_cn_1(s);
+    let tag = |reason: &str, extra: &str| {
+        if gline_trace {
+            eprintln!(
+                "TRACE getLineBail reason={} {} anchor=({:.12},{:.12},{:.12}) end=({:.12},{:.12},{:.12}) tol={:.3e} nb={} cn1={}",
+                reason,
+                extra,
+                points[0].x(),
+                points[0].y(),
+                points[0].z(),
+                points[nb - 1].x(),
+                points[nb - 1].y(),
+                points[nb - 1].z(),
+                tol,
+                nb,
+                cn1 as u8
+            );
+        }
+    };
     // `cxx:911-916`: probes 1, 2, nb-1 and nb.
     let p = [points[0], points[1], points[nb - 2], points[nb - 1]];
 
@@ -212,6 +235,7 @@ pub(crate) fn line_pcurve_from_points(
     // (the caller's `fixPeriodicityTroubles` comment: `rln S4135 sphere is not
     // considered as V-closed anymore`).
     if is_recompute && s.gp_sphere().is_some() {
+        tag("sphere-recompute", "");
         return None;
     }
 
@@ -227,6 +251,7 @@ pub(crate) fn line_pcurve_from_points(
 
     let d_par = params[nb - 1] - params[0];
     if d_par.abs() < PCONFUSION {
+        tag("dpar", "");
         return None;
     }
 
@@ -241,7 +266,7 @@ pub(crate) fn line_pcurve_from_points(
 
     // `cxx:1036-1058`: on a C1 surface every sample must lie on the normal line
     // of its candidate `(u, v)`.
-    let mut is_normal_check = is_cn_1(s);
+    let mut is_normal_check = cn1;
     if is_normal_check {
         for i in 0..nb {
             let cu = candidate(params[i]);
@@ -257,6 +282,8 @@ pub(crate) fn line_pcurve_from_points(
                 .magnitude()
                 / normal_vec.magnitude();
             if dist > tol_working {
+                let extra = format!("i={} dist={:.6e} uv=({:.12},{:.12}) t={:.12}", i, dist, cu.x(), cu.y(), params[i]);
+                tag("normal", &extra);
                 return None;
             }
         }
@@ -273,8 +300,19 @@ pub(crate) fn line_pcurve_from_points(
             let cur_p = s.d0(cu.x(), cu.y());
             let dist1 = cur_p.square_distance(&points[i]);
             if (first_point_dist - dist1).abs() > tol2 {
+                let extra = format!(
+                    "i={} first={:.6e} dist1={:.6e} tol2={:.6e} uv=({:.12},{:.12})",
+                    i, first_point_dist, dist1, tol2, cu.x(), cu.y()
+                );
+                tag("flatdist", &extra);
                 return None;
             }
+        }
+        if gline_trace {
+            eprintln!(
+                "TRACE getLineFlat ok first={:.6e} tol2={:.6e}",
+                first_point_dist, tol2
+            );
         }
     }
 
@@ -292,5 +330,14 @@ pub(crate) fn line_pcurve_from_points(
 
     // `cxx:1088-1101`: a two-pole degree-1 B-spline for the rest.
     let bs = bspline_from_samples(&[p2d[0], p2d[3]], params[0], params[nb - 1], 1).ok()?;
+    if gline_trace {
+        eprintln!(
+            "TRACE getLineOk kind=bspline2 p1=({:.12},{:.12}) p2=({:.12},{:.12})",
+            p2d[0].x(),
+            p2d[0].y(),
+            p2d[3].x(),
+            p2d[3].y()
+        );
+    }
     Some(Arc::new(bs))
 }

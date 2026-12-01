@@ -1,0 +1,40 @@
+# KNIFE cells: a REAL cell whose exact (model, mode, label, occ value, port
+# value) is listed here, with the evidence that the two values sit on opposite
+# sides of a documented discontinuity rather than on a porting gap.
+#
+# Format: <stem>|<mode>|<label>|<occ cell>|<port cell>|<evidence>
+# The entry is keyed on the two values as printed by the harness (G17), so any
+# change on either side drops it back into REAL: this is not a suppression list.
+#
+# FAMILY `uv-clamp-equality` (Honda read FACE[*] bbox, 8 cells): BRepTools.cxx:
+# 270-280 clamps a per-edge pcurve box with strict inequalities
+#     if ((aXmin < aUmax) && (aUmax < aXmax)) aXmax = aUmax;
+# and the port's `add_uv_bounds_edge` (crates/occt-topology/src/brep_uv_bounds.rs:
+# 319-325) is the same code. The pcurve boundary value that decides it is a
+# projection at a degenerate pole row or on an iso boundary, where the exact u
+# is arbitrary (every u on a degenerate row maps to the same 3D point, and an iso
+# boundary projects to the boundary +- Newton noise), so the two sides land on
+# opposite sides of the equality by 1e-16..1e-11. The surviving (or clamped) U/V
+# window then flips `GeomBndLib_BSplineSurface::Box` between the pole convex hull
+# (window inside the surface bounds) and the 20x20 grid fallback (window outside
+# by more than Precision::Parametric(Confusion) = 1e-9; BSplineSurface.cxx:84-182).
+# The boxes below are the two branches of that switch, not two samples of one.
+# Measured per-edge pairs (OCCT `zz_uv_edge_boxes` vs port `ZZ_UVB`):
+#   FACE[622]  U low : port pcurve box ends at 0.0 exactly, OCCT at 6.5071934224838017e-14 -> only OCCT clamps -0.00133088 away
+#   FACE[1376] V low : OCCT pcurve box top 2.0052287247681395 is 5e-16 under the surface vmin, so OCCT keeps 2.0052239285418971
+#   FACE[1481] U low : OCCT pcurve box starts 1.1e-7 under the surface umin and clamps it; the port starts exactly at umin
+#   FACE[1691] U high: port pcurve starts 1.0 (OCCT 0.99999999999998113); the 1.0001525153269648 pole end is identical in both
+#   FACE[1851] U high: port pcurve starts 0.99999999999999989 (OCCT 1.0), so the port clamps 1.0004714169162146 away
+#   FACE[2019] U high: port starts 1.0 (OCCT 0.99999999999999889); xmax 1.0002032619822938 identical in both
+#   FACE[2271] U high: port starts 1.0 (OCCT 0.99999999999999478); xmax 1.0001269025736326 identical in both
+#   FACE[2301] U low : port pcurve box ends -3.19e-15 (OCCT +5.9e-15), so only OCCT clamps -4.2575221e-6 away
+#
+Honda GX390 horizontal shaft|read|FACE[8488] bbox|8.3248420079999992 -80.643942164999999 -312.20300475400001 21.489810217999999 -67.436609781000001 -296.056288634|8.3248420080269963 -80.643942164836744 -312.20300475363439 20.553812963352961 -68.493742987245156 -296.05628863448493|BndLib::Add(gp_Torus) samples the V range at pi/4 steps: Fi2 = floor(VMax/(M_PI/4)) + 1 (BndLib.cxx:1550-1606). OCCT VMax is exactly 3*M_PI, 3*M_PI/(M_PI/4) rounds to 12.0, Fi2 = 13 and the index-5 cross-section (radius Ra - Ri*cos45) enters the box, giving x-max 21.489810. The port VMax is 1 ulp below (9.42477796076937757), the quotient rounds to 11.999999999999998, Fi2 = 12 and that cross-section is skipped, giving x-max 20.553813. The 1 ulp is upstream of BndLib: the face VMax is the seam pcurve end, projected by ShapeAnalysis_Surface::ValueOfUV -> ElSLib::TorusParameters, whose local point P.Transformed(Tref) is 2.1e-14 off (a 300-magnitude cancellation) because this surface is not a STEP TOROIDAL_SURFACE but a BSpline recognised as a torus (GeomConvert_SurfToAnaSurf.cxx:604-611 three-point circle -> gp_Ax3(aCenter, aDir)), and the resulting placement directions differ by 1-2 ulp (xd 0.34202014332566816 vs 0.34202014332566810, yd 0.66446302438867499 vs 0.66446302438867511). Nothing in BndLib, ElSLib or the seam code branches differently; the 0.936 mm is one extra 45-degree cross-section of a torus.
+Honda GX390 horizontal shaft|read|FACE[622] bbox|79.901282682000002 15.292268436000001 -259.47976037500001 80.979950470999995 16.308268636000001 -258.76030283099999|79.901282682421012 15.291206429252927 -259.48048777180963 80.9806763212449 16.308268636435002 -258.76030365995649|uv-clamp-equality, U low: the port keeps the -0.00133085580404598 overshoot and samples the 20x20 grid (y-min 15.291206429), OCCT clamps it away (`aUmin < aXmax` holds at 6.5071934224838017e-14 but not at 0.0) and hulls the poles (y-min 15.292268436).
+Honda GX390 horizontal shaft|read|FACE[1376] bbox|-30.847781982000001 -42.976868971000002 7.9627754230000001 -26.699560010999999 -40.040147754000003 13.652786034|-30.847781982384433 -43.10236001285071 7.9627754230852004 -26.699587252589232 -40.040147753683208 13.652758958754404|uv-clamp-equality, V low: OCCT keeps the 4.8e-6 undershoot 2.0052239285418971 and samples the grid, the port clamps to the surface vmin 2.00522872476814 and uses the pole hull; the 4.8e-6 also shifts every grid sample, hence the 0.125 in y-min.
+Honda GX390 horizontal shaft|read|FACE[1481] bbox|-138.99264976200001 -43.067631933999998 17.738129306000001 -131.37438849500001 -35.577196882999999 19.794730251000001|-138.99264993241394 -43.067631948910602 17.738129305761301 -131.37438849540402 -35.577196730274956 19.781397122783464|uv-clamp-equality, U low: OCCT clamps the 1.1e-7 undershoot -3.3203366087792179 to the surface umin and uses the pole hull, the port's pcurve starts at umin so nothing is clamped and the grid is sampled (z-max 19.781397 vs 19.794730).
+Honda GX390 horizontal shaft|read|FACE[1691] bbox|-0.98159529700000003 -105.975394573 -309.31603584999999 5.3342098030000002 -101.02333431700001 -300.42603563900002|-0.98159529660339762 -105.96754471292182 -309.3163871882382 5.2970166903249067 -101.43980459817297 -300.42585958897916|uv-clamp-equality, U high: the port skips the clamp at xmin=1.0 exactly and xmax stays 1.0001525153269648, so isOutOfBounds sees a 1.5e-4 overshoot and GeomBndLib_BSplineSurface::Box samples the 20x20 grid (y-max -101.439805); OCCT clamps to 1.0 and hulls the poles (y-max -101.023334).
+Honda GX390 horizontal shaft|read|FACE[1851] bbox|-17.022892379999998 -9.6510533540000001 -183.83649459099999 -4.0381359579999998 -4.0218710910000004 -181.29389781500001|-17.022626823434862 -9.6531327501406086 -183.83743657769648 -4.0323011373186519 -4.0218710914816143 -181.2957790198675|uv-clamp-equality, U high, opposite direction: the port's pcurve starts 1 ulp below 1.0 so the port clamps 1.0004714169162146 away and hulls the poles, OCCT starts at 1.0 exactly and samples the grid over the overshoot.
+Honda GX390 horizontal shaft|read|FACE[2019] bbox|37.968648747000003 185.34686239800001 36.454209300000002 62.124035341999999 207.343767966 57.741474152000002|38.010426024440946 185.34496366074126 36.454209301137446 62.127072345771403 207.34376796552127 57.741473497673766|uv-clamp-equality, U high: port xmin=1.0 exactly keeps 1.0002032619822938 (grid: x-min 38.010426), OCCT's 0.99999999999999889 clamps to 1.0 (pole hull: x-min 37.968649).
+Honda GX390 horizontal shaft|read|FACE[2271] bbox|-141.57455808500001 43.255383860999999 -260.58153997099998 -125.06542257300001 57.198721419999998 -257.56164018800001|-141.57485299837793 43.25521734446675 -260.58153997119331 -125.06542257271599 57.19872141961342 -257.56162562546245|uv-clamp-equality, U high: port xmin=1.0 exactly keeps 1.0001269025736326 (grid), OCCT's 0.99999999999999478 clamps to 1.0 (pole hull: y-min 43.255384 vs 43.255217).
+Honda GX390 horizontal shaft|read|FACE[2301] bbox|-1.230214366 74.556385090999996 -45.832884239000002 0.48336025199999999 75.779309424000004 -39.787806387000003|-1.2302143658556002 74.556841714193837 -45.832884238965399 0.48336483665479452 75.779321725897617 -39.787805203141453|uv-clamp-equality, U low: the port's pcurve box ends at -3.19e-15 so `aUmin < aXmax` is false and the -4.2575221e-6 overshoot is kept (grid), OCCT's ends at +5.9e-15 and clamps it (pole hull: y-min 74.556385 vs 74.556842).

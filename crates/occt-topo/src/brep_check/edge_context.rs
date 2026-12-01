@@ -210,7 +210,7 @@ fn edge_in_face(edge: &Edge, face: &Face) -> Vec<Status> {
         pcurve_found = true;
 
         if (range_first - first).abs() > PCONFUSION || (range_last - last).abs() > PCONFUSION {
-            if std::env::var_os("OCC_EDGE_CTX_DEBUG").is_some() {
+            if crate::debug_flags::occ_edge_ctx_debug() {
                 let bb = crate::brep_bnd_lib::shape_bnd_box(&face.0).get();
                 eprintln!(
                     "EDGECTX same_range edge=[{first:.17e},{last:.17e}] pcurve=[{range_first:.17e},{range_last:.17e}] face_bbox={bb:?}"
@@ -379,7 +379,7 @@ fn validate_representation(
     validation.set_exit_if_tolerance_exceeded(tolerance);
     validation.process();
     if !validation.is_done() || !validation.check_tolerance(tolerance) {
-        if crate::debug_flags::value("CHKDBG").is_some() {
+        if crate::debug_flags::chkdbg() {
             eprintln!(
                 "CHKDBG validate_representation FAIL done={} maxdist={:.17e} tol={:.17e} \
                  pc_range=({:.17e},{:.17e})",

@@ -37,7 +37,7 @@ use occt_topo::meshing::range_splitter::{mesh_surface_type, MeshSurfaceType};
 use occt_topo::shape::{Face, TopoShape};
 use occt_exchange::step::control::{StepModelType, Writer as StepControlWriter};
 use occt_exchange::step::read_step_file;
-use occt_topo::topo_tools::{edges_of_wire, faces_of, shape_counts, wires_of_face};
+use occt_topo::topo_tools::{edges_of_wire, faces_of, shape_counts, shape_occurrences, shapes_of, wires_of_face};
 use occt_topo::tgeometry::GeometryRegistry;
 use occt_topo::abs::ShapeType;
 
@@ -126,6 +126,22 @@ fn render(
         c(ShapeType::Solid),
         c(ShapeType::CompSolid),
         c(ShapeType::Compound)
+    ));
+    // Occurrence census next to the distinct one: the gap is the sub-shape
+    // sharing the shape carries, which is what a writer either reuses or
+    // duplicates (see `shape_occurrences`).
+    let occ = shape_occurrences(shape);
+    let o = |t: ShapeType| occ.get(&t).copied().unwrap_or(0);
+    s.push_str(&format!(
+        "SHARING V={} E={} W={} F={} SH={} SO={} CS={} C={}\n",
+        o(ShapeType::Vertex),
+        o(ShapeType::Edge),
+        o(ShapeType::Wire),
+        o(ShapeType::Face),
+        o(ShapeType::Shell),
+        o(ShapeType::Solid),
+        o(ShapeType::CompSolid),
+        o(ShapeType::Compound)
     ));
 
     let analyzer = Analyzer::new(shape.clone());
@@ -330,9 +346,10 @@ fn render(
             for (wi, w) in wires.iter().enumerate() {
                 let we = edges_of_wire(w);
                 println!(
-                    "  WIRE wi={wi} closed={} edges={}",
+                    "  WIRE wi={wi} closed={} edges={} ori={:?}",
                     w.is_closed() as u8,
-                    we.len()
+                    we.len(),
+                    w.0.orientation()
                 );
                 for (ei, e) in we.iter().enumerate() {
                     let curve = BRepTool::edge_curve_world(e);
@@ -676,7 +693,7 @@ fn render(
 /// (the probe's `--facepc` selector) and prints the face's
 /// `BRepTools::UVBounds` plus each edge's pcurve range and 2d pcurve box, so a
 /// bbox mismatch can be traced to the range that produced it.
-fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64) {
+fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64; 6]>) {
     for (fi, face) in faces_of(shape).iter().enumerate() {
         let got = bbox_text(&face.0);
         if (0..6).any(|i| (got[i] - want[i]).abs() > tol) {
@@ -686,6 +703,188 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64) {
             .as_ref()
             .map(|s| tname(mesh_surface_type(s.as_ref())))
             .unwrap_or("Other");
+        // `--ptuv x y z preci`: `ShapeAnalysis_Surface::ValueOfUV`
+        // (`ShapeAnalysis_Surface.cxx:1245-1515`) for one point on this face,
+        // plus the `Extrema_ExtPS` solution list it selects from.
+        if let (Some([px, py, pz, preci, du, dv]), Some(s)) = (pt, BRepTool::face_surface(face)) {
+            let p = occt_core::gp::GpPnt::new(px, py, pz);
+            let (uf, ul) = s.u_range();
+            let (vf, vl) = s.v_range();
+            println!(
+                "  PTUV p=({px:.17},{py:.17},{pz:.17}) preci={preci:.17} bounds=([{uf:.17},{ul:.17}],[{vf:.17},{vl:.17}]) du=({du:.17},{dv:.17})"
+            );
+            {
+                let ur = occt_geom::approx_same_parameter::u_resolution(s.as_ref(), preci);
+                let vr = occt_geom::approx_same_parameter::v_resolution(s.as_ref(), preci);
+                let flags = s.bspline_rational_flags();
+                let flags = flags.map(|(u, v)| (u, v)).unwrap_or((false, false));
+                println!("  PTUV ures={ur:.17e} vres={vr:.17e} rational=({},{})", flags.0, flags.1);
+                println!(
+                    "  PTUV closed u={} v={} periodic u={} v={}",
+                    s.is_u_closed(),
+                    s.is_v_closed(),
+                    s.is_u_periodic(),
+                    s.is_v_periodic()
+                );
+                if let Some(poles) = s.bspline_surface_poles() {
+                    let nu = poles.len();
+                    let nv = poles[0].len();
+                    println!("  PTUV poles nu={nu} nv={nv}");
+                    if nu >= 2 {
+                        let mut dmax: f64 = 0.0;
+                        let mut dmin = f64::INFINITY;
+                        for j in 0..nv {
+                            let d = poles[0][j].square_distance(&poles[nu - 1][j]).sqrt();
+                            dmax = dmax.max(d);
+                            dmin = dmin.min(d);
+                        }
+                        println!("  PTUV urow gap max={dmax:.17e} min={dmin:.17e}");
+                    }
+                    if nv >= 2 {
+                        let mut dmax: f64 = 0.0;
+                        let mut dmin = f64::INFINITY;
+                        for i in 0..nu {
+                            let d = poles[i][0].square_distance(&poles[i][nv - 1]).sqrt();
+                            dmax = dmax.max(d);
+                            dmin = dmin.min(d);
+                        }
+                        println!("  PTUV vrow gap max={dmax:.17e} min={dmin:.17e}");
+                    }
+                }
+            }
+            let ex = occt_geom::extrema_surf::ExtPs::with_window(
+                &p,
+                s.as_ref(),
+                uf - du,
+                ul + du,
+                vf - dv,
+                vl + dv,
+                occt_core::precision::PCONFUSION,
+                occt_core::precision::PCONFUSION,
+            );
+            {
+                // `ShapeAnalysis_Surface.cxx:1332-1346`: the window the real
+                // `ValueOfUV` uses, `du = min(myUDelt, UResolution(preci))` with
+                // `myUDelt` after `IsUClosed()` (`cxx:764`/`:786`/`:818`/`:849`).
+                let sadu = occt_topo::pcurve_full::sa_u_delt(s.as_ref());
+                let sadv = occt_topo::pcurve_full::sa_v_delt(s.as_ref());
+                let ur = occt_geom::approx_same_parameter::u_resolution(s.as_ref(), preci);
+                let vr = occt_geom::approx_same_parameter::v_resolution(s.as_ref(), preci);
+                println!(
+                    "  PTUV sadelt u={sadu:.17e} v={sadv:.17e} du_real={:.17e} dv_real={:.17e}",
+                    sadu.min(ur),
+                    sadv.min(vr)
+                );
+            }
+            let (nbu, nbv) = ex.sample_counts();
+            let (du_deg, dv_deg) = ex.iso_degenerate();
+            println!(
+                "  PTUV nb_u={nbu} nb_v={nbv} iso_deg=({du_deg},{dv_deg}) nbext={}",
+                ex.nb_ext()
+            );
+            for i in 1..=ex.nb_ext() {
+                let (u, v, q) = ex.point(i);
+                println!(
+                    "  PTUV sol[{i}] uv=({u:.17},{v:.17}) d={:.17e}",
+                    q.distance(&p)
+                );
+            }
+            if std::env::var("PORT_UV").is_ok() {
+                // Which `ValueOfUV` arm this surface takes, and what the
+                // analytic torus arm would answer.
+                let kind = occt_geom::surface_kind::classify_surface_kind(s.as_ref());
+                println!(
+                    "  PORTUV kind={kind:?} trimmed={} torus={} pln={} cyl={} cone={} sph={}",
+                    s.rectangular_trimmed_basis().is_some(),
+                    s.gp_torus().is_some(),
+                    s.gp_pln().is_some(),
+                    s.gp_cylinder().is_some(),
+                    s.gp_cone().is_some(),
+                    s.gp_sphere().is_some()
+                );
+                if let Some(to) = s.gp_torus() {
+                    let a = &to.pos;
+                    println!(
+                        "  PORTUV torpos loc=({:.17},{:.17},{:.17}) axis=({:.17},{:.17},{:.17}) xd=({:.17},{:.17},{:.17}) yd=({:.17},{:.17},{:.17}) r={:.17} {:.17}",
+                        a.location().x(),
+                        a.location().y(),
+                        a.location().z(),
+                        a.direction().xyz().x(),
+                        a.direction().xyz().y(),
+                        a.direction().xyz().z(),
+                        a.x_direction().xyz().x(),
+                        a.x_direction().xyz().y(),
+                        a.x_direction().xyz().z(),
+                        a.y_direction().xyz().x(),
+                        a.y_direction().xyz().y(),
+                        a.y_direction().xyz().z(),
+                        to.major_radius,
+                        to.minor_radius
+                    );
+                    let (mut u, mut v) = occt_core::elib::slib::torus_parameters(
+                        &to.pos,
+                        to.major_radius,
+                        to.minor_radius,
+                        &p,
+                    );
+                    println!("  PORTUV raw=({u:.17},{v:.17})");
+                    let two_pi = 2.0 * std::f64::consts::PI;
+                    let (uf2, ul2) = s.u_range();
+                    let (vf2, vl2) = s.v_range();
+                    let au = occt_topo::shhealing::adjust_by_period(u, 0.5 * (uf2 + ul2), two_pi);
+                    let av = occt_topo::shhealing::adjust_by_period(v, 0.5 * (vf2 + vl2), two_pi);
+                    println!("  PORTUV adj=({au:.17},{av:.17})");
+                    u += au;
+                    v += av;
+                    println!("  PORTUV arm=({u:.17},{v:.17})");
+                }
+            }
+        }
+        if let Ok(spec) = std::env::var("PORT_SURFD2") {
+            if let Some(s) = BRepTool::face_surface(face) {
+                for pair in spec.split(';') {
+                    let mut it = pair.split(',').filter_map(|x| x.trim().parse::<f64>().ok());
+                    if let (Some(u), Some(v)) = (it.next(), it.next()) {
+                        let p0 = s.value(u, v);
+                        let (p2, ru, rv, ruu, rvv, ruv) = s.d2(u, v);
+                        println!("PORTSRFD2 uv=({u:.17e},{v:.17e})");
+                        println!(
+                            "  d0=({:.17e},{:.17e},{:.17e})",
+                            p0.x(),
+                            p0.y(),
+                            p0.z()
+                        );
+                        println!(
+                            "  d2p=({:.17e},{:.17e},{:.17e})",
+                            p2.x(),
+                            p2.y(),
+                            p2.z()
+                        );
+                        println!(
+                            "  ru=({:.17e},{:.17e},{:.17e}) rv=({:.17e},{:.17e},{:.17e})",
+                            ru.x(),
+                            ru.y(),
+                            ru.z(),
+                            rv.x(),
+                            rv.y(),
+                            rv.z()
+                        );
+                        println!(
+                            "  ruu=({:.17e},{:.17e},{:.17e}) rvv=({:.17e},{:.17e},{:.17e}) ruv=({:.17e},{:.17e},{:.17e})",
+                            ruu.x(),
+                            ruu.y(),
+                            ruu.z(),
+                            rvv.x(),
+                            rvv.y(),
+                            rvv.z(),
+                            ruv.x(),
+                            ruv.y(),
+                            ruv.z()
+                        );
+                    }
+                }
+            }
+        }
         let b = occt_topo::brep_uv_bounds::uv_box_of_face(face);
         let (u1, v1, u2, v2) = b.get().unwrap_or((f64::NAN, f64::NAN, f64::NAN, f64::NAN));
         println!(
@@ -825,6 +1024,40 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64) {
                         println!("    P{} {:.17} {:.17}", k + 1, bs.xs[k], bs.ys[k]);
                     }
                 }
+                // A 2D line carries its whole geometry in `location`/`direction`:
+                // the 2D box is `Value(t1)`/`Value(t2)`, so a last-bit difference
+                // in either vector moves the face's UV window (and with it the
+                // discrete knot-span / `floor(V/(PI/4))` selection in `BndLib`).
+                if let Some(li) = pc.gp_lin2d() {
+                    println!(
+                        "    LN p=({:.17},{:.17}) d=({:.17},{:.17})",
+                        li.location().x(),
+                        li.location().y(),
+                        li.direction().x(),
+                        li.direction().y()
+                    );
+                }
+                // The 3d edge curve's own placement: if this diverges from the
+                // probe's `CIRC` line, the pcurve gap is upstream of the
+                // projection, not inside it.
+                if let Some(ci) = occt_topo::brep_tool::BRepTool::edge_curve(&e)
+                    .and_then(|c| c.gp_circ())
+                {
+                    let p = ci.position();
+                    println!(
+                        "    CIRC R={:.17} loc=[{:.17},{:.17},{:.17}] axis=[{:.17},{:.17},{:.17}] xd=[{:.17},{:.17},{:.17}]",
+                        ci.radius(),
+                        p.location().x(),
+                        p.location().y(),
+                        p.location().z(),
+                        p.direction().x(),
+                        p.direction().y(),
+                        p.direction().z(),
+                        p.x_direction().x(),
+                        p.x_direction().y(),
+                        p.x_direction().z()
+                    );
+                }
                 if let (Some(surf), Some(c3d)) = (
                     GeometryRegistry::global().face_surface(&face.0),
                     occt_topo::brep_tool::BRepTool::edge_curve(&e),
@@ -928,14 +1161,24 @@ fn vertex_rep_census(shape: &TopoShape) {
     };
     for (i, v) in verts.iter().enumerate() {
         let vert = occt_topo::shape::Vertex(v.clone());
-        let p = BRepTool::vertex_point(&vert);
+        // `BRep_Tool::Pnt` (`BRep_Tool.cxx:60-65`) transforms the stored point by
+        // the vertex's location, so the census prints world coordinates and can
+        // be diffed against `--vertexrep` of the OCCT probe. The part-local point
+        // and the location flag follow, so a vertex that is shared in one read and
+        // copied in the other can be told apart.
+        let p = BRepTool::vertex_point_world(&vert);
+        let pl = BRepTool::vertex_point(&vert);
         println!(
-            "VERTEX n={} p=[{:.17e},{:.17e},{:.17e}] tol={:.17e}",
+            "VERTEX n={} p=[{:.17e},{:.17e},{:.17e}] tol={:.17e} pl=[{:.17e},{:.17e},{:.17e}] loc={}",
             i + 1,
             p.x(),
             p.y(),
             p.z(),
-            BRepTool::vertex_tolerance(&vert)
+            BRepTool::vertex_tolerance(&vert),
+            pl.x(),
+            pl.y(),
+            pl.z(),
+            if v.location().is_identity() { 1 } else { 0 }
         );
     }
     for (i, w) in wires.iter().enumerate() {
@@ -1102,7 +1345,7 @@ fn solid_rep_census(shape: &TopoShape) {
 /// The probe writes the same lines from `write_absent_record`.
 fn write_absent(out: &std::path::Path, stage: &str, input: &str, defl: f64, ang: f64) -> ExitCode {
     let text = format!(
-        "RECORD v1\nSTAGE {stage}\nINPUT {input}\nTYPE Null\nCOUNTS V=0 E=0 W=0 F=0 SH=0 SO=0 CS=0 C=0\nVALID 0\nVOLUME 0\nCENTROID 0 0 0\nAREA 0\nBBOX 0 0 0 0 0 0\nMESH nv=0 nf=0 area=0 defl={defl:.17e} angle={ang:.17e}\nEND\n"
+        "RECORD v1\nSTAGE {stage}\nINPUT {input}\nTYPE Null\nCOUNTS V=0 E=0 W=0 F=0 SH=0 SO=0 CS=0 C=0\nSHARING V=0 E=0 W=0 F=0 SH=0 SO=0 CS=0 C=0\nVALID 0\nVOLUME 0\nCENTROID 0 0 0\nAREA 0\nBBOX 0 0 0 0 0 0\nMESH nv=0 nf=0 area=0 defl={defl:.17e} angle={ang:.17e}\nEND\n"
     );
     match std::fs::write(out, text) {
         Ok(()) => ExitCode::from(0),
@@ -1173,6 +1416,19 @@ fn main() -> ExitCode {
         .position(|a| a == "--facedges")
         .and_then(|i| args.get(i + 1)?.split(',').next()?.parse().ok());
     let lack_rep = args.iter().any(|a| a == "--lackrep");
+    // `--ptuv x y z preci`: one point projected on the `--faceuv` face (diagnostic).
+    let pt_uv: Option<[f64; 6]> = args
+        .iter()
+        .position(|a| a == "--ptuv")
+        .and_then(|i| {
+            let mut v = [0.0f64; 6];
+            v[4] = 0.01;
+            v[5] = 0.01;
+            for (k, slot) in v.iter_mut().enumerate() {
+                *slot = args.get(i + 1 + k)?.parse().ok()?;
+            }
+            Some(v)
+        });
     let face_edges_all: Vec<usize> = args
         .iter()
         .position(|a| a == "--facedges")
@@ -1200,6 +1456,7 @@ fn main() -> ExitCode {
         "--faceuv".to_string(),
         "--facedges".to_string(),
         "--lackrep".to_string(),
+        "--ptuv".to_string(),
     ];
     if let Some(i) = args.iter().position(|a| a == "--ptin") {
         for k in 0..3 {
@@ -1213,6 +1470,13 @@ fn main() -> ExitCode {
             skip.push(args[i + 1 + k].clone());
         }
         let _ = v;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--ptuv") {
+        for k in 0..6 {
+            if let Some(v) = args.get(i + 1 + k) {
+                skip.push(v.clone());
+            }
+        }
     }
     if let Some(i) = args.iter().position(|a| a == "--shell") {
         if let Some(v) = args.get(i + 1) {
@@ -1229,6 +1493,9 @@ fn main() -> ExitCode {
             skip.push(v.clone());
         }
     }
+    if args.iter().any(|a| a == "--iescan") {
+        skip.push("--iescan".to_string());
+    }
     for f in ["--defl", "--angle", "--rt", "--mid"] {
         if let Some(v) = get(f) {
             skip.push(v);
@@ -1236,7 +1503,7 @@ fn main() -> ExitCode {
     }
     let pos: Vec<&String> = args.iter().filter(|a| !skip.iter().any(|s| s == *a)).collect();
     if pos.len() != 2
-        && !((edge_dump || orient || infsolid || solidrep || cs_fix || ptin.is_some() || vertex_dump || face_uv.is_some() || face_edges.is_some() || lack_rep)
+        && !((edge_dump || orient || infsolid || solidrep || cs_fix || ptin.is_some() || vertex_dump || face_uv.is_some() || face_edges.is_some() || lack_rep || args.iter().any(|a| a == "--iescan"))
             && pos.len() == 1)
     {
         eprintln!(
@@ -1297,6 +1564,91 @@ fn main() -> ExitCode {
         eprintln!("record_dump: unsupported input {input}");
         return ExitCode::from(2);
     };
+
+    // `SHARING_CENSUS`: for each type, how many occurrences the tree holds, how
+    // many distinct (TShape, location) pairs `TopExp::MapShapes` keeps, and how
+    // many distinct TShapes exist. `TransferSubShape` (`STEPControl_ActorWrite
+    // .cxx:1916-1930`) strips the location before `FP->Find`, so the TShape
+    // column is what a writer can deduplicate against.
+    if std::env::var_os("SHARING_CENSUS").is_some() {
+        let occ = shape_occurrences(&shape);
+        let pairs = shape_counts(&shape);
+        for &t in &[
+            ShapeType::Vertex,
+            ShapeType::Edge,
+            ShapeType::Face,
+            ShapeType::Shell,
+            ShapeType::Solid,
+            ShapeType::Compound,
+        ] {
+            let mut distinct: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            for s in shapes_of(&shape, t) {
+                distinct.insert(s.shape_addr());
+            }
+            println!(
+                "  CENSUS {t:?} occ={} pairs={} tshapes={}",
+                occ.get(&t).copied().unwrap_or(0),
+                pairs.get(&t).copied().unwrap_or(0),
+                distinct.len()
+            );
+        }
+    }
+
+    // `--iescan`: `ShapeAnalysis_Wire::CheckIntersectingEdges` over every face,
+    // wire and adjacent edge pair of the read shape. The OCCT half is
+    // `zz_fixwire_modes <file> scan`; both print the accepted points with their
+    // 3D position, so the two files diff per intersection instead of per face
+    // index.
+    if args.iter().any(|a| a == "--iescan") {
+        let mut text = String::new();
+        for face in faces_of(&shape) {
+            for wire in wires_of_face(&face) {
+                let nb = edges_of_wire(&wire).len();
+                for num in 1..=nb {
+                    let chk = occt_topo::shhealing::check_intersecting_edges(
+                        &wire, &face, num, 1.0e-7,
+                    );
+                    if chk.points3d.is_empty() {
+                        continue;
+                    }
+                    let mut line = format!("IE num={num} nb={nb} nbp={}", chk.points3d.len());
+                    if let Some((x1, y1, z1, x2, y2, z2)) = shape_bnd_box(&face).get() {
+                        line.push_str(&format!(
+                            " fbox=({x1:.9},{y1:.9},{z1:.9},{x2:.9},{y2:.9},{z2:.9})"
+                        ));
+                    }
+                    for (k, p) in chk.points3d.iter().enumerate() {
+                        let q2 = &chk.points2d[k];
+                        line.push_str(&format!(
+                            " [p1={:.17} p2={:.17} tr1={} tr2={} p3=({:.12},{:.12},{:.12})]",
+                            q2.param_on_first(),
+                            q2.param_on_second(),
+                            q2.transition_of_first().position_on_curve() as i32,
+                            q2.transition_of_second().position_on_curve() as i32,
+                            p.x(),
+                            p.y(),
+                            p.z()
+                        ));
+                    }
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+        }
+        match out.as_ref() {
+            Some(path) => {
+                if let Err(err) = fs::write(path, text) {
+                    eprintln!("record_dump: write {}: {err}", path.display());
+                    return ExitCode::from(1);
+                }
+                return ExitCode::SUCCESS;
+            }
+            None => {
+                print!("{text}");
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
 
     let (stage, read_back) = match rt.as_deref() {        None => ("read", shape.clone()),
         Some("iges") => {
@@ -1429,7 +1781,7 @@ fn main() -> ExitCode {
     };
 
     stamp("roundtrip_ready");
-    if let Some(want) = face_uv {        face_uv_census(&read_back, &want, 1.0e-6);
+    if let Some(want) = face_uv {        face_uv_census(&read_back, &want, 1.0e-6, pt_uv);
     }
     if edge_dump {
         edge_rep_census(&read_back);

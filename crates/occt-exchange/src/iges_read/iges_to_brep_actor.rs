@@ -39,5 +39,30 @@ pub(in crate::iges_read) fn actor_transfer(
     let _eps = model.resolution;
     let mut session = Session::new(model);
     let shape = transfer_geometry(&mut session, index)?;
+    if occt_topo::debug_flags::iges_trace_group() {
+        if let Some(s) = shape.as_ref() {
+            let faces = occt_topo::topo_tools::explorer_shapes(s, occt_topo::abs::ShapeType::Face);
+            let pc = occt_topo::topo_tools::shape_counts(s);
+            let distinct = pc
+                .get(&occt_topo::abs::ShapeType::Face)
+                .copied()
+                .unwrap_or(0);
+            let fixed = process_iges_shape(s, model);
+            let after = occt_topo::topo_tools::shape_counts(&fixed)
+                .get(&occt_topo::abs::ShapeType::Face)
+                .copied()
+                .unwrap_or(0);
+            let after_occ =
+                occt_topo::topo_tools::explorer_shapes(&fixed, occt_topo::abs::ShapeType::Face)
+                    .len();
+            eprintln!(
+                "ROOT index={index} rawocc={} rawdistinct={} fixeddistinct={} fixedocc={}",
+                faces.len(),
+                distinct,
+                after,
+                after_occ
+            );
+        }
+    }
     Ok(shape.map(|s| process_iges_shape(&s, model)))
 }

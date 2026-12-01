@@ -66,7 +66,7 @@ impl GeometryRegistry {
     /// Attach a pcurve to edge `s` for the face identified by `face_key`.
     /// Mirrors `BRep_Builder::UpdateEdge(edge, curve2d, face, tol)`.
     pub fn set_edge_pcurve(&self, s: &TopoShape, face_key: usize, curve: Arc<dyn Curve2d>) {
-        if crate::debug_flags::value("PCSET_BT").is_some() {
+        if crate::debug_flags::pcset_bt() {
             let text = format!("{}", std::backtrace::Backtrace::force_capture());
             let mut names: Vec<String> = Vec::new();
             for line in text.lines() {
@@ -207,7 +207,7 @@ impl GeometryRegistry {
     /// curve is appended, so a null assignment removes the representation).
     pub fn remove_edge_pcurves_by_key(&self, s: &TopoShape, face_key: usize) {
         let key = self.repr_key(face_key);
-        if crate::debug_flags::value("PCSET_BT").is_some() {
+        if crate::debug_flags::pcset_bt() {
             let text = format!("{}", std::backtrace::Backtrace::force_capture());
             let mut names: Vec<String> = Vec::new();
             for line in text.lines() {
@@ -329,7 +329,7 @@ impl GeometryRegistry {
     /// `BRep_Builder::Range(edge, face, first, last)` (`BRep_Builder.cxx:1121`).
     pub fn set_pcurve_range(&self, s: &TopoShape, face_key: usize, first: f64, last: f64) {
         tag_period_shift("set_pcurve_range", Arc::as_ptr(&s.tshape), first, last);
-        if crate::debug_flags::value("PCSET_BT").is_some() {
+        if crate::debug_flags::pcset_bt() {
             let text = format!("{}", std::backtrace::Backtrace::force_capture());
             let mut names: Vec<String> = Vec::new();
             for line in text.lines() {
@@ -669,7 +669,7 @@ impl GeometryRegistry {
             return;
         };
         let want_key = Arc::as_ptr(&want) as *const () as usize;
-        if crate::debug_flags::value("PCSET_BT").is_some() {
+        if crate::debug_flags::pcset_bt() {
             let text = format!("{}", std::backtrace::Backtrace::force_capture());
             let mut names: Vec<String> = Vec::new();
             for line in text.lines() {

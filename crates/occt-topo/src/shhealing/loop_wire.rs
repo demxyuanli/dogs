@@ -26,7 +26,7 @@ use crate::shape::{Edge, Face, TopoShape, Vertex, Wire};
 use crate::tgeometry::GeometryRegistry;
 use crate::topo_tools::{edges_of_wire, is_same};
 
-use super::wire_fix::{check_small, first_vertex, fix_reorder_wire_3d, is_seam_use, last_vertex};
+use super::wire_fix::{check_small, first_vertex, fix_reorder_wire_3d, last_vertex};
 
 fn key(s: &TopoShape) -> usize {
     GeometryRegistry::shape_key(s)
@@ -67,7 +67,7 @@ pub fn check_loop(wire: &Wire, face: &Face) -> Option<LoopCheck> {
         return None;
     }
     // `cxx:2255-2256` `myWire->IsSeam(i)` (`ShapeExtend_WireData::IsSeam`).
-    let seam_flags: Vec<bool> = (0..edges.len()).map(|i| is_seam_use(&edges, i)).collect();
+    let seam_flags: Vec<bool> = super::wire_fix::seam_flags(&edges);
 
     let mut small_edges: HashSet<usize> = HashSet::new();
     let mut seam_edges: HashSet<usize> = HashSet::new();

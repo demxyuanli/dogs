@@ -285,6 +285,10 @@ int runWireChecks(const TopoDS_Shape& theShape);
 // Per-edge pcurve dump of the face whose 3D bbox matches `theBox` (6 values),
 // for comparing two writers' output of the same face.
 int runFacePc(const TopoDS_Shape& theShape, const double* theBox, const double theTol);
+// `--uvof`: `ShapeAnalysis_Surface::ValueOfUV` plus the ordered `Extrema_ExtPS`
+// solution list for one 3D point on the face with that bbox.
+int runUvOf(const TopoDS_Shape& theShape, const double* theBox, const double* theP,
+            const double thePreci);
 // Per-vertex census: identity, point, tolerance and edge endpoint slots.
 int runVertexRep(const TopoDS_Shape& theShape);
 int runRecordRoundTrip(const TopoDS_Shape& theShape, const char* theInput, const char* theFormat,

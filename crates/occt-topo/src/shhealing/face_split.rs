@@ -236,19 +236,53 @@ impl ShapeFixFace {
             builder.add(&mut tmp_face.0, &wire.0);
             nb_wires_new += 1;
             // cxx:2955-2972.
+            let trace_split = crate::debug_flags::do_s_split_trace() && int_wires.len() > 4;
             for iw in &int_wires {
                 let mut face_val = empty_copied_face(&tmp_face);
                 face_val.0.set_orientation(Orientation::Forward);
                 builder.add(&mut face_val.0, &iw.0);
                 // `BRepTopAdaptor_FClass2d clas(aFace, PConfusion())` then
-                // `PerformInfinitePoint()`. OCCT's constructor cannot fail; the
-                // port's returns `Err` for a face whose UV definition is
-                // degenerate, and that is folded into the `else` (Reversed)
-                // arm rather than given an invented state.
-                let inside = matches!(
-                    FClass2d::new(&face_val, PCONFUSION),
-                    Ok(clas) if clas.perform_infinite_point() == FaceState::In
-                );
+                // `PerformInfinitePoint()` (`ShapeFix_Face.cxx:2964-2966`).
+                // `aFace` is `tmpFace.EmptyCopied()`, i.e. no children, so the
+                // classifier sees this nested wire alone. `BRepTopAdaptor_
+                // FClass2d` combines wires through `TabOrien` (the loop's signed
+                // UV area), not through the winding-free nesting test of
+                // `IntTools_FClass2d`: a clockwise loop counts its exterior as
+                // IN. OCCT 8.0.0 on the wide BSpline face of Honda `x-iges`
+                // returns IN for all 27 nested loops, which keeps them
+                // Forward; the winding-free path returned Out there and
+                // reversed them, adding the holes instead of subtracting them.
+                // OCCT's constructor cannot fail; the port's `FClass2d::new`
+                // returns `Err` for a face without a registered surface, and
+                // that is folded into the `else` (Reversed) arm rather than
+                // given an invented state.
+                let cls = FClass2d::new(&face_val, PCONFUSION);
+                let state = match &cls {
+                    Ok(clas) => clas.perform_infinite_point_tab_orien(),
+                    Err(e) => {
+                        if trace_split {
+                            eprintln!("SPLIT fclass_err {e}");
+                        }
+                        FaceState::Out
+                    }
+                };
+                let inside = state == FaceState::In;
+                if trace_split {
+                    let nw = edges_of_wire(iw).len();
+                    let hole = cls.as_ref().map(|c| c.is_hole()).unwrap_or(false);
+                    let first = crate::shhealing::first_vertex(&edges_of_wire(iw)[0]);
+                    let p = first.map(|v| BRepTool::vertex_point(&v));
+                    eprintln!(
+                        "SPLIT int wire ori={:?} edges={} hole={} state={:?} inside={} first={}",
+                        iw.0.orientation(),
+                        nw,
+                        hole as u8,
+                        state,
+                        inside as u8,
+                        p.map(|q| format!("({:.6},{:.6},{:.6})", q.x(), q.y(), q.z()))
+                            .unwrap_or_else(|| "none".to_string())
+                    );
+                }
                 if inside {
                     builder.add(&mut tmp_face.0, &iw.0); // cxx:2965-2967
                 } else {

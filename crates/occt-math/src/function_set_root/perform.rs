@@ -46,6 +46,7 @@ impl MathFunctionSetRoot {
         let eps = 1.0e-32; // Eps
         let eps2 = 1.0e-64; // Eps2
         let progres = 0.005; // Progres
+        let fsrdbg = std::env::var_os("FSRDBG").is_some();
 
         let mut change_direction = false;
         let mut sort;
@@ -121,6 +122,16 @@ impl MathFunctionSetRoot {
         let mut dy = 0.0f64;
         self.kount = 1;
         while self.kount <= self.itermax {
+            if fsrdbg && ninc == 2 && f2 < 1.0e-20 {
+                eprintln!(
+                    "FSRDBG top k={} sol=({:.17},{:.17}) F2={:.17e} Gnr1={:.17e}",
+                    self.kount,
+                    self.sol.value(1),
+                    self.sol.value(2),
+                    f2,
+                    gnr1
+                );
+            }
             let previous_minimum = f2;
             let oldgr = gnr1;
             self.previous_solution = self.sol.clone();
@@ -206,6 +217,19 @@ impl MathFunctionSetRoot {
                 }
             }
 
+            if fsrdbg && ninc == 2 && f2 < 1.0e-20 {
+                eprintln!(
+                    "FSRDBG k={} sol=({:.17},{:.17}) F2={:.17e} Gnr1={:.17e} sort={} dh=({:.17e},{:.17e})",
+                    self.kount,
+                    self.sol.value(1),
+                    self.sol.value(2),
+                    f2,
+                    gnr1,
+                    sort as i32,
+                    self.dh.value(1),
+                    self.dh.value(2)
+                );
+            }
             if f2 <= eps || gnr1 <= eps2 {
                 self.done = false;
                 if !stop_on_divergent || !self.is_divergent {

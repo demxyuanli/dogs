@@ -92,8 +92,11 @@ impl TopoShape {
 
     pub fn location(&self) -> &TopLocLocation { &self.location }
     pub fn set_location(&mut self, l: &TopLocLocation) { self.location = l.clone(); }
+    /// `TopoDS_Shape::Move` (`TopoDS_Shape.hxx:193-201`):
+    /// `myLocation = thePosition * myLocation`, keeping the position's datum
+    /// handles so the placement still compares equal to itself.
     pub fn move_location(&mut self, l: &TopLocLocation) {
-        self.location = TopLocLocation::composed(&l.transformation(), self.location.clone());
+        self.location = l.multiplied(&self.location);
     }
 
     pub fn orientation(&self) -> Orientation { self.orientation }

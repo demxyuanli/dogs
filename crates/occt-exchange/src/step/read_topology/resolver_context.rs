@@ -189,6 +189,16 @@ impl<'a> Resolver<'a> {
         // path (OCCT has no switch for it).
         if self.heal_context.borrow().is_empty() {
             let ctx = occt_topo::shape_fix_compose_shell::SharedReShape::new();
+            // `ShapeFix_Shape::Init` (`ShapeFix_Shape.cxx:73-78`): the fixer's
+            // own `ShapeBuild_ReShape` runs with `ModeConsiderLocation() = true`,
+            // so a substitution recorded for a sub-shape at one location also
+            // replaces the same `TShape` at every other location. The STEP
+            // assembly reader hands the heal pass located instances of shared
+            // part TShapes; without this flag a vertex copied for one instance
+            // leaves the other instance's edges on the original vertex and the
+            // read grows an extra vertex per touched junction (Honda: 14890 vs
+            // OCCT 14889 on the written file).
+            ctx.set_mode_consider_location(true);
             // `nbTPitems = TP->NbMapped()` is read before the root transfers
             // (`STEPControl_ActorRead.cxx:1785`, `:2106`); the heal's items are
             // whatever the pass adds to the binder map.

@@ -111,7 +111,7 @@ impl ShapeFixShell {
             // `TopoDS_Shape S = Context()->Apply(myShell);` then
             // `TopoDS_Iterator` over direct children (`cxx:112-129`).
             let applied = self.context.apply(&shell);
-            let phase = std::env::var_os("RECORD_PHASE").is_some();
+            let phase = crate::debug_flags::record_phase();
             let t_loop = std::time::Instant::now();
             let mut nb_face = 0usize;
             for child in shell_direct_faces(&applied) {

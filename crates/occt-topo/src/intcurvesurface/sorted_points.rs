@@ -315,7 +315,7 @@ pub fn compute_transitions(
     if norm > THE_TOLERANCE_ANGULAIRE && d1w.square_magnitude() > THE_TOLERANCE_ANGULAIRE {
         // `D1U.Normalize(); CosDir = NSurf.Dot(D1U); CosDir /= Norm;`
         let cos_dir = n_surf.normalized().dot(&d1w.normalized());
-        if std::env::var("ICF_TRACE").is_ok() {
+        if crate::debug_flags::icf_trace() {
             println!(
                 "ICF trans w={w:.12} u={u:.9} v={v:.9} n={:.6},{:.6},{:.6} cos={cos_dir:.12}",
                 n_surf.x(),

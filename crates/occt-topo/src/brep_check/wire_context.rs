@@ -43,7 +43,7 @@ const PAR_T: f64 = 0.43213918;
 /// printed to stderr only. The record keeps its format; this is for tracing a
 /// port/OCCT verdict split back to a `.cxx` branch.
 fn dbg_fail(code: &str, e1: &Edge, e2: Option<&Edge>, extra: &str) {
-    if std::env::var_os("ZZ_WIRECHK").is_none() {
+    if !crate::debug_flags::zz_wirechk() {
         return;
     }
     let a = e1.0.shape_addr();
@@ -90,16 +90,24 @@ fn point_on_pcurve(e: &Edge, surf: Option<&dyn Surface>, pc: &dyn Curve2d, param
     }
 }
 
-/// `TopExp_Explorer(E, TopAbs_VERTEX)` / `TopoDS_Iterator(E)` vertices, in
-/// occurrence order with `IsSame` duplicates dropped.
+/// `TopoDS_Iterator(E)` (`TopoDS_Iterator.cxx:47-77`): the edge's direct vertex
+/// children, in occurrence order and with every occurrence kept. A closed edge
+/// stores one `TShape` twice, once `FORWARD` and once `REVERSED`, and
+/// `BRepCheck_Wire::SelfIntersect` needs both: its nearest-common-vertex search
+/// (`cxx:1444-1457`) is what turns the two occurrences into two candidate
+/// parameter pairs, and the tie branch picks the end that matches the
+/// intersection parameter. Deduplicating here silently drops the far end and
+/// leaves the `VParaOnEdge` of the near end in charge `(cxx:1469-1558)`.
 fn edge_vertices(e: &Edge) -> Vec<TopoShape> {
-    let mut out: Vec<TopoShape> = Vec::new();
-    for v in crate::topo_tools::explorer_shapes(&e.0, ShapeType::Vertex) {
-        if !out.iter().any(|o| crate::topo_tools::is_same(o, &v)) {
-            out.push(v);
-        }
+    match e.0.tshape.read() {
+        Ok(ts) => ts
+            .children
+            .iter()
+            .filter(|c| c.shape_type() == ShapeType::Vertex)
+            .cloned()
+            .collect(),
+        Err(_) => Vec::new(),
     }
-    out
 }
 
 /// The pcurve of `e` on `f` plus the range, or `None` for a null
@@ -301,10 +309,17 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                 continue;
             }
 
-            // `cxx:1307-1327`: the common vertices of the pair.
-            let common: Vec<TopoShape> = edge_vertices(&e1)
+            // `cxx:1307-1327`: `Vmap` is filled from `E1`'s vertex children and
+            // the list itself from `E2`'s, so every entry carries **E2**'s
+            // orientation - that orientation is what `BRep_Tool::Parameter`
+            // reads for the closed-curve end (`BRep_Tool.cxx:1405-1415`,
+            // `:1472-1486`). Building the list from `E1` instead hands `E2`'s
+            // query a foreign orientation and pins the parameter to the wrong
+            // end of a closed edge.
+            let e1_children = edge_vertices(&e1);
+            let common: Vec<TopoShape> = edge_vertices(&e2)
                 .into_iter()
-                .filter(|v| edge_vertices(&e2).iter().any(|w| crate::topo_tools::is_same(v, w)))
+                .filter(|v| e1_children.iter().any(|w| crate::topo_tools::is_same(v, w)))
                 .collect();
 
             let (f1r, l1r) = BRepTool::edge_parameters(&e1);
@@ -350,7 +365,7 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                             dist_nearest = d;
                             vpar1 = BRepTool::parameter_of_vertex(&e1.0, v);
                             vpar2 = BRepTool::parameter_of_vertex(&e2.0, v);
-                        } else if d == dist_nearest {
+                        } else if (d - dist_nearest).abs() < REAL_SMALL {
                             // `cxx:1446-1457`: a closed edge has two slots for
                             // the same vertex; take the nearer pair.
                             let n1 = BRepTool::parameter_of_vertex(&e1.0, v);
@@ -385,7 +400,7 @@ pub fn self_intersect(w: &Wire, f: &Face) -> SelfIntersectResult {
                         let du1 = 0.1 * (p1 - vpar1);
                         let du2 = 0.1 * (p2 - vpar2);
                         let tole1 = BRepTool::edge_tolerance(&e1);
-                        let trace = std::env::var_os("ZZ_WIRECHK").is_some();
+                        let trace = crate::debug_flags::zz_wirechk();
                         if trace {
                             eprintln!(
                                 "YAWN nearest=({:.9},{:.9},{:.9}) vpar1={vpar1:.17e} vpar2={vpar2:.17e} p1={p1:.17e} p2={p2:.17e} du1={du1:.9e} du2={du2:.9e}",

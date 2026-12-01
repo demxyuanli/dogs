@@ -240,7 +240,22 @@ pub fn torus_parameters(pos: &GpAx3, major: f64, minor: f64, p: &GpPnt) -> (f64,
         let d_p = GpDir::from_vec(&dpv).unwrap_or(dx);
         let dz = GpDir::from_xyz(&GpXyz::new(0.0, 0.0, 1.0)).unwrap_or(dx);
         let vref = dx.crossed(&dz).unwrap_or(dx);
-        dx.angle_with_ref(&d_p, &vref)
+        let vv = dx.angle_with_ref(&d_p, &vref);
+        if std::env::var("DBG_TORPAR").is_ok() {
+            let cross = dx.xyz().crossed(&d_p.xyz());
+            eprintln!(
+                "TORPAR loc=({:.17},{:.17},{:.17}) u={u:.17} cu={cosu:.17e} su={sinu:.17e} dpv=({:.17e},{:.17e},{:.17e}) mag={mag:.17e} dot={:.17e} cr={:.17e} v={vv:.17}",
+                loc.x(),
+                loc.y(),
+                loc.z(),
+                dpv.x(),
+                dpv.y(),
+                dpv.z(),
+                dx.xyz().dot(&d_p.xyz()),
+                cross.modulus()
+            );
+        }
+        vv
     };
     v = normalize_angle(v);
     (u, v)

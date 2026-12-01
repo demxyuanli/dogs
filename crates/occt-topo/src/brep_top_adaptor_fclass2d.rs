@@ -368,7 +368,7 @@ impl BrepTopAdaptorFClass2d {
                     u += du;
                 }
                 let avant = nbpnts;
-                let dbg_poly = crate::debug_flags::value("CHKDBG").is_some() && wire_index_dbg == 0;
+                let dbg_poly = crate::debug_flags::chkdbg() && wire_index_dbg == 0;
                 let dbg_first = if dbg_poly { seq.last().copied() } else { None };
                 for _e in firstpoint..=nbs {
                     let p2d = pc.d0(u);

@@ -34,19 +34,34 @@ pub(super) fn transfer_trimmed_surface(session: &mut Session<'_>, index: usize) 
     // `EmptyCopy` then `TransferCurveOnFace` (`cxx:1304-1319`).
     let mut face = make_face(surf, &[]);
     let mut added = false;
+    let mut fallback = false;
     let mut n_inners = 0usize;
     if let Some(outer) = outer {
-        let wire = transfer_curve_on_face(session, outer, &face.0, &trans, u_fact, true)?;
-        TopoBuilder::new().add_wire(&mut face, &wire);
-        added = true;
+        // `cxx:1307-1313`: a null contour result is not a transfer failure. The
+        // basis face comes back with the natural restriction cleared, "au moins
+        // la face avec NaturalRestriction".
+        match transfer_curve_on_face(session, outer, &face.0, &trans, u_fact, true) {
+            Ok(wire) => {
+                TopoBuilder::new().add_wire(&mut face, &wire);
+                added = true;
+            }
+            Err(_) => {
+                face = occt_topo::shape::Face(basis.clone());
+                GeometryRegistry::global().set_natural_restriction(&face.0, false);
+                fallback = true;
+            }
+        }
     }
     for inner in inners.into_iter().flatten() {
-        let wire = transfer_curve_on_face(session, inner, &face.0, &trans, u_fact, true)?;
-        TopoBuilder::new().add_wire(&mut face, &wire);
-        added = true;
-        n_inners += 1;
+        // `cxx:1316-1319`: the inner result is not inspected, so a failing
+        // contour only leaves that wire out.
+        if let Ok(wire) = transfer_curve_on_face(session, inner, &face.0, &trans, u_fact, true) {
+            TopoBuilder::new().add_wire(&mut face, &wire);
+            added = true;
+            n_inners += 1;
+        }
     }
-    if !added {
+    if !added && !fallback {
         return Ok(basis);
     }
     if occt_topo::debug_flags::iges_trace() {
@@ -66,5 +81,10 @@ pub(super) fn transfer_trimmed_surface(session: &mut Session<'_>, index: usize) 
         );
     }
     apply_trimmed_transform(session, index, &mut face.0)?;
+    if occt_topo::debug_flags::iges_trace()
+        && face.0.shape_type() != occt_topo::abs::ShapeType::Face
+    {
+        eprintln!("TRIMX index={index} type={} ", face.0.shape_type() as u8);
+    }
     Ok(face.0)
 }

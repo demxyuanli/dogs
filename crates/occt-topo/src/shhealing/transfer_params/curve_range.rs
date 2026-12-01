@@ -195,7 +195,7 @@ pub(crate) fn copy_ranges(to: &Edge, from: &Edge, alpha: f64, beta: f64) {
                 reg.set_same_parameter(&to.0, false);
             }
         }
-        if std::env::var_os("OCC_PCRANGE_TAG").is_some()
+        if crate::debug_flags::occ_pcrange_tag()
             && ((new_first - std::f64::consts::FRAC_PI_6 - std::f64::consts::TAU).abs() < 1e-9
                 || (first - std::f64::consts::FRAC_PI_6 - std::f64::consts::TAU).abs() < 1e-9)
         {

@@ -62,7 +62,7 @@ impl GeometryRegistry {
         //
         // One guard covers both slots: they belong to the same `BRep_TEdge`.
         let mut ts = s.tshape.write().unwrap();
-        if crate::debug_flags::value("PCSET_BT").is_some() {
+        if crate::debug_flags::pcset_bt() {
             if let Some(p) = ts.edge_pcurves() {
                 let old: Vec<usize> = p.curves.keys().copied().collect();
                 if !old.is_empty() {
@@ -137,7 +137,7 @@ impl GeometryRegistry {
     /// `BRepPrim_OneAxis.cxx:407`, `:418`): the 3D curve is absent but the range
     /// still spans the full period so the edge's pcurve is a full u-isoline.
     pub fn set_edge_range(&self, s: &TopoShape, first: f64, last: f64) {
-        if crate::debug_flags::value("PCSET_BT").is_some()
+        if crate::debug_flags::pcset_bt()
             && first > 0.0
             && first < 1.0e-9
             && last > 0.5
@@ -174,7 +174,7 @@ impl GeometryRegistry {
     /// `BRep_GCurve` representation, i.e. the 3D curve and all pcurves. The
     /// `Only3d = true` variant is [`GeometryRegistry::set_edge_range`].
     pub fn set_ranges_all(&self, s: &TopoShape, first: f64, last: f64) {
-        if crate::debug_flags::value("PCSET_BT").is_some()
+        if crate::debug_flags::pcset_bt()
             && first > 0.0
             && first < 1.0e-9
             && last > 0.5

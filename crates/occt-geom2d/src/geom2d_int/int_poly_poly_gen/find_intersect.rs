@@ -25,6 +25,23 @@ impl Geom2dIntIntPolyPolyGen {
         is_full_polygon: bool,
     ) -> bool {
         let inter_pp = IntfInterferencePolygon2d::between(poly1, poly2);
+        let zz_pp = std::env::var_os("ZZ_PP").is_some()
+            && (d1.first_parameter() - 1.928090194_f64).abs() < 1.0e-9
+            && (d2.first_parameter() - 0.809299141_f64).abs() < 1.0e-9;
+        if zz_pp {
+            eprintln!(
+                "ZZ_PP iter={nb_iter} segs=({},{}) defl=({:.6e},{:.6e}) nbsp={} nbtz={} full={} tol={:.3e} tolconf={:.3e}",
+                poly1.nb_segments(),
+                poly2.nb_segments(),
+                poly1.deflection_over_estimation(),
+                poly2.deflection_over_estimation(),
+                inter_pp.base.nb_section_points(),
+                inter_pp.base.nb_tangent_zones(),
+                is_full_polygon as i32,
+                tol,
+                tol_conf
+            );
+        }
         let mut eip = Geom2dIntExactIntersectionPoint::new(c1, c2, tol_conf);
         let mut u;
         let mut v;
@@ -65,6 +82,13 @@ impl Geom2dIntIntPolyPolyGen {
             let (mut p1, mut tan1) = curve_tool::geom2d_d1(c1, u);
             let (mut p2, mut tan2) = curve_tool::geom2d_d1(c2, v);
             let mut dist = p1.distance(&p2);
+            if zz_pp {
+                eprintln!(
+                    "ZZ_PP sp={sp}/{nbsp} seg=({seg_index1},{seg_index2}) par=({param_on1:.9},{param_on2:.9}) roots={} u={u:.17} v={v:.17} dist={dist:.6e} err={}",
+                    eip.nb_roots(),
+                    an_error_occurred as i32
+                );
+            }
             if eip.nb_roots() == 0 && dist > tol_conf {
                 let mut trans = IntRes2dTransition::new();
                 let mut pint =

@@ -187,6 +187,13 @@ fn verify_v_periodic_bspline(
     if !(ymin < vmin || ymax > vmax) {
         return false;
     }
+    let zz_uvbv = std::env::var("ZZ_UVBV").is_ok();
+    if zz_uvbv {
+        eprintln!(
+            "ZZUVBV in closed={} ymin={ymin:.17} vmin={vmin:.17} ymax={ymax:.17} vmax={vmax:.17}",
+            s.is_v_closed()
+        );
+    }
     let tol2 = 100.0 * CONFUSION * CONFUSION;
     let mut is_v_periodic = true;
     let u_step = umax - umin;
@@ -194,6 +201,12 @@ fn verify_v_periodic_bspline(
     while u <= umax {
         let p1 = s.d0(u, vmin);
         let p2 = s.d0(u, vmax);
+        if zz_uvbv {
+            eprintln!(
+                "ZZUVBV close u={u:.17} sq={:.6e}",
+                p1.square_distance(&p2)
+            );
+        }
         if p1.square_distance(&p2) > tol2 {
             is_v_periodic = false;
             break;
@@ -229,6 +242,14 @@ fn verify_v_periodic_bspline(
         for an_ind in 0..nb_pnt {
             let p1 = s.d0(u, v[an_ind]);
             let p2 = s.d0(u, vpp[an_ind]);
+            if zz_uvbv {
+                eprintln!(
+                    "ZZUVBV per u={u:.17} v={:.17} vpp={:.17} sq={:.6e}",
+                    v[an_ind],
+                    vpp[an_ind],
+                    p1.square_distance(&p2)
+                );
+            }
             if p1.square_distance(&p2) > tol2 {
                 is_v_periodic = false;
                 break;
@@ -326,7 +347,7 @@ pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b_par: &mut BndBox2d) {
 
     let mut box_s = BndBox2d::new();
     box_s.update(xmin, ymin, xmax, ymax);
-    if crate::debug_flags::value("UVEDGE").is_some() {
+    if crate::debug_flags::uvedge() {
         eprintln!(
             "UVEDGE t=({t1:.17},{t2:.17}) box=({xmin:.17},{ymin:.17},{xmax:.17},{ymax:.17})"
         );

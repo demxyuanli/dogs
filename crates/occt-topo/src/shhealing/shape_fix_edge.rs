@@ -278,7 +278,7 @@ impl ShapeFixEdge {
         if !(crossed < direct) {
             return false; // status stays OK, so Status(DONE) is false (cxx:760)
         }
-        if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
+        if crate::debug_flags::do_s_iges_merge_trace() {
             eprintln!(
                 "REV2D edge={:#x} f3d={f3d:.9} l3d={l3d:.9} f2d={f2d:.9} l2d={l2d:.9} preci1={preci1:e} preci2={preci2:e} \
                  p1a=({:.6},{:.6},{:.6}) p1b=({:.6},{:.6},{:.6}) p2a=({:.6},{:.6},{:.6}) p2b=({:.6},{:.6},{:.6}) \

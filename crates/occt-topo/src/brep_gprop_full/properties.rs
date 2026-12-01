@@ -174,7 +174,7 @@ pub fn surface_properties(shape: &TopoShape) -> Result<(GaussProperties, f64), S
         let fa = FaceGauss::new(f)?;
         let inert = compute_face(&fa, &loc, &coeff, GaussType::Sinert)?;
         let (mass, g, mat) = convert_s(&inert);
-        if crate::debug_flags::value("FG").is_some() {
+        if crate::debug_flags::fg() {
             let (a, b, c, d) = fa.bounds();
             eprintln!(
                 "FG box=({a:.17},{b:.17},{c:.17},{d:.17}) ord=({},{}) area={mass:.17}",

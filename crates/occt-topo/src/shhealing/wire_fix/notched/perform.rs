@@ -117,6 +117,18 @@ pub fn perform_wire_first_round(
     if crate::debug_flags::iges_trace_wire() {
         trace_wire("after-small-reorder", wire);
     }
+    if crate::shhealing::wire_fix::fc_trace_on()
+        && !need_fix(modes.fix_connected_mode, reorder_ok)
+        && crate::shhealing::wire_fix::fc_wire_has_target(wire)
+    {
+        eprintln!(
+            "ZZFC skip-connected nb={} closed={} fix_connected_mode={} reorder_ok={}",
+            wire_edges_nb(wire),
+            modes.closed_mode,
+            modes.fix_connected_mode,
+            reorder_ok
+        );
+    }
     if need_fix(modes.fix_connected_mode, reorder_ok) {
         if crate::debug_flags::iges_trace_wire() {
             trace_wire("before-connected", wire);
@@ -159,17 +171,25 @@ pub fn perform_wire_first_round(
             edge_curves_changed |= sfe.fix_remove_pcurve(&edge, face);
         }
     }
+    // `ShapeFix_Wire.cxx:723-728,889-890`: OCCT loops over `nb = sbwd->NbEdges()`
+    // and only refreshes the WireData after a singularity split (`UpdateWire()`
+    // at `cxx:889`). Rebuilding the wire's edge vector on every iteration makes
+    // the loop O(E^2) clones; keep one list and recompute it only when the wire
+    // actually changes.
+    let mut edges = stored_manifold_edges(wire);
+    let mut seams = seam_flags(&edges);
     let mut i = 0usize;
-    while i < stored_manifold_edges(wire).len() {
-        let edges = stored_manifold_edges(wire);
+    while i < edges.len() {
         let edge = edges[i].clone();
-        let is_seam = is_seam_use(&edges, i);
+        let is_seam = seams[i];
         cache.done4 = false;
         let added = fix_add_pcurve(&edge, face, is_seam, preci, &mut cache);
         edge_curves_changed |= added;
         if !is_seam && cache.done4 {
             if super::super::singularity::split_edge_over_singularity(wire, face, &edge, i, ctx) {
                 edge_curves_changed = true;
+                edges = stored_manifold_edges(wire);
+                seams = seam_flags(&edges);
                 continue;
             }
             overdegen = Some(i);
@@ -232,6 +252,7 @@ pub fn perform_wire_first_round(
     // instead of that function. Bringing the two into line is tracked as the
     // next worker package; the oracle meshes are the check on it.
     let edges = stored_manifold_edges(wire);
+    let seams = seam_flags(&edges);
     let reg = GeometryRegistry::global();
     let same_parameter_arm =
         need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_same_parameter_mode, true);
@@ -244,7 +265,7 @@ pub fn perform_wire_first_round(
                         reg.set_same_range(&edge.0, false);
                         edge_curves_changed = true;
                     } else if !check_pcurve_range(first, last, c2d.as_ref()) {
-                        let is_seam = is_seam_use(&edges, i);
+                        let is_seam = seams[i];
                         reg.remove_pcurves_on_surface(&edge.0, &face.0);
                         let _ = fix_add_pcurve(edge, face, is_seam, preci, &mut cache);
                         edge_curves_changed = true;
@@ -335,7 +356,7 @@ pub fn perform_wire_second_round(
     modes: &WireFixModes,
 ) -> WireSecondRoundStatus {
     let mut status = WireSecondRoundStatus::default();
-    let ft = std::env::var_os("DOGS_FIX_TIME").is_some();
+    let ft = crate::debug_flags::do_s_fix_time();
     let t_all = std::time::Instant::now();
     let t_reorder = std::time::Instant::now();
     // `cxx:316-328` again at the start of the second `Perform`.
@@ -345,6 +366,42 @@ pub fn perform_wire_second_round(
         reorder_ok = ok;
     }
     let d_reorder = t_reorder.elapsed().as_secs_f64();
+    if crate::debug_flags::zz_siwire() {
+        let edges = stored_manifold_edges(wire);
+        let ranges: Vec<(f64, f64)> = edges
+            .iter()
+            .map(|e| crate::boptools_2d::curve_on_surface_oriented(e, face, false).map(|(_, a, b)| (a, b)).unwrap_or((f64::NAN, f64::NAN)))
+            .collect();
+        if ranges.iter().any(|(_, b)| (*b - 2.3373040500000002).abs() < 1e-9) {
+            eprintln!(
+                "SIWIRE nb={} reorder_ok={} closed={} selfInt={} interEdges={} lacking={} ranges={:?}",
+                edges.len(),
+                reorder_ok as i32,
+                modes.closed_mode as i32,
+                modes.fix_self_intersection_mode,
+                modes.fix_intersecting_edges_mode,
+                modes.fix_lacking_mode,
+                ranges
+            );
+            let inter = fix_self_intersection(
+                wire,
+                face,
+                preci,
+                need_fix(modes.fix_intersecting_edges_mode, true),
+                modes.topo_mode,
+                Some(ctx),
+            );
+            eprintln!(
+                "SIWIRE after inter done={} removed={}",
+                inter.done as i32, inter.removed_segment as i32
+            );
+            let after: Vec<(f64, f64)> = stored_manifold_edges(wire)
+                .iter()
+                .map(|e| crate::boptools_2d::curve_on_surface_oriented(e, face, false).map(|(_, a, b)| (a, b)).unwrap_or((f64::NAN, f64::NAN)))
+                .collect();
+            eprintln!("SIWIRE after ranges={:?}", after);
+        }
+    }
     let t_notched = std::time::Instant::now();
     if modes.fix_tail_mode <= 0
         && need_fix(modes.fix_notched_edges_mode, reorder_ok)
@@ -393,6 +450,7 @@ pub fn perform_wire_second_round(
             preci,
             need_fix(intersecting_edges, true),
             modes.topo_mode,
+            Some(ctx),
         );
         // `cxx:440`: unconditional `FixReorder()`; does **not** rewrite
         // `ReorderOK` (`cxx:449` still uses the pre-self-intersection value).
@@ -411,7 +469,7 @@ pub fn perform_wire_second_round(
             SHAPE_FIX_MAX_TOLERANCE,
             modes.topo_mode,
         );
-    } else if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+    } else if crate::debug_flags::do_s_lacking_trace() {
         eprintln!(
             "LACKING skip nb={} reorder_ok={} mode={}",
             stored_manifold_edges(wire).len(),
@@ -480,6 +538,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
     }
     let mut cache = crate::pcurve_full::ProjectorCache::new();
     let edges = stored_manifold_edges(wire);
+    let seams = seam_flags(&edges);
     // `cxx:618-633` / `cxx:636-650` / `cxx:866-880` / `cxx:920-936`.
     if need_fix(modes.fix_edge_curves_mode, true) {
         if need_fix(modes.fix_reversed2d_mode, true) {
@@ -496,7 +555,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         }
         if need_fix(modes.fix_add_pcurve_mode, true) {
             for (i, edge) in edges.iter().enumerate() {
-                let is_seam = is_seam_use(&edges, i);
+                let is_seam = seams[i];
                 let _ = fix_add_pcurve(edge, face, is_seam, precision, &mut cache);
             }
         }
@@ -522,6 +581,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
         fixed |= fix_shifted_outcome(wire, face).status.done();
     }
     let edges = stored_manifold_edges(wire);
+    let seams = seam_flags(&edges);
     let reg = GeometryRegistry::global();
     for (i, edge) in edges.iter().enumerate() {
         if let Some((c2d, fp2d, lp2d)) = curve_on_surface_oriented(edge, face, false) {
@@ -530,7 +590,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
                 if (first - fp2d).abs() > PCONFUSION || (last - lp2d).abs() > PCONFUSION {
                     reg.set_same_range(&edge.0, false);
                 } else if !check_pcurve_range(first, last, c2d.as_ref()) {
-                    let is_seam = is_seam_use(&edges, i);
+                    let is_seam = seams[i];
                     reg.remove_pcurves_on_surface(&edge.0, &face.0);
                     let _ = fix_add_pcurve(edge, face, is_seam, precision, &mut cache);
                 }
@@ -589,6 +649,7 @@ pub fn perform_wire_constructor_defaults(wire: &mut Wire, face: &Face, precision
             precision,
             need_fix(intersecting_edges, true),
             modes.topo_mode,
+            None,
         );
         // `cxx:440`: unconditional; `ReorderOK` for FixLacking stays pre-value.
         let _ = fix_reorder_wire(wire, face);

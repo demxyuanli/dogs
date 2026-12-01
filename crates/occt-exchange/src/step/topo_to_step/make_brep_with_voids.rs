@@ -59,8 +59,17 @@ impl MakeBrepWithVoids {
                 current.reverse();
             }
 
+            // `cxx:113`: `aTool.Init(aMap, false, WriteSurfaceCurMode)` before
+            // every shell, with `aMap` never filled - `AddResult(FP, aTool)`
+            // (`TopoDSToStep.cxx:167-178`) only reads `Tool.Map()`. Each shell
+            // therefore starts from an empty map, so an edge shared by the
+            // outer shell and a void is written once per shell instead of being
+            // reused across them.
+            tool = Tool::new(false, write_surface_curve_mode);
             let mut step_b = Builder::new();
             step_b.init(&current, &mut tool, fp, write_tessellated, factors, 0);
+            // `cxx:114`: `TopoDSToStep::AddResult(FP, aTool)` per shell.
+            add_tool_map(fp, &tool);
             if !step_b.is_done() {
                 continue;
             }
@@ -86,7 +95,6 @@ impl MakeBrepWithVoids {
                 tess = step_b.tessellated_value();
             }
         }
-        add_tool_map(fp, &tool);
 
         let Some(outer) = outer else {
             return Self {

@@ -14,9 +14,46 @@ pub(crate) fn write_preheal(shape: &TopoShape) -> TopoShape {
     if ops.is_empty() {
         return shape.clone();
     }
+    let trace = std::env::var_os("DOGS_WRITE_TRACE").is_some();
     let defaults = occt_topo::shhealing::ShapeFixParameters::default();
     let mut proc = crate::xs_algo::ShapeProcessor::from_shape_fix(&defaults);
-    proc.process_shape(shape, &ops)
+    let mut cur = shape.clone();
+    if trace {
+        eprintln!("DOGS_WRITE_TRACE preheal-in {}", census(&cur));
+    }
+    for op in &ops {
+        cur = proc.process_shape(&cur, std::slice::from_ref(op));
+        if trace {
+            eprintln!("DOGS_WRITE_TRACE after {op} {}", census(&cur));
+        }
+    }
+    cur
+}
+
+/// `COUNTS`-style census of `shape` for the `DOGS_WRITE_TRACE` diagnostic.
+fn census(shape: &TopoShape) -> String {
+    let counts = occt_topo::topo_tools::shape_counts(shape);
+    let occ = occt_topo::topo_tools::shape_occurrences(shape);
+    let c = |t: occt_topo::abs::ShapeType| counts.get(&t).copied().unwrap_or(0);
+    let o = |t: occt_topo::abs::ShapeType| occ.get(&t).copied().unwrap_or(0);
+    use occt_topo::abs::ShapeType::{Compound, Edge, Face, Shell, Solid, Vertex, Wire};
+    format!(
+        "V={}/{} E={}/{} W={}/{} F={}/{} SH={}/{} SO={}/{} C={}/{}",
+        c(Vertex),
+        o(Vertex),
+        c(Edge),
+        o(Edge),
+        c(Wire),
+        o(Wire),
+        c(Face),
+        o(Face),
+        c(Shell),
+        o(Shell),
+        c(Solid),
+        o(Solid),
+        c(Compound),
+        o(Compound)
+    )
 }
 
 fn write_preheal_ops() -> Vec<String> {

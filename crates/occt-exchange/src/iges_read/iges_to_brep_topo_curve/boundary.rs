@@ -70,6 +70,12 @@ pub(in crate::iges_read) fn boundary_both(
     let precision = eps_geom(session.model.resolution) * session.model.unit_factor;
     let mut wire3 = Vec::new();
     let mut wire2 = Vec::new();
+    // `cxx:494-497`: after a failed connection the rebuild rebinds `Gsewd3d` and
+    // `Gsewd2d` to a new wire data that holds only `w3`. The
+    // `ShapeAnalysis_Wire` instances `saw3d`/`saw2d` keep the previous data and
+    // keep receiving the following segments, which is never read again.
+    let mut wire3_out: Option<Vec<Edge>> = None;
+    let mut wire2_out: Option<Vec<Edge>> = None;
     let mut out = Vec::new();
     let mut ok_curve = true;
     let mut ok3 = true;
@@ -185,7 +191,9 @@ pub(in crate::iges_read) fn boundary_both(
             );
             super::pcurve_transfer::trace_edges_addr("selected", &chosen);
         }
+        // `cxx:437-444`: `okCurve = okCurve && ConnectNextWire(saw, Lsewd, ...)`.
         if !connect_next_wire(&mut out, &mut chosen, precision, maxtol) {
+            ok_curve = false;
             if std::env::var_os("DOGS_IGES_MERGE_TRACE").is_some() {
                 eprintln!(
                     "MERGE connect_failed i={i} child3={child3} acc={} n={}",
@@ -196,14 +204,16 @@ pub(in crate::iges_read) fn boundary_both(
             let (healed3, keep) = rebuild_disconnected(
                 session, face, trans, u_fact, seq3d, seq2d, precision,
             );
-            wire3 = healed3.clone();
-            wire2 = healed3;
+            wire3_out = Some(healed3.clone());
+            wire2_out = Some(healed3);
             out.extend(keep);
             ok_curve = true;
             ok3 = true;
             ok2 = true;
         }
     }
+    let wire3 = wire3_out.unwrap_or(wire3);
+    let wire2 = wire2_out.unwrap_or(wire2);
     Ok(BoundaryPiece {
         out,
         wire3,

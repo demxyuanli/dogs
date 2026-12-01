@@ -66,7 +66,7 @@ fn add_edge_curve(e: &Edge, b: &mut BndBox) {
     let (u1, u2) = BRepTool::edge_parameters(e);
     let tol = BRepTool::edge_tolerance(e);
     let eb = box_curve(curve.as_ref(), u1, u2, tol);
-    if crate::debug_flags::value("EDGEBOX").is_some() {
+    if crate::debug_flags::edgebox() {
         // Probe: per-edge 3D box, the `BRepBndLib::Add` plane arm's only input
         // (`BRepBndLib.cxx:126-129`). Counterpart: `zz_edge_box.cpp`.
         let kind = if curve.is_line() {
@@ -144,7 +144,7 @@ pub fn add(shape: &TopoShape, b: &mut BndBox, use_triangulation: bool) {
         if surface_kind(gs.as_ref()) != GeomAbsSurfaceType::Plane {
             let (u1, u2, v1, v2) = uv_bounds(&f);
             let tol = BRepTool::face_tolerance(&f);
-            if crate::debug_flags::value("FACEBOX").is_some() {
+            if crate::debug_flags::facebox() {
                 let mut probe = BndBox::new();
                 add_surface(&gs, u1, u2, v1, v2, tol, &mut probe);
                 eprintln!(

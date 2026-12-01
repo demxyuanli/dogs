@@ -52,6 +52,25 @@ pub fn dump_newton_time() {
     occt_geom::extrema_surf::dump_gen_ps_time();
 }
 
+/// State reused across every sample of one projected curve: the
+/// `ShapeAnalysis_Surface::myExtPS` extrema grid (`cxx:1350-1358`) and the
+/// bound-iso cache `myIsoUF` ... (`cxx:608-640`, `:1897-1922`). Both depend
+/// only on the surface, so sharing them across samples is bit-identical and
+/// avoids rebuilding them per sample.
+pub(crate) struct ProjectorReuse<'a> {
+    pub grid: Option<occt_geom::extrema_surf::ExtPs<'a>>,
+    pub iso: IsoCache,
+}
+
+impl Default for ProjectorReuse<'_> {
+    fn default() -> Self {
+        Self {
+            grid: None,
+            iso: IsoCache::default(),
+        }
+    }
+}
+
 /// `ShapeAnalysis_Surface::ValueOfUV` (`ShapeAnalysis_Surface.cxx:1245-1515`):
 /// the closest `(u, v)` of a 3D point on a surface.
 ///
@@ -109,8 +128,8 @@ pub fn dump_newton_time() {
 /// sites - the conic-extrusion attempt (`cxx:1309`) and the residue polish
 /// (`cxx:1390-1401`).
 pub(crate) fn value_of_uv(s: &dyn Surface, p: &GpPnt, preci: f64) -> GpPnt2d {
-    let mut grid = None;
-    value_of_uv_reuse(s, p, preci, &mut grid)
+    let mut state = ProjectorReuse::default();
+    value_of_uv_reuse(s, p, preci, &mut state)
 }
 
 /// [`value_of_uv`] with the caller's `Extrema_ExtPS` instance: `ShapeAnalysis_Surface`
@@ -124,7 +143,7 @@ pub(crate) fn value_of_uv_reuse<'a>(
     s: &'a dyn Surface,
     p: &GpPnt,
     preci: f64,
-    grid: &mut Option<occt_geom::extrema_surf::ExtPs<'a>>,
+    state: &mut ProjectorReuse<'a>,
 ) -> GpPnt2d {
     // `cxx:1254` `Bounds(uf, ul, vf, vl)` (`ShapeAnalysis_Surface.lxx:54-64`,
     // the surface's own parameter bounds buffered at construction).
@@ -245,19 +264,19 @@ pub(crate) fn value_of_uv_reuse<'a>(
         ul + du,
         vf - dv,
         vl + dv,
-        grid,
+        &mut state.grid,
     );
-    let dbg_vou = crate::debug_flags::value("ZZ_VOU").is_some();
+    let dbg_vou = crate::debug_flags::zz_vou_hit(p.x(), p.y(), p.z());
     if dbg_vou {
         eprintln!(
-            "ZZ_VOU preci={preci:.3e} du={du:.9e} dv={dv:.9e} p=({:.9},{:.9},{:.9}) win=[{:.9},{:.9}]x[{:.9},{:.9}] ext=({:?},{:?}) d={:.9}",
+            "ZZ_VOU preci={preci:.3e} du={du:.9e} dv={dv:.9e} p=({:.17},{:.17},{:.17}) win=[{:.17},{:.17}]x[{:.17},{:.17}] ext=({:?},{:?}) d={:.9}",
             p.x(), p.y(), p.z(), uf, ul, vf, vl, e.u2, e.v2, e.distance
         );
     }
     let Some(v_min) = e.v2.filter(|v| e.u2.is_finite() && v.is_finite()) else {
         // `cxx:1448-1472`: no extrema solution, so `myGap = UVFromIso(P3D,
         // preci, UU, VV)` from the middle-of-window seed wins outright.
-        let (_, iu, iv) = uv_from_iso(s, p, preci, s_par, t_par);
+        let (_, iu, iv) = uv_from_iso(s, p, preci, s_par, t_par, &mut state.iso);
         return GpPnt2d::new(iu, iv);
     };
     s_par = e.u2;
@@ -295,7 +314,7 @@ pub(crate) fn value_of_uv_reuse<'a>(
         }
         if !poss_lockal {
             // `cxx:1423` (and `cxx:1459` on the failure path above).
-            let (iso_dist, iu, iv) = uv_from_iso(s, p, preci, s_par, t_par);
+            let (iso_dist, iu, iv) = uv_from_iso(s, p, preci, s_par, t_par, &mut state.iso);
             if dbg_vou {
                 eprintln!(
                     "ZZ_VOU iso dist={iso_dist:.9e} uv=({iu:.17},{iv:.17}) dis_surf={dis_surf:.9e} poss={poss_lockal}"
@@ -330,19 +349,19 @@ pub(crate) fn value_of_uv_reuse<'a>(
 /// infinite-`U` `GeomAbs_SurfaceOfExtrusion` Newton arm (`cxx:1306-1313`),
 /// which leaves before the tail - see [`conic_extrusion_newton_arm`].
 pub(crate) fn value_of_uv_with_gap(s: &dyn Surface, p: &GpPnt, preci: f64) -> (GpPnt2d, f64) {
-    let mut grid = None;
-    value_of_uv_with_gap_reuse(s, p, preci, &mut grid)
+    let mut state = ProjectorReuse::default();
+    value_of_uv_with_gap_reuse(s, p, preci, &mut state)
 }
 
-/// [`value_of_uv_with_gap`] with the caller's reused `Extrema_ExtPS` instance
+/// [`value_of_uv_with_gap`] with the caller's reused [`ProjectorReuse`] state
 /// (see [`value_of_uv_reuse`]).
 pub(crate) fn value_of_uv_with_gap_reuse<'a>(
     s: &'a dyn Surface,
     p: &GpPnt,
     preci: f64,
-    grid: &mut Option<occt_geom::extrema_surf::ExtPs<'a>>,
+    state: &mut ProjectorReuse<'a>,
 ) -> (GpPnt2d, f64) {
-    let q = value_of_uv_reuse(s, p, preci, grid);
+    let q = value_of_uv_reuse(s, p, preci, state);
     let gap = if conic_extrusion_newton_arm(s, p, preci) {
         -1.0
     } else {
@@ -420,7 +439,14 @@ pub(crate) fn surface_newton(
     let mut v = p2d_prev.y();
     // `cxx:1082` `rsfirst = P3D.XYZ() - Value(U, V).XYZ()`
     let rs_first = GpVec::from_pnts(&s.value(u, v), p3d);
-    for _ in 0..25 {
+    let nvdbg = crate::debug_flags::zz_vou_hit(p3d.x(), p3d.y(), p3d.z());
+    if nvdbg {
+        eprintln!(
+            "ZZ_NEWT start prev=({:.17},{:.17}) win=[{:.17},{:.17}]x[{:.17},{:.17}] rsfirst2={:.9e}",
+            u, v, u_f, u_l, v_f, v_l, rs_first.square_magnitude()
+        );
+    }
+    for it in 0..25 {
         // `cxx:1088` `SurfAdapt.D2(U, V, pnt, ru, rv, ruu, rvv, ruv)`.
         let (_, ru, rv, ruu, rvv, ruv) = s.d2(u, v);
         // `cxx:1090-1096`.
@@ -429,6 +455,9 @@ pub(crate) fn surface_newton(
         let n = ru.crossed(&rv);
         let nrm2 = n.square_magnitude();
         if nrm2 < 1e-10 || occt_core::precision::Precision::is_positive_infinite(nrm2) {
+            if nvdbg {
+                eprintln!("ZZ_NEWT it={it} break nrm2={nrm2:.9e}");
+            }
             break;
         }
         // `cxx:1098` `gp_Vec rs = P3D.XYZ() - Value(U, V).XYZ();`: OCCT calls the
@@ -444,6 +473,9 @@ pub(crate) fn surface_newton(
             + r_suv * r_suv
             - r_suu * r_svv;
         if d.abs() < 1e-10 {
+            if nvdbg {
+                eprintln!("ZZ_NEWT it={it} break d={d:.9e} nrm2={nrm2:.9e}");
+            }
             break;
         }
         // `cxx:1110-1115`.
@@ -462,21 +494,38 @@ pub(crate) fn surface_newton(
         v += step_v;
         // `cxx:1117-1120`.
         if u < u_f || u > u_l || v < v_f || v > v_l {
+            if nvdbg {
+                eprintln!("ZZ_NEWT it={it} break outside uv=({u:.17},{v:.17})");
+            }
             break;
         }
         // `cxx:1126-1130`.
         let resolution = 1e-12f64.max((u + v) * 10e-16);
         if step_u.abs() + step_v.abs() > resolution {
+            if nvdbg {
+                eprintln!(
+                    "ZZ_NEWT it={it} cont uv=({u:.17},{v:.17}) step=({step_u:.9e},{step_v:.9e}) res={resolution:.9e}"
+                );
+            }
             continue;
         }
         // `cxx:1133-1137` PRO10109 4517.
         let rs2 = rs.square_magnitude();
         if rs2 > rs_first.square_magnitude() {
+            if nvdbg {
+                eprintln!("ZZ_NEWT it={it} break rs2={rs2:.9e} > rsfirst2");
+            }
             break;
         }
         // `cxx:1140-1143`.
         let r_sn = rs.dot(&n);
         if rs2 - r_sn * r_sn / nrm2 > tol2 {
+            if nvdbg {
+                eprintln!(
+                    "ZZ_NEWT it={it} break tangential={:.9e} tol2={tol2:.9e}",
+                    rs2 - r_sn * r_sn / nrm2
+                );
+            }
             break;
         }
         // `cxx:1147-1153`.
@@ -546,11 +595,11 @@ pub(crate) fn next_value_of_uv(
     preci: f64,
     maxpreci: f64,
 ) -> (GpPnt2d, f64) {
-    let mut grid = None;
-    next_value_of_uv_reuse(s, p2d_prev, p3d, preci, maxpreci, &mut grid)
+    let mut state = ProjectorReuse::default();
+    next_value_of_uv_reuse(s, p2d_prev, p3d, preci, maxpreci, &mut state)
 }
 
-/// [`next_value_of_uv`] with the caller's reused `Extrema_ExtPS` instance for
+/// [`next_value_of_uv`] with the caller's reused [`ProjectorReuse`] state for
 /// its `ValueOfUV` fall-throughs (see [`value_of_uv_reuse`]); the Newton arm
 /// does not read it.
 pub(crate) fn next_value_of_uv_reuse<'a>(
@@ -559,10 +608,10 @@ pub(crate) fn next_value_of_uv_reuse<'a>(
     p3d: &GpPnt,
     preci: f64,
     maxpreci: f64,
-    grid: &mut Option<occt_geom::extrema_surf::ExtPs<'a>>,
+    state: &mut ProjectorReuse<'a>,
 ) -> (GpPnt2d, f64) {
     use crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType as TypeKind;
-    let dbg2 = crate::debug_flags::value("ZZ_VOU").is_some();
+    let dbg2 = crate::debug_flags::zz_vou_hit(p3d.x(), p3d.y(), p3d.z());
     if dbg2 {
         eprintln!(
             "ZZ_VOU2 in prev=({:.17},{:.17}) p=({:.9},{:.9},{:.9})",
@@ -599,7 +648,7 @@ pub(crate) fn next_value_of_uv_reuse<'a>(
                     .any(|k| (k - p2d_prev.y()).abs() < occt_core::precision::CONFUSION);
             if on_u_knot || on_v_knot {
                 let tk = std::time::Instant::now();
-                let r = value_of_uv_with_gap_reuse(s, p3d, preci, grid);
+                let r = value_of_uv_with_gap_reuse(s, p3d, preci, state);
                 if nv {
                     nv_time::N_KNOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     nv_time::add(&nv_time::T_KNOT, tk);
@@ -623,7 +672,7 @@ pub(crate) fn next_value_of_uv_reuse<'a>(
             }
             if res == 2 || (maxpreci > 0.0 && gap - maxpreci > occt_core::precision::CONFUSION) {
                 // `cxx:1226-1230`: `UVFromIso` writes back into `U` / `V`.
-                let (gap_val, u, v) = uv_from_iso(s, p3d, preci, sol.x(), sol.y());
+                let (gap_val, u, v) = uv_from_iso(s, p3d, preci, sol.x(), sol.y(), &mut state.iso);
                 if nv {
                     nv_time::N_NEWTON_ISO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -642,7 +691,7 @@ pub(crate) fn next_value_of_uv_reuse<'a>(
     }
     // `cxx:1240`.
     let tg = std::time::Instant::now();
-    let r = value_of_uv_with_gap_reuse(s, p3d, preci, grid);
+    let r = value_of_uv_with_gap_reuse(s, p3d, preci, state);
     if nv {
         nv_time::N_GENERAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         nv_time::add(&nv_time::T_GENERAL, tg);

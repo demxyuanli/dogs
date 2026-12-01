@@ -28,10 +28,11 @@ use crate::abs::Orientation;
 use crate::boptools_2d::curve_on_surface_oriented;
 use crate::brep_tool::BRepTool;
 use crate::shhealing::wire_fix::{
-    first_vertex, fix_same_parameter, last_vertex, stored_manifold_edges, vertices_coincide,
-    SHAPE_FIX_MAX_TOLERANCE,
+    copy_replace_vertices_with, first_vertex, fix_same_parameter, last_vertex, stored_manifold_edges,
+    vertices_coincide, wire_set_edge_composed, SHAPE_FIX_MAX_TOLERANCE,
 };
 use super::split_tool::cut_edge;
+use crate::shape_fix_compose_shell::ReShape;
 
 /// `double tolint = 1.0e-10;` (`ShapeAnalysis_Wire.cxx:1296`, `:1426`, `:1612`).
 pub(in crate::shhealing) const TOLINT: f64 = 1.0e-10;
@@ -119,7 +120,7 @@ pub fn check_self_intersecting_edge(
     let domain = IntRes2dDomain::bounded(&crv.d0(a), a, TOLINT, &crv.d0(b), b, TOLINT);
     let mut inter = Geom2dIntGInter::new();
     inter.perform_curve(crv.as_ref(), &domain, TOLINT, TOLINT);
-    if std::env::var_os("ZZ_SI").is_some() {
+    if crate::debug_flags::zz_si() {
         eprintln!(
             "ZZ_SI num={num} range=({a:.9},{b:.9}) done={} nbp={} nbs={}",
             inter.is_done() as i32,
@@ -404,6 +405,30 @@ pub fn check_intersecting_edges(
         };
         let tr1 = ip.transition_of_first();
         let tr2 = ip.transition_of_second();
+        if crate::debug_flags::zz_sitr() {
+            eprintln!(
+                "ZZ_SITR num={num} i={i}/{nb_points} tr1={:?} tr2={:?} p1={:.17} p2={:.17} r1=({:.12},{:.12}) r2=({:.12},{:.12})",
+                tr1.position_on_curve(),
+                tr2.position_on_curve(),
+                ip.param_on_first(),
+                ip.param_on_second(),
+                a1,
+                b1,
+                a2,
+                b2
+            );
+            eprintln!(
+                "ZZ_SITR types c1: line={} circ={} elips={} bsp={} c2: line={} circ={} elips={} bsp={}",
+                crv1.is_geom2d_line() as i32,
+                crv1.is_geom2d_circle() as i32,
+                crv1.is_geom2d_ellipse() as i32,
+                crv1.is_bspline2d() as i32,
+                crv2.is_geom2d_line() as i32,
+                crv2.is_geom2d_circle() as i32,
+                crv2.is_geom2d_ellipse() as i32,
+                crv2.is_bspline2d() as i32
+            );
+        }
         if tr1.position_on_curve() != IntRes2dPosition::Middle
             && tr2.position_on_curve() != IntRes2dPosition::Middle
         {
@@ -602,6 +627,22 @@ fn zz_ie() -> bool {
     *FLAG.get_or_init(|| std::env::var_os("ZZ_IE").is_some())
 }
 
+/// `ZZ_IE_PT="x,y,z"` restricts the `FixIntersectingEdges` trace to the pair
+/// whose shared junction sits on that point.
+fn zz_ie_target() -> Option<GpPnt> {
+    static PT: std::sync::OnceLock<Option<GpPnt>> = std::sync::OnceLock::new();
+    PT.get_or_init(|| {
+        let s = std::env::var("ZZ_IE_PT").ok()?;
+        let v: Vec<f64> = s.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if v.len() == 3 {
+            Some(GpPnt::new(v[0], v[1], v[2]))
+        } else {
+            None
+        }
+    })
+    .clone()
+}
+
 /// `ShapeFix_Wire::FixIntersectingEdges(const int num)`
 /// (`ShapeFix_Wire.cxx:2966-3269`).
 ///
@@ -623,11 +664,12 @@ fn zz_ie() -> bool {
 /// `ShapeFix_Wire.hxx:174`: "This flag can be set when fixing a wire on the
 /// separate (free) face, and should not be set otherwise."
 pub fn fix_intersecting_edges(
-    wire: &Wire,
+    wire: &mut Wire,
     face: &Face,
     num: usize,
     preci: f64,
     topo_mode: bool,
+    mut ctx: Option<&mut crate::shape_fix_compose_shell::SharedReShape>,
 ) -> FixIntersectingEdgesStatus {
     let mut st = FixIntersectingEdgesStatus::default();
     // `cxx:2997-3001`: `sbwd->Edge(n1)` / `sbwd->Edge(n2)`, i.e. WireData
@@ -642,6 +684,24 @@ pub fn fix_intersecting_edges(
 
     // `cxx:2972-2989`.
     let check = check_intersecting_edges(wire, face, num, preci);
+    if let Some(tgt) = zz_ie_target() {
+        let t2 = if num > 0 { num } else { nb_edges };
+        let t1 = if t2 > 1 { t2 - 1 } else { nb_edges };
+        let near = |v: Option<Vertex>| {
+            v.map(|v| BRepTool::vertex_point(&v).distance(&tgt) <= 1e-6)
+                .unwrap_or(false)
+        };
+        let e1p = edges.get(t1 - 1).and_then(last_vertex);
+        let e2p = edges.get(t2 - 1).and_then(first_vertex);
+        if near(e1p) || near(e2p) {
+            eprintln!(
+                "ZZ_IEP num={num} nb={nb_edges} n1={t1} n2={t2} done={} failed={} npts={}",
+                check.is_done() as i32,
+                check.is_failed() as i32,
+                check.points3d.len()
+            );
+        }
+    }
     if check.is_failed() {
         st.fail1 = true;
     }
@@ -678,6 +738,15 @@ pub fn fix_intersecting_edges(
     };
     let mut tol = BRepTool::vertex_tolerance(&v1);
     let mut pnt = vertex_position(&v1);
+
+    // `cxx:3074`: `isChangedEdge` -- set once the copy arm below rebuilt E1/E2.
+    let mut is_changed_edge = false;
+    let mut vp = vp;
+    let mut v1 = v1;
+    let mut v2 = v2;
+    let mut vn = vn;
+    let mut e1 = e1;
+    let mut e2 = e2;
 
     // `cxx:3023-3027`.
     let mut prev_range1 = f64::MAX;
@@ -747,9 +816,71 @@ pub fn fix_intersecting_edges(
             // `cxx:3062-3121`.
             if maxte < SHAPE_FIX_MAX_TOLERANCE && maxte < newtol {
                 if BRepTool::edge_tolerance(&e1) < te1 || BRepTool::edge_tolerance(&e2) < te2 {
-                    // `cxx:3073-3108`: the context copy arm is absent; OCCT
-                    // would `Context()->CopyVertex` and rebuild E1/E2, which is
-                    // a no-op with a null context.
+                    // `cxx:3071-3107`: with a context OCCT rebuilds E1/E2 on
+                    // copies of their vertices so the raised tolerance does not
+                    // leak to neighbouring faces. Without it both arms reduce to
+                    // the in-place updates of `cxx:3109-3114`.
+                    //
+                    // NOT PORTED by default: the arm is behind `ZZ_IE_CTX`
+                    // because running it reproduces the same breakage as the
+                    // `ShapeFix_Edge::FixVertexTolerance` copy arm - every
+                    // vertex of the Honda solid gets a context copy, the model
+                    // splits into 14 extra solids (read: V 14868 -> 14870,
+                    // SO 180 -> 194) instead of keeping the shared sub-shape.
+                    // The in-place update below is the branch the port keeps.
+                    let ie_ctx = crate::debug_flags::zz_ie_ctx();
+                    if let (Some(ctx), true) = (ctx.as_deref_mut(), ie_ctx) {
+                        is_changed_edge = true; // `cxx:3074`
+                        let vv1 = {
+                            ctx.copy_vertex(&v1.0, 0.0);
+                            ctx.apply_option(&v1.0).unwrap_or_else(|| v1.0.clone())
+                        };
+                        let (vvp, vvn) = if is_same(&vp.0, &vn.0) {
+                            // `cxx:3082-3087`: should modify only one vertex.
+                            ctx.copy_vertex(&vp.0, 0.0);
+                            let vvp = ctx.apply_option(&vp.0).unwrap_or_else(|| vp.0.clone());
+                            (vvp.clone(), vvp)
+                        } else {
+                            ctx.copy_vertex(&vp.0, 0.0);
+                            let vvp = ctx.apply_option(&vp.0).unwrap_or_else(|| vp.0.clone());
+                            ctx.copy_vertex(&vn.0, 0.0);
+                            let vvn = ctx.apply_option(&vn.0).unwrap_or_else(|| vn.0.clone());
+                            (vvp, vvn)
+                        };
+                        if crate::debug_flags::zz_ie_copy() {
+                            let p = BRepTool::vertex_point(&v1);
+                            eprintln!(
+                                "ZZ_IE_COPY num={num} n1={n1} n2={n2} te1={te1:.9} te2={te2:.9} v1=({:.9},{:.9},{:.9})",
+                                p.x(),
+                                p.y(),
+                                p.z()
+                            );
+                        }
+                        let ee1 =
+                            copy_replace_vertices_with(&e1, Some(&Vertex(vvp)), Some(&Vertex(vv1.clone())));
+                        let ee2 =
+                            copy_replace_vertices_with(&e2, Some(&Vertex(vv1)), Some(&Vertex(vvn)));
+                        ctx.replace(&e1.0, &ee1.0);
+                        ctx.replace(&e2.0, &ee2.0);
+                        // `cxx:3100-3106`: `UpdateWire()` then re-read E1/E2.
+                        wire_set_edge_composed(wire, n1, &ee1);
+                        wire_set_edge_composed(wire, n2, &ee2);
+                        let re = stored_manifold_edges(wire);
+                        e1 = re[n1 - 1].clone();
+                        e2 = re[n2 - 1].clone();
+                        let (Some(a1v), Some(b1v), Some(a2v), Some(b2v)) = (
+                            first_vertex(&e1),
+                            last_vertex(&e1),
+                            first_vertex(&e2),
+                            last_vertex(&e2),
+                        ) else {
+                            return st;
+                        };
+                        vp = a1v;
+                        v1 = b1v;
+                        v2 = a2v;
+                        vn = b2v;
+                    }
                     // `cxx:3109-3114`.
                     let tol1 = 1.000001 * te1;
                     let tol2 = 1.000001 * te2;
@@ -855,6 +986,26 @@ pub fn fix_intersecting_edges(
             BRepTool::vertex_point(&v1).z(),
             is_same(&v1.0, &v2.0) as i32
         );
+    }
+    // `cxx:3211-3235`: `isChangedEdge` keeps the in-place update on the copies
+    // already installed by the arm above; otherwise a context replaces V1/V2
+    // with copies carrying the merged position and tolerance, and a null
+    // context updates them in place.
+    if !is_changed_edge {
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.copy_vertex_at(&v1.0, &pnt, tol);
+            if !is_same(&v1.0, &v2.0) {
+                ctx.copy_vertex_at(&v2.0, &pnt, tol);
+            }
+            // `Apply` the replacements so the edge list and the final
+            // tolerances below see the copies (`cxx:3222-3227`).
+            if let Some(nv1) = ctx.apply_option(&v1.0) {
+                v1 = Vertex(nv1);
+            }
+            if let Some(nv2) = ctx.apply_option(&v2.0) {
+                v2 = Vertex(nv2);
+            }
+        }
     }
     update_vertex(&v1, pnt, tol);
     update_vertex(&v2, pnt, tol);

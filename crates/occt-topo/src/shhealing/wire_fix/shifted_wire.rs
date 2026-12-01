@@ -134,7 +134,7 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
         return FixShiftedOutcome::default();
     }
     let mut stop = nb;
-    if std::env::var_os("DOGS_SHIFT_TRACE").is_some() {
+    if crate::debug_flags::do_s_shift_trace() {
         eprintln!(
             "SHIFT wire nb={} uclosed={} vclosed={} urange={:.6} vrange={:.6}",
             nb, u_closed, v_closed,
@@ -293,7 +293,7 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
                 stop = n2;
             }
         }
-        if std::env::var_os("DOGS_SHIFT_TRACE").is_some() {
+        if crate::debug_flags::do_s_shift_trace() {
             eprintln!(
                 "SHIFT jn n1={} n2={} nb={} deg={} p2d1=({:.6},{:.6}) p2d2=({:.6},{:.6}) dx={:.6} du={:.6} dv={:.6} urange={:.6} vrange={:.6}",
                 n1, n2, nb, is_deg,
@@ -363,7 +363,7 @@ pub(in crate::shhealing) fn fix_shifted_outcome(
         replace_pcurve(&e, face, Arc::from(c2.transformed(&shift)));
     }
     status.done2 = true; // `cxx:2106`
-    if std::env::var_os("DOGS_SHIFT_TRACE").is_some() {
+    if crate::debug_flags::do_s_shift_trace() {
         eprintln!(
             "SHIFT whole du={:.6} dv={:.6} nb={} uclosed={} vclosed={} urange={:.6}",
             du, dv, nb, u_closed, v_closed,

@@ -153,7 +153,7 @@ pub(crate) fn split_wire_block(face: &Face, edges: &[Edge]) -> Result<Vec<TopoSh
     }
     refine_angles(face, &mut map);
 
-    if std::env::var("ZZ_SB").is_ok() {
+    if crate::debug_flags::zz_sb() {
         dump_map(face, &map, &vert_closed);
     }
 

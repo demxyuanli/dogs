@@ -67,7 +67,7 @@ impl Mat2dMiniPath {
     /// `Perform(Figure, IndStart, Sense)` (`cxx:45-131`).
     pub fn perform(&mut self, figure: &Mat2dFigure, ind_start: i32, sense: bool) {
         let nb_lines = figure.len() as i32;
-        if std::env::var("MAT2D_DEBUG").is_ok() {
+        if crate::debug_flags::mat2d_debug() {
             let lens: Vec<usize> = figure.iter().map(|l| l.len()).collect();
             eprintln!(
                 "MINIPATH lines={} lens={:?} ind_start={} sense={}",
@@ -338,7 +338,7 @@ impl Mat2dMiniPath {
                         let c1 = item1.expect_curve();
                         let c2 = item2.expect_curve();
                         let extremas = ExtremaExtCC2d::new(c1, c2);
-                        if std::env::var("MAT2D_DEBUG").is_ok() {
+                        if crate::debug_flags::mat2d_debug() {
                             let a = c1.d0(c1.first_parameter());
                             let b = c1.d0(c1.last_parameter());
                             let d = c2.d0(c2.first_parameter());
@@ -394,7 +394,7 @@ impl Mat2dMiniPath {
         }
 
         // `cxx:427-434`.
-        if std::env::var("MAT2D_DEBUG").is_ok() && (imin_c1 == 0 || imin_c2 == 0) {
+        if crate::debug_flags::mat2d_debug() && (imin_c1 == 0 || imin_c2 == 0) {
             eprintln!(
                 "MINL1L2 ZERO il1={} il2={} len1={} len2={} d2={:?}",
                 il1,

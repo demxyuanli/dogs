@@ -44,6 +44,7 @@ use super::construct_styles::{ConstructStyles, StyleColors};
 use super::prelude::*;
 use super::*;
 use occt_topo::iterator::cumulated_children;
+use occt_topo::topo_tools::{shape_map_key, ShapeMapKey};
 use crate::model::ModelShape;
 use occt_topo::topo_tools::is_same;
 use crate::xcaf_prs::XcafPrsStyle;
@@ -66,6 +67,10 @@ pub(super) fn read_colors(
         // `if (!Styles.LoadStyles()) return false;` (`cxx:1490-1495`).
         return;
     }
+    // `XCAFDoc_ShapeTool`'s `myShapeLabels` / `mySubShapes`, built once: every
+    // `SearchUsingMap` below is then a hash lookup instead of a sub-shape walk
+    // over every model shape.
+    let shape_index = ShapeIndex::build(model);
     // `Styles.LoadInvisStyles(aHSeqOfInvisStyle)` (`cxx:1499-1500`).
     let invis = styles.load_invis_styles();
     // `const Interface_Graph& aGraph = Styles.Graph()` (`cxx:1514`).
@@ -75,14 +80,14 @@ pub(super) fn read_colors(
     for i in 1..=styles.nb_root_styles() {
         let style = styles.root_style(i);
         if !is_overriden(&referrers, records, style, true) {
-            set_style(model, resolver, rep_index, &styles, &invis, style);
+            set_style(model, resolver, rep_index, &shape_index, &styles, &invis, style);
         }
     }
     // "apply leaf styles, they can override root styles" (`cxx:1530-1541`).
     for i in 1..=styles.nb_styles() {
         let style = styles.style(i);
         if !is_overriden(&referrers, records, style, false) {
-            set_style(model, resolver, rep_index, &styles, &invis, style);
+            set_style(model, resolver, rep_index, &shape_index, &styles, &invis, style);
         }
     }
 
@@ -98,6 +103,7 @@ fn set_style(
     model: &mut BRepModel,
     resolver: &Resolver,
     rep_index: &HashMap<usize, usize>,
+    shape_index: &ShapeIndex,
     styles: &ConstructStyles<'_>,
     invis: &[usize],
     style_id: usize,
@@ -111,10 +117,17 @@ fn set_style(
     // takes `SetAssemblyComponentStyle` and returns (`cxx:1250-1258`).
     if is_over_riding {
         if let Some(over_ridden) = rec.args.get(3).and_then(|a| parse_ref(a)) {
-            set_style(model, resolver, rep_index, styles, &invis, over_ridden);
+            set_style(model, resolver, rep_index, shape_index, styles, &invis, over_ridden);
         }
         if rec.type_name == "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM" {
-            set_assembly_component_style(model, resolver, rep_index, styles, style_id);
+            set_assembly_component_style(
+                model,
+                resolver,
+                rep_index,
+                shape_index,
+                styles,
+                style_id,
+            );
             return;
         }
     }
@@ -139,7 +152,7 @@ fn set_style(
 
     // `TDF_Label aL; bool isFound = theSTool->SearchUsingMap(aS, aL, false, true);`
     // (`cxx:1377-1378`).
-    let found = search_using_map(model, &s);
+    let found = shape_index.search(model, &s);
 
     // `if (!aSurfCol.IsNull() || !aBoundCol.IsNull() || !aCurveCol.IsNull() ||
     // aRenderProps.IsDefined()) { ... }` (`cxx:1379-1437`).
@@ -154,7 +167,7 @@ fn set_style(
             // theCTool->SetColor(aL1, ...); } } }` (`cxx:1417-1437`). The child
             // label keeps the default visibility: only the color is written.
             for child in cumulated_children(&s) {
-                let Some(child_label) = search_using_map(model, &child) else { continue };
+                let Some(child_label) = shape_index.search(model, &child) else { continue };
                 let style = style_from_colors(resolver.records, &colors, true);
                 add_setting(model, &child_label, style);
             }
@@ -179,6 +192,7 @@ fn set_assembly_component_style(
     model: &mut BRepModel,
     resolver: &Resolver,
     rep_index: &HashMap<usize, usize>,
+    shape_index: &ShapeIndex,
     styles: &ConstructStyles<'_>,
     style_id: usize,
 ) {
@@ -259,14 +273,14 @@ fn set_assembly_component_style(
 
     // `SetInstanceColor` (`cxx:1203-1214`): style keyed by the located instance shape.
     let style = style_from_colors(resolver.records, &colors, true);
-    if let Some(label) = search_using_map(model, &shape) {
+    if let Some(label) = shape_index.search(model, &shape) {
         add_setting(model, &label, style);
         return;
     }
     // `cxx:1203-1214`: only write when SearchUsingMap finds a label; no
     // invented fallback onto `shapes[0]`.
     for child in cumulated_children(&shape) {
-        if let Some(label) = search_using_map(model, &child) {
+        if let Some(label) = shape_index.search(model, &child) {
             add_setting(
                 model,
                 &label,
@@ -282,54 +296,64 @@ enum Found {
     Label { index: usize, key_shape: TopoShape },
 }
 
-/// `XCAFDoc_ShapeTool::SearchUsingMap` (`cxx:134-195`) restricted to the
-/// branches this crate's label set can reach. The `mySimpleShapes` /
-/// `GetUsers` arms (`cxx:145-176`) belong to located shapes and assemblies,
-/// which have no counterpart here: a model shape is its own top-level label,
-/// never a component reference (`cxx:849-856`), and no model shape is an
-/// `XCAFDoc::AssemblyGUID` holder (`cxx:539-546`), because the assembly path
-/// (`cxx:929-945`) builds a `StepAssembly`, not a `BRepModel`.
-fn search_using_map(model: &BRepModel, s: &TopoShape) -> Option<Found> {
-    // `if (myShapeLabels.IsBound(S)) { L = myShapeLabels.Find(S); return true; }`
-    // (`cxx:139-143`). `NCollection_DataMap::Bind` keeps the last binding, so
-    // the last model shape holding that exact shape wins.
-    let mut exact: Option<usize> = None;
-    for (i, ms) in model.shapes.iter().enumerate() {
-        if is_same(&ms.shape, s) {
-            exact = Some(i);
+/// `XCAFDoc_ShapeTool`'s two shape maps (`myShapeLabels`, `mySubShapes`),
+/// built once per `ReadColors` instead of rescanning every model shape for
+/// every styled item.
+///
+/// [`TopTools_ShapeMapHasher`](occt_topo::topo_tools::shape_map_key) keys like
+/// `TopoDS_Shape::IsSame`, so [`shape_map_key`] reproduces the `is_same` scan
+/// exactly: `myShapeLabels` keeps the *last* binding (`Bind` overwrites) and
+/// `mySubShapes` keeps the last main shape that registers a sub-shape
+/// (`FindMainShapeUsingMap` scans the label list in order).
+struct ShapeIndex {
+    exact: HashMap<ShapeMapKey, usize>,
+    sub: HashMap<ShapeMapKey, usize>,
+}
+
+impl ShapeIndex {
+    /// `myShapeLabels` entries plus `AddSubShape`'s `myMap.Add` recursion
+    /// (`XCAFDoc_ShapeMapTool.cxx:89-97`) for every non-assembly model shape.
+    fn build(model: &BRepModel) -> Self {
+        let mut exact: HashMap<ShapeMapKey, usize> =
+            HashMap::with_capacity(model.shapes.len());
+        let mut sub: HashMap<ShapeMapKey, usize> = HashMap::new();
+        for (i, ms) in model.shapes.iter().enumerate() {
+            exact.insert(shape_map_key(&ms.shape), i);
+            // `mySubShapes` holds the shape's children and everything below
+            // them, never the shape itself, so the walk starts at the children.
+            let mut stack: Vec<TopoShape> = cumulated_children(&ms.shape);
+            while let Some(node) = stack.pop() {
+                sub.insert(shape_map_key(&node), i);
+                stack.extend(cumulated_children(&node));
+            }
         }
-    }
-    if let Some(i) = exact {
-        return Some(Found::Label { index: i, key_shape: model.shapes[i].shape.clone() });
+        Self { exact, sub }
     }
 
-    // `TDF_Label mainL = FindMainShapeUsingMap(S); if (mainL.IsNull()) return
-    // false; L = AddSubShape(mainL, S);` (`cxx:188-193`).
-    let mut main: Option<usize> = None;
-    for (i, ms) in model.shapes.iter().enumerate() {
-        if contains_subshape(&ms.shape, s) {
-            main = Some(i);
+    /// `SearchUsingMap` in the two arms this crate's label set can reach
+    /// (`cxx:139-143` then `cxx:188-193`).
+    fn search(&self, model: &BRepModel, s: &TopoShape) -> Option<Found> {
+        let key = shape_map_key(s);
+        if let Some(&index) = self.exact.get(&key) {
+            return Some(Found::Label {
+                index,
+                key_shape: model.shapes[index].shape.clone(),
+            });
         }
+        let &index = self.sub.get(&key)?;
+        Some(Found::Label { index, key_shape: s.clone() })
     }
-    let main = main?;
-    // `AddSubShape`: `if (!IsSimpleShape(shapeL) || !IsTopLevel(shapeL)) return
-    // false;` (`cxx:1143-1147`) — see the function doc for why both hold.
-    // `if (!IsSubShape(shapeL, sub))` (`cxx:1152`): `FindMainShapeUsingMap`
-    // already answered that.
-    Some(Found::Label { index: main, key_shape: s.clone() })
 }
 
-/// `XCAFDoc_ShapeMapTool::SetShape` + `IsSubShape`
-/// (`XCAFDoc_ShapeMapTool.cxx:89-108`): the registry holds the shape's
-/// *children* and everything below them, so a shape is never its own sub-shape.
-fn contains_subshape(main: &TopoShape, sub: &TopoShape) -> bool {
-    cumulated_children(main).iter().any(|c| subtree_contains(c, sub))
-}
-
-/// `AddSubShape`'s recursive `myMap.Add` walk (`XCAFDoc_ShapeMapTool.cxx:89-97`).
-fn subtree_contains(root: &TopoShape, sub: &TopoShape) -> bool {
-    is_same(root, sub) || cumulated_children(root).iter().any(|c| subtree_contains(c, sub))
-}
+/// `XCAFDoc_ShapeTool::SearchUsingMap` (`cxx:134-195`), as the two maps above.
+/// The `mySimpleShapes` / `GetUsers` arms (`cxx:145-176`) belong to located
+/// shapes and assemblies, which have no counterpart here: a model shape is its
+/// own top-level label, never a component reference (`cxx:849-856`), and no
+/// model shape is an `XCAFDoc::AssemblyGUID` holder (`cxx:539-546`), because
+/// the assembly path (`cxx:929-945`) builds a `StepAssembly`, not a
+/// `BRepModel`. `AddSubShape`'s `if (!IsSimpleShape(shapeL) ||
+/// !IsTopLevel(shapeL)) return false;` (`cxx:1143-1147`) holds for the same
+/// reason.
 
 /// `XCAFPrs_Style` for one label: `fillStyleColors` (`XCAFPrs.cxx:34-52`) plus
 /// `SetVisibility` (`cxx:172`, `XCAFPrs.cxx`). `SetStyle` only ever writes

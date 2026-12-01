@@ -184,7 +184,7 @@ pub fn perform_curve_surface(
     // polygon-polyhedron interference regardless of the curve type; only
     // plane / cylinder / cone / sphere have the analytic quadric arms.
     let polyhedron_path = matches!(surface_kind, SurfaceKind::Torus | SurfaceKind::Other);
-    if std::env::var("ICF_TRACE").is_ok() {
+    if crate::debug_flags::icf_trace() {
         println!(
             "ICF pcs kind={surface_kind:?} curve={curve_kind:?} win=({t0:.6},{t1:.6}) uv={uv:?}"
         );
@@ -648,7 +648,7 @@ pub(super) fn compute_state(
         return State::Unknown;
     }
     let cos = d1.dot(&n) / (dm * nm);
-    if std::env::var("ICF_TRACE").is_ok() {
+    if crate::debug_flags::icf_trace() {
         println!(
             "ICF state w={w:.12} su={su:.6} sv={sv:.6} d1={:.6},{:.6},{:.6} n={:.6},{:.6},{:.6} cos={cos:.6}",
             d1.x(),
@@ -734,7 +734,7 @@ pub(super) fn polyhedron_curve_surface(
 
     let mut intervals = Vec::new();
     decompose_surface_intervals(surface, &mut intervals);
-    if std::env::var("ICF_TRACE").is_ok() {
+    if crate::debug_flags::icf_trace() {
         println!("ICF poly intervals={} {:?}", intervals.len(), intervals);
     }
 
@@ -790,7 +790,7 @@ pub(super) fn polyhedron_curve_surface(
         }
 
         for pars in &pars_list {
-            if std::env::var("ICF_TRACE").is_ok() {
+            if crate::debug_flags::icf_trace() {
                 println!(
                     "ICF poly nbsu={nbsu} nbsv={nbsv} pars={} uv=[{u1:.6},{u2:.6}]x[{v1:.6},{v2:.6}]",
                     pars.len()
@@ -811,7 +811,7 @@ pub(super) fn polyhedron_curve_surface(
             let mut rsnld = MathFunctionSetRoot::with_iterations(exact.function(), 100);
 
             let mut pts: Vec<IntersectionPoint> = Vec::new();
-            if std::env::var("ICF_TRACE").is_ok() {
+            if crate::debug_flags::icf_trace() {
                 println!(
                     "ICF poly pars={} nstart={} uv=[{u1:.6},{u2:.6}]x[{v1:.6},{v2:.6}]",
                     pars.len(),

@@ -118,6 +118,14 @@ impl ShapeFixFace {
                     continue; // cxx:1831-1834
                 }
             };
+            if crate::debug_flags::iges_trace_wire() {
+                eprintln!(
+                    "DBGSEAM face={:#x} nbw={} i={} u={isuopen} v={isvopen} deg={isdeg}",
+                    Arc::as_ptr(&face.0.tshape) as usize,
+                    ws.len(),
+                    i + 1
+                );
+            }
             if w1.is_none() {
                 ismodeu = isuopen;
                 ismodev = isvopen;
@@ -173,6 +181,14 @@ impl ShapeFixFace {
         // cxx:1895-1898.
         if w1.is_none() {
             return false;
+        }
+        if crate::debug_flags::iges_trace_wire() {
+            eprintln!(
+                "DBGSEAM-W face={:#x} nbw={} w2synth={} ismodeu={ismodeu} ismodev={ismodev} isdeg1={isdeg1} isdeg2={isdeg2}",
+                Arc::as_ptr(&face.0.tshape) as usize,
+                ws.len(),
+                usize::from(w2.is_none())
+            );
         }
         if w2.is_none() {
             // cxx:1899-1992: add a degenerated edge for spheres and BSpline
@@ -421,6 +437,13 @@ impl ShapeFixFace {
                 None => return false, // cxx:2149-2152
             };
             let mut pos1 = c2d.d0(l);
+            if crate::debug_flags::dbg_seam_v() {
+                eprintln!(
+                    "DBGSEAMV i1={i1} sv=({svf:.17},{svl:.17}) v_range={v_range:.17} ismodeu={ismodeu} ismodev={ismodev} raw=({:.17},{:.17}) l={l:.17}",
+                    pos1.x(),
+                    pos1.y()
+                );
+            }
             let mut skip_u = !uclosed;
             if uclosed && ismodeu != 0 {
                 pos1 = GpPnt2d::new(pos1.x() + adjust_by_period(pos1.x(), suf, u_range), pos1.y());
@@ -488,6 +511,11 @@ impl ShapeFixFace {
         }
         if vf2 < svf || vf2 > svl {
             vf2 += compose_adjust_to_period(vf2, svf, svf + v_range);
+        }
+        if crate::debug_flags::dbg_seam_v() {
+            eprintln!(
+                "DBGSEAMV-RES s=({suf:.17},{sul:.17},{svf:.17},{svl:.17}) u_range={u_range:.17} v_range={v_range:.17} uf2={uf2:.17} vf2={vf2:.17} found=({found_u},{found_v})"
+            );
         }
 
         // cxx:2236-2261: fictive grid + ComposeShell inserts the seam.
@@ -586,6 +614,17 @@ impl ShapeFixFace {
             result = self.context.apply_option(&res);
         }
         self.result = result;
+        if crate::debug_flags::iges_trace_wire() {
+            let n = self
+                .result
+                .as_ref()
+                .map(|r| crate::topo_tools::faces_of(r).len())
+                .unwrap_or(0);
+            eprintln!(
+                "DBGSEAM-RES face={:#x} uf={uf2:.9} vf={vf2:.9} faces={n}",
+                Arc::as_ptr(&face.0.tshape) as usize
+            );
+        }
         true
     }
 }

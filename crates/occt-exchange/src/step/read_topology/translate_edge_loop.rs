@@ -157,9 +157,11 @@ impl<'a> Resolver<'a> {
                     (vend, v1)
                 };
                 if trace {
+                    let pf = point_of(&to);
                     eprintln!(
-                        "VBIND1 oe={oe} ec={ec_id} vstart={vstart} vend={vend} ist={ist_v} ise={ise_v} bind {from} -> {:?}",
-                        to.tshape
+                        "VBIND1 oe={oe} ec={ec_id} vstart={vstart} vend={vend} ist={ist_v} ise={ise_v} bind nd={from} at {:.12},{:.12},{:.12}",                        pf.x(),
+                        pf.y(),
+                        pf.z()
                     );
                 }
                 self.vertex_bind.borrow_mut().insert(from, to);
@@ -205,12 +207,24 @@ impl<'a> Resolver<'a> {
                 // `cxx:466-477`.
                 if !self.shape_cache.borrow().contains_key(&ec1_id) {
                     if trace {
-                        eprintln!("VBIND2 vs1={vs1} -> vs2={vs2}");
+                        let p = point_of(&v2);
+                        eprintln!(
+                            "VBIND2 vs1={vs1} -> vs2={vs2} (ec1 free) at {:.12},{:.12},{:.12}",
+                            p.x(),
+                            p.y(),
+                            p.z()
+                        );
                     }
                     self.vertex_bind.borrow_mut().insert(vs1, v2);
                 } else if !self.shape_cache.borrow().contains_key(&ec2_id) {
                     if trace {
-                        eprintln!("VBIND2 vs2={vs2} -> vs1={vs1}");
+                        let p = point_of(&v1);
+                        eprintln!(
+                            "VBIND2 vs2={vs2} -> vs1={vs1} (ec2 free) at {:.12},{:.12},{:.12}",
+                            p.x(),
+                            p.y(),
+                            p.z()
+                        );
                     }
                     self.vertex_bind.borrow_mut().insert(vs2, v1);
                 }

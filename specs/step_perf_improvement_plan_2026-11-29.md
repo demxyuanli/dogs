@@ -376,3 +376,65 @@ Honda read target below 40s and end4 below 55s (medians of 3 runs, same
 binary, nofix split repeated). Do not judge from one run: parse_records moved
 0.8s -> 1.7s on this host during the investigation, which alone invalidates a
 3x/2x wall comparison.
+
+## 7. Implemented (2026-12-01)
+
+### SF-2 - ShapeAnalysis_Surface iso/box cache (done)
+
+`pcurve_full/surface_projector/iso_param.rs`:
+
+- `IsoCache` holds `myUF/myUL/myVF/myVL`, the four bound isos
+  (`ComputeBoundIsos`, `cxx:612-623`) and their `Bnd_Box`es (`ComputeBoxes`,
+  `cxx:1898-1922`), each memoized like `myIsos` / `myIsoBoxes`.
+- `uv_from_iso` takes `&mut IsoCache`, builds all four isos and boxes on the
+  first call that passes the `theMin < preci/10` early return (`cxx:1542`), and
+  rejects a bound candidate whose box is farther than the running minimum
+  (`cxx:1608` `anIsoBox->Distance(aPBox) > theMin`). Candidates 2 and 5 (the
+  isos through the seed) go through `IsoCache::u_iso` / `v_iso`, i.e. OCCT's
+  `UIso` / `VIso` bound-handle shortcut (`cxx:627-640`, `:644-657`); they carry
+  no box, as in OCCT.
+- The refinement loop's per-pass `UIso(UU)` / `VIso(VV)` use the same cache.
+
+`pcurve_full/surface_projector/newton_uv.rs`: `ProjectorReuse` keeps the
+existing `Extrema_ExtPS` grid next to `iso: IsoCache`, so one projected curve
+builds the four isos and boxes once instead of once per sample.
+
+`pcurve_full/surface_projector/curve_projection.rs`: the per-curve sample loop
+owns one `ProjectorReuse` (the former `ext_grid`).
+
+Not ported (reported, unchanged): OCCT returns `theMin` outright when any bound
+iso is null (`cxx:1543-1548`); in the port a null handle means an unported
+surface kind rather than a `ComputeIso` exception, so only that candidate is
+skipped. The `GeomAbs_OffsetSurface` arm of `UVFromIso` (`cxx:1629-1685`, the
+`Adaptor3d_IsoCurve` + adaptor-`Project` form) is also still unported;
+`uv_from_iso` keeps the `Geom_Curve` overload for every surface type.
+
+Evidence: step_obj_gates 4/4 (23 STEP models, 174.7s); occt-exchange --lib 128;
+occt-topology --lib 42; `record_dump data/occ/TDB.stp` (2,180 faces) with the
+cache + pruning enabled is byte-identical to the same binary rebuilt with a
+fresh cache per call and the box test disabled (only the `INPUT` path line
+differs between the two runs). The Honda/end4 sets that measured the 4.2s of
+`uv_from_iso` are not in this workspace, so that number was not re-measured
+here.
+
+### P4 - Styled / CAF paths (done)
+
+- `step/read_colors.rs`: `ShapeIndex` builds `(TShape, LocationKey)` -> model
+  shape maps for exact matches and for every cumulated subshape once per
+  model, replacing the per-styled-item `contains_subshape` recursive walk
+  (`XCAFDoc_ShapeTool::SearchUsingMap`).
+- `step_caf_control/reader`: `CafReader` caches the `AttrScan` in a
+  `OnceCell`, so `read_colors` / `read_names` / `read_layers` / `read_shuos` /
+  the other attribute passes stop re-parsing the whole record section.
+- `occt-topology/src/debug_flags.rs`: presence-only probes resolve through
+  `OnceLock` flags instead of one `GetEnvironmentVariableW` per query; the
+  remaining `value(...)` probes are the ones whose value is the input.
+
+### Side issues found (not fixed)
+
+- `specs/record_parity` on `data/occ/TDB.stp` still reports
+  `REAL:FACE[167] bbox, FACE[213] area` against the OCCT probe. The same
+  records come out of the pre-SF-2 code path, so it predates this work.
+- `curve_projection.rs`'s module doc still lists the `isoParam` arms and the
+  `GetBoxUF..` accessors as PARK/unported, but the arms are in the file
+  (`iso_out` / `iso_param`); the doc block is stale.

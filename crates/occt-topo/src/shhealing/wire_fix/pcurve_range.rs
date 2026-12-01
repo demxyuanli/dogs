@@ -291,6 +291,32 @@ pub(in crate::shhealing) fn is_seam_use(edges: &[Edge], i: usize) -> bool {
         >= 2
 }
 
+/// `ShapeExtend_WireData::ComputeSeams` (`ShapeExtend_WireData.cxx:163-228`):
+/// the per-edge `IsSeam` flags, computed in one pass over the wire and reused
+/// by the whole edge loop. `is_seam_use` answers the same predicate by
+/// rescanning the edge list for every query, which is O(E^2) on a wire; the C++
+/// caches the flags in `mySeamF` / `mySeams` and `IsSeam`
+/// (`cxx:630-645`) only rescan when the WireData changes (`cxx:163-166`).
+pub(in crate::shhealing) fn seam_flags(edges: &[Edge]) -> Vec<bool> {
+    let mut counts: std::collections::HashMap<usize, usize> =
+        std::collections::HashMap::with_capacity(edges.len());
+    for e in edges {
+        *counts
+            .entry(GeometryRegistry::shape_key(&e.0))
+            .or_insert(0) += 1;
+    }
+    edges
+        .iter()
+        .map(|e| {
+            counts
+                .get(&GeometryRegistry::shape_key(&e.0))
+                .copied()
+                .unwrap_or(0)
+                >= 2
+        })
+        .collect()
+}
+
 /// `StepToTopoDS_TranslateEdgeLoop::CheckPCurves`
 /// (`StepToTopoDS_TranslateEdgeLoop.cxx:106-177`): the planar early return,
 /// then the per-edge 2D parameter checks (`cxx:126-172`) and the

@@ -34,6 +34,13 @@
 #include "occt_probe_common.h"
 
 #include <STEPControl_Writer.hxx>
+#include <BRepTools.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <gp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <BRep_TEdge.hxx>
 #include <BRep_CurveRepresentation.hxx>
@@ -95,6 +102,28 @@ int count_of_type(const TopoDS_Shape& theShape, const TopAbs_ShapeEnum theType)
   TopTools_IndexedMapOfShape aMap;
   TopExp::MapShapes(theShape, theType, aMap);
   return aMap.Extent();
+}
+
+// Per-type occurrence census: a plain `TopoDS_Iterator` walk, so a sub-shape
+// shared by several parents counts once per use. `count_of_type` above is the
+// distinct census; the difference between the two is the sub-shape sharing the
+// shape carries, i.e. what a writer reuses when it binds its results per TShape.
+void count_occurrences(const TopoDS_Shape& theShape,
+                       int                 theOut[TopAbs_SHAPE + 1])
+{
+  if (theShape.IsNull())
+  {
+    return;
+  }
+  const int aType = int(theShape.ShapeType());
+  if (aType >= 0 && aType <= int(TopAbs_SHAPE))
+  {
+    ++theOut[aType];
+  }
+  for (TopoDS_Iterator anIt(theShape); anIt.More(); anIt.Next())
+  {
+    count_occurrences(anIt.Value(), theOut);
+  }
 }
 
 std::string fmt_g17(const double theValue)
@@ -192,6 +221,19 @@ int write_record(const TopoDS_Shape& theShape,
         << " SO=" << count_of_type(theShape, TopAbs_SOLID)
         << " CS=" << count_of_type(theShape, TopAbs_COMPSOLID)
         << " C=" << count_of_type(theShape, TopAbs_COMPOUND) << "\n";
+  {
+    int aOcc[TopAbs_SHAPE + 1] = {0};
+    count_occurrences(theShape, aOcc);
+    anOut << "SHARING"
+          << " V=" << aOcc[int(TopAbs_VERTEX)]
+          << " E=" << aOcc[int(TopAbs_EDGE)]
+          << " W=" << aOcc[int(TopAbs_WIRE)]
+          << " F=" << aOcc[int(TopAbs_FACE)]
+          << " SH=" << aOcc[int(TopAbs_SHELL)]
+          << " SO=" << aOcc[int(TopAbs_SOLID)]
+          << " CS=" << aOcc[int(TopAbs_COMPSOLID)]
+          << " C=" << aOcc[int(TopAbs_COMPOUND)] << "\n";
+  }
   anOut << "VALID " << (BRepCheck_Analyzer(theShape).IsValid() ? 1 : 0) << "\n";
 
   {
@@ -343,6 +385,155 @@ bool write_iges_shape_mode(const TopoDS_Shape& theShape, const char* thePath, in
 }
 
 } // namespace
+
+// `--uvof <x1> <y1> <z1> <x2> <y2> <z2> <px> <py> <pz> <preci>`: the projection
+// oracle for one 3D point on the face with that bbox - `ShapeAnalysis_Surface::
+// ValueOfUV` (`ShapeAnalysis_Surface.cxx:1245-1515`) plus the ordered
+// `Extrema_ExtPS` solution list it selects `indMin` from (`cxx:1354-1372`).
+int runUvOf(const TopoDS_Shape& theShape, const double* theBox, const double* theP,
+            const double thePreci)
+{
+  int aHits = 0;
+  for (TopExp_Explorer fe(theShape, TopAbs_FACE); fe.More(); fe.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(fe.Current());
+    double             aBB[6];
+    bbox_of(aFace, aBB);
+    bool aMatch = true;
+    for (int k = 0; k < 6; ++k)
+    {
+      const double aSpan = std::abs(theBox[k]) + 1.0;
+      if (std::abs(aBB[k] - theBox[k]) > 1.e-4 * aSpan)
+      {
+        aMatch = false;
+        break;
+      }
+    }
+    if (!aMatch)
+    {
+      continue;
+    }
+    ++aHits;
+    const gp_Pnt aP(theP[0], theP[1], theP[2]);
+    ShapeAnalysis_Surface aSAS(BRep_Tool::Surface(aFace));
+    const gp_Pnt2d aUV = aSAS.ValueOfUV(aP, thePreci);
+    std::cout.precision(17);
+    std::cout << "UVOF bbox_match=1 valueofuv=(" << aUV.X() << "," << aUV.Y()
+              << ") gap=" << aSAS.Gap() << std::endl;
+    BRepAdaptor_Surface aAdapt(aFace, false);
+    Extrema_ExtPS anExt(aP, aAdapt, Precision::PConfusion(), Precision::PConfusion(),
+                        Extrema_ExtFlag_MIN);
+    std::cout << "UVOF nbext=" << (anExt.IsDone() ? anExt.NbExt() : 0) << std::endl;
+    for (int i = 1; i <= (anExt.IsDone() ? anExt.NbExt() : 0); ++i)
+    {
+      double aU = 0., aV = 0.;
+      anExt.Point(i).Parameter(aU, aV);
+      std::cout << "UVOF sol[" << i << "] uv=(" << aU << "," << aV
+                << ") d2=" << anExt.SquareDistance(i) << std::endl;
+    }
+    {
+      // The window `ValueOfUV` really searches: `Bounds` widened by
+      // `du = min(myUDelt, UResolution(preci))` (`ShapeAnalysis_Surface.cxx:1340-1352`).
+      // Forcing `IsUClosed` / `IsVClosed` first (`cxx:1332-1338`) rewrites
+      // `myUDelt` / `myVDelt`, which is why this runs before `Bounds`.
+      aSAS.IsUClosed(thePreci);
+      aSAS.IsVClosed(thePreci);
+      double aUf = 0., aUl = 0., aVf = 0., aVl = 0.;
+      aSAS.Bounds(aUf, aUl, aVf, aVl);
+      const double aDu = aAdapt.UResolution(thePreci);
+      const double aDv = aAdapt.VResolution(thePreci);
+      // `myUDelt` starts at 0.01 (`ShapeAnalysis_Surface.cxx:106-107`) and
+      // `IsUClosed` / `IsVClosed` (`cxx:672`) rewrites it; a closed direction
+      // gets a zero delta, which is what `du = min(myUDelt, UResolution)` sees.
+      std::cout.precision(17);
+      const double aWinDu = aSAS.IsUClosed(thePreci) ? 0. : aDu;
+      const double aWinDv = aSAS.IsVClosed(thePreci) ? 0. : aDv;
+      std::cout << "UVOF closed=(" << aSAS.IsUClosed(thePreci) << ","
+                << aSAS.IsVClosed(thePreci) << ") windelta=(" << aWinDu << "," << aWinDv
+                << ")" << std::endl;
+      std::cout << "UVOF bounds=([" << aUf << "," << aUl << "],[" << aVf << "," << aVl
+                << "]) res=(" << aDu << "," << aDv << ")" << std::endl;
+      if (aAdapt.GetType() == GeomAbs_BSplineSurface)
+      {
+        occ::handle<Geom_BSplineSurface> aBspl = aAdapt.BSpline();
+        double                           aUr = 0., aVr = 0.;
+        aBspl->Resolution(thePreci, aUr, aVr);
+        std::cout << "UVOF bsurf rational=(" << aBspl->IsURational() << ","
+                  << aBspl->IsVRational() << ") deg=(" << aBspl->UDegree() << ","
+                  << aBspl->VDegree() << ") npoles=(" << aBspl->NbUPoles() << ","
+                  << aBspl->NbVPoles() << ") resolution=(" << aUr << "," << aVr << ")"
+                  << " wmin=" << [&]() {
+                       double aW = 1.e300;
+                       for (int i = 1; i <= aBspl->NbUPoles(); ++i)
+                         for (int j = 1; j <= aBspl->NbVPoles(); ++j)
+                           aW = std::min(aW, aBspl->Weight(i, j));
+                       return aW;
+                     }()
+                  << " wmax=" << [&]() {
+                       double aW = 0.;
+                       for (int i = 1; i <= aBspl->NbUPoles(); ++i)
+                         for (int j = 1; j <= aBspl->NbVPoles(); ++j)
+                           aW = std::max(aW, aBspl->Weight(i, j));
+                       return aW;
+                     }()
+                  << std::endl;
+      }
+      Extrema_ExtPS aWin(aP, aAdapt, aUf - aWinDu, aUl + aWinDu, aVf - aWinDv, aVl + aWinDv,
+                         Precision::PConfusion(), Precision::PConfusion(), Extrema_ExtFlag_MIN);
+      std::cout << "UVOF win nbext=" << (aWin.IsDone() ? aWin.NbExt() : 0) << std::endl;
+      for (int i = 1; i <= (aWin.IsDone() ? aWin.NbExt() : 0); ++i)
+      {
+        double aU = 0., aV = 0.;
+        aWin.Point(i).Parameter(aU, aV);
+        std::cout << "UVOF winsol[" << i << "] uv=(" << aU << "," << aV
+                  << ") d2=" << aWin.SquareDistance(i) << std::endl;
+      }
+      // The port-derived window: `myUDelt` is `min(|ul-uf|/20, 0.5 UResolution(distmin))`
+      // with `distmin` the minimum 3D gap between the U-boundary pole rows
+      // (`cxx:767-786`), and `du = min(myUDelt, UResolution(preci))`.
+      {
+        double aMUDelt = std::abs(aUl - aUf) / 20.;
+        double aMVDelt = std::abs(aVl - aVf) / 20.;
+        if (aAdapt.GetType() == GeomAbs_BSplineSurface)
+        {
+          occ::handle<Geom_BSplineSurface> aBspl = aAdapt.BSpline();
+          const int                        nbup  = aBspl->NbUPoles();
+          const int                        nbvp  = aBspl->NbVPoles();
+          double                           dminU = aBspl->Pole(1, 1).SquareDistance(aBspl->Pole(nbup, 1));
+          for (int i = 2; i <= nbvp; ++i)
+            dminU = std::min(dminU, aBspl->Pole(1, i).SquareDistance(aBspl->Pole(nbup, i)));
+          double dminV = aBspl->Pole(1, 1).SquareDistance(aBspl->Pole(1, nbvp));
+          for (int i = 2; i <= nbup; ++i)
+            dminV = std::min(dminV, aBspl->Pole(i, 1).SquareDistance(aBspl->Pole(i, nbvp)));
+          aMUDelt = std::min(aMUDelt, 0.5 * aAdapt.UResolution(std::sqrt(dminU)));
+          aMVDelt = std::min(aMVDelt, 0.5 * aAdapt.VResolution(std::sqrt(dminV)));
+        }
+        std::cout.precision(17);
+        std::cout << "UVOF mudelt=(" << aMUDelt << "," << aMVDelt << ")" << std::endl;
+        for (int aMode = 0; aMode < 3; ++aMode)
+        {
+          double aDu2 = (aMode == 2) ? aDu : std::min(aMUDelt, aDu);
+          double aDv2 = (aMode == 0) ? 0. : std::min(aMVDelt, aDv);
+          Extrema_ExtPS aW2(aP, aAdapt, aUf - aDu2, aUl + aDu2, aVf - aDv2, aVl + aDv2,
+                            Precision::PConfusion(), Precision::PConfusion(), Extrema_ExtFlag_MIN);
+          std::cout << "UVOF mode" << aMode << " window=([" << aUf - aDu2 << "," << aUl + aDu2
+                    << "],[" << aVf - aDv2 << "," << aVl + aDv2 << "]) nbext="
+                    << (aW2.IsDone() ? aW2.NbExt() : 0) << std::endl;
+          for (int i = 1; i <= (aW2.IsDone() ? aW2.NbExt() : 0); ++i)
+          {
+            double aU = 0., aV = 0.;
+            aW2.Point(i).Parameter(aU, aV);
+            std::cout << "  UVOF mode" << aMode << " sol[" << i << "] uv=(" << aU << "," << aV
+                      << ") d2=" << aW2.SquareDistance(i) << std::endl;
+          }
+        }
+      }
+    }
+  }
+  std::cout << "UVOF hits=" << aHits << std::endl;
+  return 0;
+}
+
 
 // `--lackone <faceIdx> <num>`: one junction of one face, printed with the same
 // fields the port's `DOGS_LACKING_TRACE` line carries (`tol`, `ru`, `rv`,
@@ -850,6 +1041,7 @@ int runEdgeRep(const TopoDS_Shape& theShape)
 //   EDGE n=<k> first=<vertex n|-1> last=<vertex n|-1>
 int runVertexRep(const TopoDS_Shape& theShape)
 {
+  std::cout << std::setprecision(17);
   TopTools_IndexedMapOfShape aVerts;
   TopExp::MapShapes(theShape, TopAbs_VERTEX, aVerts);
   for (int i = 1; i <= aVerts.Extent(); ++i)
@@ -1001,6 +1193,7 @@ int write_absent_record(const char* theStage, const char* theInput, const char* 
   anOut << "INPUT " << theInput << "\n";
   anOut << "TYPE Null\n";
   anOut << "COUNTS V=0 E=0 W=0 F=0 SH=0 SO=0 CS=0 C=0\n";
+  anOut << "SHARING V=0 E=0 W=0 F=0 SH=0 SO=0 CS=0 C=0\n";
   anOut << "VALID 0\n";
   anOut << "VOLUME 0\n";
   anOut << "CENTROID 0 0 0\n";
@@ -1283,8 +1476,7 @@ int runWireChecks(const TopoDS_Shape& theShape)
 // (with circle center/radius when analytic), edge range, UV endpoints, 3D curve
 // type and the vertices with their tolerances.
 int runFacePc(const TopoDS_Shape& theShape, const double* theBox, const double theTol)
-{
-  for (TopExp_Explorer aFaceExp(theShape, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
+{  for (TopExp_Explorer aFaceExp(theShape, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
   {
     const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
     Bnd_Box            aBox;
@@ -1310,6 +1502,49 @@ int runFacePc(const TopoDS_Shape& theShape, const double* theBox, const double t
     }
     BRepAdaptor_Surface    aSurf(aFace, false);
     TopExp_Explorer        aWireExp(aFace, TopAbs_WIRE);
+    {
+      double aU1 = 0, aU2 = 0, aV1 = 0, aV2 = 0;
+      BRepTools::UVBounds(aFace, aU1, aU2, aV1, aV2);
+      std::cout.precision(17);
+      std::cout << "UVBOUNDS U=[" << aU1 << "," << aU2 << "] V=[" << aV1 << "," << aV2 << "]"
+                << std::endl;
+    }
+    {
+      occ::handle<Geom_Surface> aGS = BRep_Tool::Surface(aFace);
+      double                    bU1 = 0, bU2 = 0, bV1 = 0, bV2 = 0;
+      aGS->Bounds(bU1, bU2, bV1, bV2);
+      std::cout.precision(17);
+      std::cout << "SURFDESC " << aGS->DynamicType()->Name() << " Up=" << aGS->IsUPeriodic()
+                << " Vp=" << aGS->IsVPeriodic() << " Uc=" << aGS->IsUClosed()
+                << " Vc=" << aGS->IsVClosed() << " Bounds=([" << bU1 << "," << bU2 << "],["
+                << bV1 << "," << bV2 << "])" << std::endl;
+      occ::handle<Geom_Surface> aBS = aGS;
+      if (aGS->DynamicType() == STANDARD_TYPE(Geom_RectangularTrimmedSurface))
+      {
+        aBS = occ::down_cast<Geom_RectangularTrimmedSurface>(aGS)->BasisSurface();
+        std::cout.precision(17);
+        std::cout << "SURFDESC BASIS " << aBS->DynamicType()->Name() << " Up=" << aBS->IsUPeriodic()
+                  << " Vp=" << aBS->IsVPeriodic() << " Uc=" << aBS->IsUClosed()
+                  << " Vc=" << aBS->IsVClosed() << std::endl;
+      }
+      if (aBS->DynamicType() == STANDARD_TYPE(Geom_BSplineSurface))
+      {
+        const occ::handle<Geom_BSplineSurface> aB = occ::down_cast<Geom_BSplineSurface>(aBS);
+        double                                cU1 = 0, cU2 = 0, cV1 = 0, cV2 = 0;
+        aB->Bounds(cU1, cU2, cV1, cV2);
+        std::cout.precision(17);
+        std::cout << "SURFDESC BSP degUV=(" << aB->UDegree() << "," << aB->VDegree()
+                  << ") npoles=(" << aB->NbUPoles() << "," << aB->NbVPoles() << ") nknots=("
+                  << aB->NbUKnots() << "," << aB->NbVKnots() << ") Bounds=([" << cU1 << "," << cU2
+                  << "],[" << cV1 << "," << cV2 << "])" << std::endl;
+        for (int k = 1; k <= aB->NbVKnots(); ++k)
+        {
+          std::cout.precision(17);
+          std::cout << "SURFDESC VKNOT " << k << " " << aB->VKnot(k) << " mult="
+                    << aB->VMultiplicity(k) << std::endl;
+        }
+      }
+    }
     std::cout << "FACEPC surface=" << aSurf.GetType() << " wires=" << (aWireExp.More() ? 1 : 0)
               << std::endl;
     for (; aWireExp.More(); aWireExp.Next())
@@ -1369,6 +1604,95 @@ int runFacePc(const TopoDS_Shape& theShape, const double* theBox, const double t
         }
         std::cout << " uv=(" << aPf.X() << "," << aPf.Y() << ")-(" << aPl.X() << "," << aPl.Y()
                   << ")";
+        {
+          // `isBSplineCurveInvalid` (`ShapeConstruct_ProjectCurveOnSurface.cxx:428-517`)
+          // replayed verbatim: the per-knot parameterization speed coefficients
+          // and the max/min quotient that decides `PerformByProjLib` over
+          // `getLine` / `approxPCurve`.
+          occ::handle<Geom_Curve> aCC = BRep_Tool::Curve(anEdge, aF, aL);
+          occ::handle<Geom_BSplineCurve> aBS;
+          while (!aCC.IsNull() && aCC->IsKind(STANDARD_TYPE(Geom_TrimmedCurve)))
+          {
+            aCC = occ::down_cast<Geom_TrimmedCurve>(aCC)->BasisCurve();
+          }
+          if (!aCC.IsNull() && aCC->IsKind(STANDARD_TYPE(Geom_BSplineCurve)))
+          {
+            aBS = occ::down_cast<Geom_BSplineCurve>(aCC);
+          }
+          if (!aBS.IsNull())
+          {
+            double aFirstParam = aF;
+            double aLastParam  = aL;
+            int    anIdx       = 1;
+            for (; anIdx <= aBS->NbKnots() && aFirstParam < aL; anIdx++)
+            {
+              if (aBS->Knot(anIdx) > aF)
+              {
+                break;
+              }
+            }
+            GeomAdaptor_Curve            aAdapt(aCC);
+            double                       aMinParSpeed = Precision::Infinite();
+            NCollection_Sequence<double> aCoeffs;
+            std::cout << " bsinv knots=" << aBS->NbKnots() << " startIdx=" << anIdx;
+            for (; anIdx <= aBS->NbKnots() && aFirstParam < aL; anIdx++)
+            {
+              aLastParam         = std::min(aL, aBS->Knot(anIdx));
+              int aNbIntPnts      = 22;
+              if (anIdx > 1)
+              {
+                const double aLenThres = 1.0e-2;
+                const double aLenRatio =
+                  (aLastParam - aFirstParam) / (aBS->Knot(anIdx) - aBS->Knot(anIdx - 1));
+                if (aLenRatio < aLenThres)
+                {
+                  aNbIntPnts = int(aLenRatio / aLenThres * aNbIntPnts);
+                  if (aNbIntPnts < 2)
+                  {
+                    aNbIntPnts = 2;
+                  }
+                }
+              }
+              const double aStep = (aLastParam - aFirstParam) / (aNbIntPnts - 1);
+              gp_Pnt       p3d1, p3d2;
+              aAdapt.D0(aFirstParam, p3d1);
+              double aLength3d = 0.0;
+              for (int anIntIdx = 1; anIntIdx < aNbIntPnts; anIntIdx++)
+              {
+                const double aParam = aFirstParam + aStep * anIntIdx;
+                aAdapt.D0(aParam, p3d2);
+                const double aDist = p3d2.Distance(p3d1);
+                aLength3d += aDist;
+                p3d1 = p3d2;
+                aMinParSpeed = std::min(aMinParSpeed, aDist / aStep);
+              }
+              const double aCoeff = aLength3d / (aLastParam - aFirstParam);
+              std::cout.precision(17);
+              std::cout << " k" << anIdx << "=[" << aFirstParam << "," << aLastParam
+                        << "] n=" << aNbIntPnts << " coeff=" << aCoeff;
+              if (std::abs(aCoeff) > gp::Resolution())
+              {
+                aCoeffs.Append(aCoeff);
+              }
+              aFirstParam = aLastParam;
+            }
+            double anEvenly = 0.0;
+            if (aCoeffs.Size() > 0)
+            {
+              anEvenly = *std::max_element(aCoeffs.begin(), aCoeffs.end())
+                         / *std::min_element(aCoeffs.begin(), aCoeffs.end());
+            }
+            std::cout.precision(17);
+            std::cout << " evenly=" << anEvenly << " minSpeed=" << aMinParSpeed
+                      << " invalid=" << (anEvenly > 1500.0 && aMinParSpeed > Precision::Confusion())
+                      << " tol=" << BRep_Tool::Tolerance(anEdge);
+          }
+        }
+        {
+          double eU1 = 0, eU2 = 0, eV1 = 0, eV2 = 0;
+          BRepTools::UVBounds(aFace, anEdge, eU1, eU2, eV1, eV2);
+          std::cout << " edgeuv=([" << eU1 << "," << eU2 << "],[" << eV1 << "," << eV2 << "])";
+        }
         double aCF = 0.0, aCL = 0.0;
         TopLoc_Location aLoc;
         const occ::handle<Geom_Curve> aC3d = BRep_Tool::Curve(anEdge, aLoc, aCF, aCL);

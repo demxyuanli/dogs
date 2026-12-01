@@ -338,6 +338,22 @@ int main(int argc, char** argv)
       const double aTol = (i + 7 < argc) ? std::atof(argv[i + 7]) : 1.0e-6;
       return runFacePc(aShape, aBox, aTol);
     }
+    // `--uvof x0 y0 z0 x1 y1 z1 px py pz preci`: the projection oracle for one
+    // point on the face with that bbox.
+    if (std::string(argv[i]) == "--uvof" && i + 10 < argc)
+    {
+      double aBox[6] = {0, 0, 0, 0, 0, 0};
+      double aP[3]   = {0, 0, 0};
+      for (int k = 0; k < 6; ++k)
+      {
+        aBox[k] = std::atof(argv[i + 1 + k]);
+      }
+      for (int k = 0; k < 3; ++k)
+      {
+        aP[k] = std::atof(argv[i + 7 + k]);
+      }
+      return runUvOf(aShape, aBox, aP, std::atof(argv[i + 10]));
+    }
     // Vertex identity census (shared junction versus split junction).
     if (std::string(argv[i]) == "--vertexrep")
     {

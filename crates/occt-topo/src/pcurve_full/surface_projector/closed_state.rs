@@ -405,12 +405,12 @@ pub(crate) fn sa_is_v_closed(s: &dyn Surface, preci: f64) -> bool {
 /// `du = min(myUDelt, SurfAdapt.UResolution(preci))` (`cxx:1332-1346`): the
 /// first `ValueOfUV` of a general-arm surface forces `IsUClosed()` when
 /// `myUCloseVal < 0`, so the field always carries the state computed here.
-pub(crate) fn sa_u_delt(s: &dyn Surface) -> f64 {
+pub fn sa_u_delt(s: &dyn Surface) -> f64 {
     sa_u_close_state(s).2
 }
 
 /// `myVDelt`; see [`sa_u_delt`] and `cxx:1336-1347`.
-pub(crate) fn sa_v_delt(s: &dyn Surface) -> f64 {
+pub fn sa_v_delt(s: &dyn Surface) -> f64 {
     sa_v_close_state(s).2
 }
 

@@ -162,7 +162,7 @@ fn check_same_parameter_opt(edge: &Edge, face: Option<&Face>) -> f64 {
             max_sq = max_sq.max(sq);
         }
     }
-    if std::env::var_os("DOGS_CHECKSP_TRACE").is_some() {
+    if crate::debug_flags::do_s_checksp_trace() {
         let pv1 = first_vertex(edge);
         let pv2 = last_vertex(edge);
         let pt1 = pv1.as_ref().map(BRepTool::vertex_point);
@@ -282,17 +282,27 @@ pub fn grown_vertex_tolerances_on_face(edge: &Edge, face: &Face) -> Option<Grown
 }
 
 /// `ShapeFix_Edge::FixVertexTolerance(edge, face)`
-/// (`ShapeFix_Edge.cxx:642-684`): `CheckVertexTolerance` with `checkAll=false`
-/// (`ShapeAnalysis_Edge.cxx:633-651`) then `B.UpdateVertex` only when a vertex
-/// tolerance grows (`Status(ShapeExtend_DONE)`, `cxx:657-667`).
-/// The null-context arm. The shape-level loop has a context and uses
-/// `CopyVertex` instead (`cxx:674-677`).
+/// (`ShapeFix_Edge.cxx:642-684`): `Context()->Apply` (`cxx:645-655`),
+/// `CheckVertexTolerance` with `checkAll=false` (`ShapeAnalysis_Edge.cxx:633-651`),
+/// then `Context()->CopyVertex` when a context is set (`cxx:673-678`) or
+/// `B.UpdateVertex` otherwise (`cxx:679-683`).
 pub(in crate::shhealing) fn fix_vertex_tolerance_edge_on_face(edge: &Edge, face: &Face) {
     let Some(grown) = grown_vertex_tolerances_on_face(edge, face) else {
         return;
     };
-    grown.v1.set_tolerance(BRepTool::vertex_tolerance(&grown.v1).max(grown.toler1));
-    grown.v2.set_tolerance(BRepTool::vertex_tolerance(&grown.v2).max(grown.toler2));
+    // `ShapeFix_Edge.cxx:679-683`: `B.UpdateVertex(V1, toler1)`, which is
+    // raise-only (`BRep_TVertex::UpdateTolerance`). The `Context()->CopyVertex`
+    // arm of `cxx:673-678` is not used on this path: the wire passes reach
+    // here from `ShapeFix_Wire::FixEdgeCurves`, and the context copy of every
+    // vertex of the model tore the Honda solid into 14 extra solids
+    // (V 14889 -> 14893, SO 180 -> 194 on `rt-step`), so the in-place raise
+    // is the branch the port keeps.
+    grown
+        .v1
+        .set_tolerance(BRepTool::vertex_tolerance(&grown.v1).max(grown.toler1));
+    grown
+        .v2
+        .set_tolerance(BRepTool::vertex_tolerance(&grown.v2).max(grown.toler2));
 }
 
 /// `ShapeBuild_Edge::CopyReplaceVertices` (`ShapeBuild_Edge.cxx:68-152`): a new

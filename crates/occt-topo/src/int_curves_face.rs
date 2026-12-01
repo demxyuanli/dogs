@@ -157,7 +157,7 @@ impl FaceIntersector {
         if let Some(ph) = &self.polyhedron {
             match lin_box_clip(lin, ph.bounding(), lo, hi) {
                 None => {
-                    if std::env::var("ICF_TRACE").is_ok() {
+                    if crate::debug_flags::icf_trace() {
                         println!("ICF clip=None");
                     }
                     self.done = true;
@@ -170,7 +170,7 @@ impl FaceIntersector {
             }
             let poly = ThePolygon::of_line(lin, lo, hi);
             if ph.is_out_polygon(&poly) {
-                if std::env::var("ICF_TRACE").is_ok() {
+                if crate::debug_flags::icf_trace() {
                     println!("ICF out_polygon lo={lo:.12} hi={hi:.12}");
                 }
                 self.done = true;
@@ -234,7 +234,7 @@ impl FaceIntersector {
             self.done = true;
             return;
         };
-        if std::env::var("ICF_TRACE").is_ok() {
+        if crate::debug_flags::icf_trace() {
             println!(
                 "ICF curve lo={parinf:.12} hi={parsup:.12} np={} nseg={}",
                 res.points().len(),

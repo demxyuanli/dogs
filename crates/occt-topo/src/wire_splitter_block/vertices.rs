@@ -46,7 +46,7 @@ pub(super) fn sk(s: &TopoShape) -> usize {
 }
 
 pub(super) fn trace() -> bool {
-    std::env::var("ZZ_SB").is_ok()
+    crate::debug_flags::zz_sb()
 }
 
 pub(super) fn edge_closed_on_face(e: &Edge, _face: &Face, face_key: usize) -> bool {

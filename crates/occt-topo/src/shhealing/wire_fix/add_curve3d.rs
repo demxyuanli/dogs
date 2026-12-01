@@ -49,13 +49,15 @@ pub fn fix_add_curve3d_or_drop(
     let mut sfe = ShapeFixEdge::new();
     let mut changed = false;
     let mut index = 1usize;
-    // `cxx:881-918`: walk `sbwd->Edge(i)` — WireData order.
-    let mut nb = stored_manifold_edges(wire).len();
+    // `cxx:881-918`: walk `sbwd->Edge(i)` — WireData order. Keep one edge
+    // list and refresh it only after `sbwd->Remove(i--)` (`cxx:905`), instead
+    // of rebuilding the whole vector on every iteration.
+    let mut edges = stored_manifold_edges(wire);
+    let mut nb = edges.len();
     while index <= nb {
-        let edges = stored_manifold_edges(wire);
-        let edge = &edges[index - 1];
+        let edge = edges[index - 1].clone();
         // `cxx:883`: `myFixEdge->FixAddCurve3d(sbwd->Edge(i))`.
-        sfe.fix_add_curve3d(edge);
+        sfe.fix_add_curve3d(&edge);
         // `cxx:884-887`: `Status(ShapeExtend_DONE)` -> `DONE5`.
         if sfe.status(SHAPEEXTEND_DONE) {
             changed = true;
@@ -83,6 +85,9 @@ pub fn fix_add_curve3d_or_drop(
                     // `cxx:913`: `FixConnected(i + 1, Precision())`.
                     let _ = fix_connected_at(wire, precision, precision, new_i + 1);
                 }
+                // Refresh the cached view exactly like the next iteration of
+                // the original `stored_manifold_edges(wire)` walk did.
+                edges = stored_manifold_edges(wire);
                 continue; // same `i` as OCCT: `i--` then `i++`
             }
         }

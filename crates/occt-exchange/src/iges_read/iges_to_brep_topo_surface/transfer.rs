@@ -37,10 +37,27 @@ pub(in crate::iges_read) fn transfer_topo_surface(
         // `cxx:245-249`: `res = TransferPerforate(st402_9)` (limit: planes only).
         transfer_perforate(session, index)?
     } else {
+        if occt_topo::debug_flags::iges_trace() && type_number != 144 {
+            eprintln!("SURF index={index} type={type_number}");
+        }
         return Err(format!(
             "UNPORTED topo surface {type_number}: IGESToBRep_TopoSurface.cxx:184"
         ));
     };
+    if occt_topo::debug_flags::iges_trace() && type_number != 144 {
+        let counts = occt_topo::topo_tools::shape_counts(&shape);
+        eprintln!(
+            "SURFDONE index={index} type={type_number} faces={} edges={}",
+            counts
+                .get(&occt_topo::abs::ShapeType::Face)
+                .copied()
+                .unwrap_or(0),
+            counts
+                .get(&occt_topo::abs::ShapeType::Edge)
+                .copied()
+                .unwrap_or(0)
+        );
+    }
     session.cache.insert(index, shape.clone());
     Ok(shape)
 }

@@ -39,7 +39,7 @@ pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, 
     // `BRepTools::Compare`.
     let (v1, v2) = (last_vertex(&e1)?, first_vertex(&e2)?);
     if !vertices_coincide(&v1, &v2) {
-        if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+        if crate::debug_flags::do_s_lacking_trace() {
             eprintln!("LACKING none reason=vertices num={num} nb={nb} n1={n1} n2={n2}");
         }
         return None;
@@ -48,7 +48,7 @@ pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, 
     // FirstVertex -> LastVertex, so `b` is the junction parameter of E1 and `a`
     // the junction parameter of E2 (`ShapeAnalysis_Edge.cxx:218-227`).
     let Some((c2d1, _a1, b1)) = curve_on_surface_oriented(&e1, face, true) else {
-        if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+        if crate::debug_flags::do_s_lacking_trace() {
             eprintln!("LACKING none reason=pcurve1 num={num} nb={nb} n1={n1} n2={n2}");
         }
         return None;
@@ -72,7 +72,7 @@ pub(in crate::shhealing) fn check_lacking(wire: &Wire, face: &Face, num: usize, 
     let tol2d = 2.0
         * occt_geom::approx_same_parameter::u_resolution(surf.as_ref(), tol)
             .max(occt_geom::approx_same_parameter::v_resolution(surf.as_ref(), tol));
-    if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+    if crate::debug_flags::do_s_lacking_trace() {
         eprintln!(
             "LACKING check num={num} nb={nb} n1={n1} n2={n2} max2d={:.6e} tol2d={:.6e} tol={:.6e} tol2d2={:.6e}",
             max2d.sqrt(),
@@ -199,7 +199,7 @@ pub(in crate::shhealing) fn try_bending_pcurve(
         ) {
             Some(b) => b,
             None => {
-                if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+                if crate::debug_flags::do_s_lacking_trace() {
                     eprintln!(
                         "LACKING bend-fail convert exact_bs=0 first={first:.6e} last={last:.6e}"
                     );
@@ -237,7 +237,7 @@ pub(in crate::shhealing) fn try_bending_pcurve(
             (last, first)
         };
         if bs.segment(u1, u2, PCONFUSION).is_err() {
-            if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+            if crate::debug_flags::do_s_lacking_trace() {
                 eprintln!(
                     "LACKING bend-fail segment exact_bs={} deg={deg} f={first:.6e} l={last:.6e} par={par:.6e} bf={:.6e} bl={:.6e}",
                     exact_bs as u8,
@@ -248,7 +248,7 @@ pub(in crate::shhealing) fn try_bending_pcurve(
             return false;
         }
         if !bend_end(&mut bs, par, p2d) {
-            if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+            if crate::debug_flags::do_s_lacking_trace() {
                 let (_, umults) = bs.distinct_knots_and_mults();
                 eprintln!(
                     "LACKING bend-fail setpole exact_bs={} deg={deg} m1={:?} mn={:?} par={par:.6e} bf={:.6e} bl={:.6e}",
@@ -275,7 +275,7 @@ pub(in crate::shhealing) fn try_bending_pcurve(
             true
         }
         None => {
-            if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+            if crate::debug_flags::do_s_lacking_trace() {
                 eprintln!("LACKING bend-fail try_new_pcurve exact_bs={}", exact_bs as u8);
             }
             false
@@ -464,7 +464,7 @@ pub(in crate::shhealing) fn fix_lacking_one(
         }
     }
 
-    if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+    if crate::debug_flags::do_s_lacking_trace() {
         let deg2d = is_degenerated_2d(surf.as_ref(), p2d1, p2d2, 2.0 * tol, 10.0);
         let pa = surf.d0(p2d1.x(), p2d1.y());
         let pb = surf.d0(p2d2.x(), p2d2.y());
@@ -575,7 +575,7 @@ pub(in crate::shhealing) fn fix_lacking_one(
         done = true;
         // `ShapeExtend_WireData::Add(edge, n2)` (`cxx:3919`) inserts before
         // `n2` in WireData order (`ShapeExtend_WireData.cxx:259-281`).
-        if std::env::var("DOGS_LACKING_TRACE").is_ok() {
+        if crate::debug_flags::do_s_lacking_trace() {
             let mid = GpPnt2d::new(
                 0.5 * (p2d1.x() + p2d2.x()),
                 0.5 * (p2d1.y() + p2d2.y()),
@@ -691,7 +691,7 @@ pub(in crate::shhealing) fn fix_lacking_one(
         // `myTopoMode` is false here, see the `cxx:3745` / `cxx:3806` note above.
         let _ = fix_self_intersecting_edge(wire, face, n1, preci);
         let _ = fix_self_intersecting_edge(wire, face, n2, preci);
-        let _ = fix_intersecting_edges(wire, face, n2, preci, false);
+        let _ = fix_intersecting_edges(wire, face, n2, preci, false, None);
         done = true;
     }
 

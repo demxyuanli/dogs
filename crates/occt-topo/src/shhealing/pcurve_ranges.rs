@@ -5,7 +5,7 @@ use super::*;
 /// whole number of periods (a3n00 Edge 3 on the 169.646 cylinder face). Gated
 /// by `OCC_PCRANGE_TAG`.
 pub(crate) fn tag_rep_range_shift(who: &str, s: &TopoShape, first: f64, last: f64) {
-    if std::env::var_os("OCC_PCRANGE_TAG").is_none() {
+    if !crate::debug_flags::occ_pcrange_tag() {
         return;
     }
     const TWO_PI: f64 = std::f64::consts::TAU;
@@ -128,8 +128,8 @@ pub fn project_wire_pcurve_ranges(wire: &Wire, face: &Face, preci: f64) {
                 // Face 321: OCCT ends with V = 1.5707963267948823 from
                 // `FixAddPCurve`, the unreversed line keeps V = pi/2 and moves
                 // the face V-min across the pi/2 octant).
-                if need_rev && crate::debug_flags::value("PCREV_SKIP").is_none() {
-                    if crate::debug_flags::value("PCREV").is_some() {
+                if need_rev && !crate::debug_flags::pcrev_skip() {
+                    if crate::debug_flags::pcrev() {
                         if let Some((pc, _, _)) = curve_on_surface_oriented(&e, face, false) {
                             eprintln!(
                                 "PCREV edge={:p} id={} lin={} circ={} bsp={} cf={cf:.9} cl={cl:.9} -> ({first:.9},{last:.9})",
@@ -173,8 +173,9 @@ pub fn check_pcurves_xsalgo(wire: &Wire, face: &Face, preci: f64) {
         return;
     }
     let edges = edges_of_wire(wire);
+    let seams = super::wire_fix::seam_flags(&edges);
     for (i, e) in edges.iter().enumerate() {
-        let _ = edge_pcurve_check(e, face, preci, is_seam_use(&edges, i));
+        let _ = edge_pcurve_check(e, face, preci, seams[i]);
     }
 }
 
@@ -754,7 +755,7 @@ fn init2d(edge: &Edge, face: &Face, preci: f64) -> Option<(f64, f64, bool)> {
     // `None`, so the value itself has no further use.
     let (w1, d1) = project_cons(&pc, &surf, &pt1, cf, cl, preci)?;
     let (w2, d2) = project_cons(&pc, &surf, &pt2, cf, cl, preci)?;
-    if crate::debug_flags::value("PCINIT").is_some() {
+    if crate::debug_flags::pcinit() {
         let (a, b) = BRepTool::edge_parameters(edge);
         let e0 = cons_d0(pc.as_ref(), surf.as_ref(), cf);
         let e1 = cons_d0(pc.as_ref(), surf.as_ref(), cl);
@@ -844,7 +845,7 @@ fn init2d(edge: &Edge, face: &Face, preci: f64) -> Option<(f64, f64, bool)> {
     // `update_param2d`).
     let before = (first, last);
     rev |= update_param2d(pc.as_ref(), &mut first, &mut last);
-    if crate::debug_flags::value("PCINIT").is_some() {
+    if crate::debug_flags::pcinit() {
         eprintln!(
             "PCINIT2 id={} rev={rev} pre=({:.9},{:.9}) post=({first:.9},{last:.9})",
             edge.0.tshape.read().unwrap().id,
@@ -1055,7 +1056,7 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     }
     reg.set_pcurve_range(&tmp.0, face_key, p1, p2);
     reg.set_same_range(&tmp.0, false);
-    if crate::debug_flags::value("PCSET_BT").is_some() {
+    if crate::debug_flags::pcset_bt() {
         eprintln!(
             "PCCHK-PRE edge={:p} tmp_range={:?} 3d=({:.17e},{:.17e})",
             std::sync::Arc::as_ptr(&edge.0.tshape),
@@ -1067,7 +1068,7 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     let t = if to { Some(std::time::Instant::now()) } else { None };
     fix_same_parameter(&tmp, face);
     pcchk_time::add(&pcchk_time::T_FIXSP, t);
-    if std::env::var_os("DOGS_PCCHK_TRACE").is_some() {
+    if crate::debug_flags::do_s_pcchk_trace() {
         eprintln!(
             "PCCHK-TMP edge={:p} face={:p} tol={:.9e} same_range={} same_p={}",
             std::sync::Arc::as_ptr(&edge.0.tshape),
@@ -1077,7 +1078,7 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
             reg.same_parameter(&tmp)
         );
     }
-    if crate::debug_flags::value("PCSET_BT").is_some() {
+    if crate::debug_flags::pcset_bt() {
         eprintln!(
             "PCCHK-POST edge={:p} tmp_range={:?} same_range={} same_param={} tol={:.9e}",
             std::sync::Arc::as_ptr(&edge.0.tshape),
@@ -1178,7 +1179,7 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
     if let Some(v) = last_vertex(edge) {
         v.set_tolerance(BRepTool::vertex_tolerance(&v).max(tol));
     }
-    if std::env::var_os("DOGS_PCCHK_TRACE").is_some() {
+    if crate::debug_flags::do_s_pcchk_trace() {
         let pt = |v: Option<Vertex>| match v {
             Some(v) => {
                 let p = BRepTool::vertex_point(&v);

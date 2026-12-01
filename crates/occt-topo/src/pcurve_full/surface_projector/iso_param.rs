@@ -111,6 +111,108 @@ pub(crate) fn iso_bound_box(iso: &dyn Curve) -> occt_core::bnd::BndBox {
     )
 }
 
+/// `ShapeAnalysis_Surface`'s bound-iso members: `myIsoUF` / `myIsoUL` /
+/// `myIsoVF` / `myIsoVL` filled by `ComputeBoundIsos` (`cxx:612-623`) and
+/// memoized by `myIsos`, plus the matching `myBndUF` / `myBndUL` / `myBndVF` /
+/// `myBndVL` filled by `ComputeBoxes` (`cxx:1898-1922`) and memoized by
+/// `myIsoBoxes`.
+///
+/// `UIso` / `VIso` answer the cached handle when the parameter is exactly a
+/// bound (`cxx:627-640`, `:644-657`), so the seed isos of [`uv_from_iso`] go
+/// through [`IsoCache::u_iso`] / [`IsoCache::v_iso`] as well. OCCT keeps one
+/// such cache per `ShapeAnalysis_Surface`; the port keeps it in the caller's
+/// per-curve projector state (`newton_uv::ProjectorReuse`), which is the same
+/// lifetime (one surface for the whole projected curve).
+///
+/// `None` here is OCCT's null handle: for the port that is a surface kind whose
+/// iso curve is not ported (`Surface::u_iso_curve`'s default), not a
+/// `ComputeIso` exception, so [`uv_from_iso`] keeps skipping that one candidate
+/// instead of taking the `cxx:1543-1548` early return.
+pub(crate) struct IsoCache {
+    /// `myUF` / `myUL` / `myVF` / `myVL`, read by `ComputeBoundIsos`.
+    bounds: Option<(f64, f64, f64, f64)>,
+    /// `myIsoUF` / `myIsoUL` / `myIsoVF` / `myIsoVL` (`myIsos`).
+    isos: [Option<Arc<dyn Curve>>; 4],
+    isos_done: bool,
+    /// `myBndUF` / `myBndUL` / `myBndVF` / `myBndVL` (`myIsoBoxes`).
+    boxes: [Option<occt_core::bnd::BndBox>; 4],
+    boxes_done: bool,
+}
+
+impl Default for IsoCache {
+    fn default() -> Self {
+        Self {
+            bounds: None,
+            isos: [None, None, None, None],
+            isos_done: false,
+            boxes: [None, None, None, None],
+            boxes_done: false,
+        }
+    }
+}
+
+impl IsoCache {
+    /// `cxx:612-623` `ComputeBoundIsos`.
+    fn compute_isos(&mut self, s: &dyn Surface) {
+        if self.isos_done {
+            return;
+        }
+        self.isos_done = true;
+        let (uf, ul) = s.u_range();
+        let (vf, vl) = s.v_range();
+        self.bounds = Some((uf, ul, vf, vl));
+        self.isos = [
+            s.u_iso_curve(uf),
+            s.u_iso_curve(ul),
+            s.v_iso_curve(vf),
+            s.v_iso_curve(vl),
+        ];
+    }
+
+    /// `cxx:1898-1922` `ComputeBoxes`.
+    fn compute_boxes(&mut self, s: &dyn Surface) {
+        self.compute_isos(s);
+        if self.boxes_done {
+            return;
+        }
+        self.boxes_done = true;
+        for i in 0..4 {
+            if let Some(c) = &self.isos[i] {
+                self.boxes[i] = Some(iso_bound_box(c.as_ref()));
+            }
+        }
+    }
+
+    fn bound_values(&mut self, s: &dyn Surface) -> (f64, f64, f64, f64) {
+        self.compute_isos(s);
+        self.bounds.unwrap_or((0.0, 0.0, 0.0, 0.0))
+    }
+
+    /// `UIso(U)` (`cxx:627-640`): the cached bound handle when `U` is a bound.
+    fn u_iso(&mut self, s: &dyn Surface, u: f64) -> Option<Arc<dyn Curve>> {
+        let (uf, ul, _, _) = self.bound_values(s);
+        if u == uf {
+            return self.isos[0].clone();
+        }
+        if u == ul {
+            return self.isos[1].clone();
+        }
+        s.u_iso_curve(u)
+    }
+
+    /// `VIso(V)` (`cxx:644-657`): the cached bound handle when `V` is a bound.
+    fn v_iso(&mut self, s: &dyn Surface, v: f64) -> Option<Arc<dyn Curve>> {
+        let (_, _, vf, vl) = self.bound_values(s);
+        if v == vf {
+            return self.isos[2].clone();
+        }
+        if v == vl {
+            return self.isos[3].clone();
+        }
+        s.v_iso_curve(v)
+    }
+}
+
 /// Outputs of [`is_an_isoparametric`], the in-out reference parameters of
 /// `ShapeConstruct_ProjectCurveOnSurface::isAnIsoparametric`
 /// (`ShapeConstruct_ProjectCurveOnSurface.cxx:2461-2477`).
@@ -441,7 +543,21 @@ pub(crate) fn is_an_isoparametric(
 ///
 /// Returns `(theMin, U, V)`; `u` / `v` are the seeds, matching OCCT where
 /// `UU` / `VV` are in-out references and `theMin` is the returned residue.
-pub(crate) fn uv_from_iso(s: &dyn Surface, p: &GpPnt, preci: f64, u: f64, v: f64) -> (f64, f64, f64) {
+///
+/// `cache` is the `ShapeAnalysis_Surface` bound-iso state [`IsoCache`]: OCCT
+/// builds the four bound isos and their boxes once per surface
+/// (`cxx:1542` `ComputeBoxes()`), then rejects a bound candidate whose box is
+/// farther than the running minimum (`cxx:1608` `anIsoBox->Distance(aPBox) >
+/// theMin`). Both the iso handles and the boxes depend only on the surface, so
+/// reusing them across samples is bit-identical.
+pub(crate) fn uv_from_iso(
+    s: &dyn Surface,
+    p: &GpPnt,
+    preci: f64,
+    u: f64,
+    v: f64,
+    cache: &mut IsoCache,
+) -> (f64, f64, f64) {
     // `cxx:1528-1537`: the seed itself is the first candidate.
     let mut uu = u;
     let mut vv = v;
@@ -450,22 +566,26 @@ pub(crate) fn uv_from_iso(s: &dyn Surface, p: &GpPnt, preci: f64, u: f64, v: f64
         // `cxx:1539-1542` "c etait deja OK"
         return (min, uu, vv);
     }
+    // `cxx:1542` `ComputeBoxes()`.
+    cache.compute_boxes(s);
     // `cxx:1535-1538` reads `myUF` / `myUL` (the raw `Bounds`, not the
     // restricted window) and skips an infinite one (`cxx:1605`).
-    let (uf, ul) = s.u_range();
-    let (vf, vl) = s.v_range();
+    let (uf, ul, vf, vl) = cache.bound_values(s);
     let mut uv = true;
     for num in 0..6 {
         // `cxx:1563` `UV = (num < 3)`: an iso-U candidate fixes `par` to the U
         // of the iso and takes the projected parameter as V, and vice versa.
         uv = num < 3;
-        let (par, iso) = match num {
-            0 => (uf, s.u_iso_curve(uf)),
-            1 => (ul, s.u_iso_curve(ul)),
-            2 => (u, s.u_iso_curve(u)),
-            3 => (vf, s.v_iso_curve(vf)),
-            4 => (vl, s.v_iso_curve(vl)),
-            _ => (v, s.v_iso_curve(v)),
+        // `cxx:1563-1603`: candidates 0/1/2 are `UIso(myUF)` / `UIso(myUL)` /
+        // `UIso(U)`, 3/4/5 `VIso(myVF)` / `VIso(myVL)` / `VIso(V)`; only the
+        // four bound isos carry a `myBnd**` box.
+        let (par, iso, iso_box): (f64, Option<Arc<dyn Curve>>, Option<occt_core::bnd::BndBox>) = match num {
+            0 => (uf, cache.isos[0].clone(), cache.boxes[0]),
+            1 => (ul, cache.isos[1].clone(), cache.boxes[1]),
+            2 => (u, cache.u_iso(s, u), None),
+            3 => (vf, cache.isos[2].clone(), cache.boxes[2]),
+            4 => (vl, cache.isos[3].clone(), cache.boxes[3]),
+            _ => (v, cache.v_iso(s, v), None),
         };
         if occt_core::precision::Precision::is_infinite(par) {
             continue;
@@ -474,10 +594,16 @@ pub(crate) fn uv_from_iso(s: &dyn Surface, p: &GpPnt, preci: f64, u: f64, v: f64
         let Some(iso) = iso else {
             continue;
         };
+        // `cxx:1608-1611`: `aPBox` is the degenerate box of `P3d`, so its
+        // distance is the point-to-box distance.
+        if let Some(box_bnd) = iso_box {
+            if box_bnd.distance(p) > min {
+                continue;
+            }
+        }
         let (mut cf, mut cl) = (iso.first_parameter(), iso.last_parameter());
         restrict_bounds(&mut cf, &mut cl);
-        let dbg = crate::debug_flags::value("UVISO").is_some()
-            && (0.159..0.161).contains(&par);
+        let dbg = crate::debug_flags::uviso() && (0.159..0.161).contains(&par);
         let proj = project_on_curve_range(iso.as_ref(), p, preci, cf, cl);
         if dbg {
             match &proj {
@@ -511,7 +637,7 @@ pub(crate) fn uv_from_iso(s: &dyn Surface, p: &GpPnt, preci: f64, u: f64, v: f64
         prev_u = uu;
         prev_v = vv;
         for _ in 0..2 {
-            let iso = if uv { s.u_iso_curve(uu) } else { s.v_iso_curve(vv) };
+            let iso = if uv { cache.u_iso(s, uu) } else { cache.v_iso(s, vv) };
             if let Some(iso) = iso {
                 let (mut cf, mut cl) = (iso.first_parameter(), iso.last_parameter());
                 restrict_bounds(&mut cf, &mut cl);

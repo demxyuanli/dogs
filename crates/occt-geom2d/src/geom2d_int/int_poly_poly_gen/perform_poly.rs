@@ -44,6 +44,18 @@ impl Geom2dIntIntPolyPolyGen {
 
         let mut poly1 = Geom2dIntPolygon2d::new(c1, nbsamples_on_c1, d1, tol);
         let mut poly2 = Geom2dIntPolygon2d::new(c2, nbsamples_on_c2, d2, tol);
+        let zz_pp = std::env::var_os("ZZ_PP").is_some()
+            && (d1.first_parameter() - 1.928090194_f64).abs() < 1.0e-9
+            && (d2.first_parameter() - 0.809299141_f64).abs() < 1.0e-9;
+        if zz_pp {
+            eprintln!(
+                "ZZ_PPNEW iter={nb_iter} samples=({nbsamples_on_c1},{nbsamples_on_c2}) nb_pnt=({},{}) defl=({:.6e},{:.6e})",
+                poly1.nb_pnt_in(),
+                poly2.nb_pnt_in(),
+                poly1.deflection_over_estimation(),
+                poly2.deflection_over_estimation()
+            );
+        }
 
         if (poly1.deflection_over_estimation() > tol_conf)
             && (poly2.deflection_over_estimation() > tol_conf)
@@ -72,6 +84,36 @@ impl Geom2dIntIntPolyPolyGen {
         }
         if poly2.deflection_over_estimation() < tol_conf {
             poly2.set_deflection_over_estimation(tol_conf);
+        }
+        if zz_pp {
+            eprintln!(
+                "ZZ_PPBOX nb_pnt=({},{}) defl=({:.6e},{:.6e}) box1={:?} box2={:?}",
+                poly1.nb_pnt_in(),
+                poly2.nb_pnt_in(),
+                poly1.deflection_over_estimation(),
+                poly2.deflection_over_estimation(),
+                poly1.bounding().get(),
+                poly2.bounding().get()
+            );
+            for (tag, poly) in [("P1", &poly1), ("P2", &poly2)] {
+                let nb = poly.nb_segments();
+                for k in 1..=nb {
+                    let (mut a, mut b) = (
+                        occt_core::gp::GpPnt2d::new(0.0, 0.0),
+                        occt_core::gp::GpPnt2d::new(0.0, 0.0),
+                    );
+                    poly.segment(k, &mut a, &mut b);
+                    eprintln!(
+                        "ZZ_PPV {tag} seg={k} A=({:.17},{:.17}) B=({:.17},{:.17}) par=({:.17},{:.17})",
+                        a.x(),
+                        a.y(),
+                        b.x(),
+                        b.y(),
+                        poly.approx_param_on_curve(k, 0.0),
+                        poly.approx_param_on_curve(k, 1.0)
+                    );
+                }
+            }
         }
 
         // for case when a few polygon points were replaced by line

@@ -50,10 +50,25 @@ pub struct ActorWrite {
     geom_rep_context: RwLock<Option<(u64, Arc<GeomItem>)>>,
     /// SDR entity drafts produced during Transfer (GetRootsForPart stand-in).
     part_roots: RwLock<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
+    /// The root `PRODUCT_DEFINITION` of the transfer: `SDRTool.SDRValue()`'s
+    /// `Definition().PropertyDefinition().Definition().ProductDefinition()`
+    /// (`STEPControl_ActorWrite.cxx:634-640`, `STEPConstruct_Assembly.cxx:88-92`).
+    /// Root-level components relate their NAUO to it; nested ones use
+    /// [`ActorWrite::parent_pd_stack`]. The PD (not the SDR) is kept so the SDR
+    /// item stays uniquely owned and its used representation can be bound in
+    /// place after the transfer (`SDR0->SetUsedRepresentation`, `cxx:1823`).
+    root_pd: RwLock<Option<Arc<GeomItem>>>,
     /// `myShapeProcParams` (`Transfer_ActorOfFinderProcess.hxx:105`).
     shape_proc_params: RwLock<ShapeFixParameterMap>,
     /// `myShapeProcFlags` — operation names + set flag.
     shape_proc_flags: RwLock<(Vec<String>, bool)>,
+    /// `STEPConstruct_Assembly::MakeRelationship` (`cxx:86-143`): the NAUO of a
+    /// component relates `SDR0->Definition().PropertyDefinition()->Definition()
+    /// ->ProductDefinition()` (the parent product) to the component's own PD.
+    /// `TransferSubShape` threads `SDR0` through the recursion, so the writer
+    /// keeps the parent PD of each nesting level on a stack: the entry pushed
+    /// while a component is transferred is the PD its own children relate to.
+    parent_pd_stack: RwLock<Vec<Arc<GeomItem>>>,
 }
 
 impl Default for ActorWrite {
@@ -86,8 +101,10 @@ impl ActorWrite {
             default_axis: RwLock::new(None),
             geom_rep_context: RwLock::new(None),
             part_roots: RwLock::new(Vec::new()),
+            root_pd: RwLock::new(None),
             shape_proc_params: RwLock::new(ShapeFixParameterMap::new()),
             shape_proc_flags: RwLock::new((Vec::new(), false)),
+            parent_pd_stack: RwLock::new(Vec::new()),
         };
         a.set_shape_fix_parameters_de(
             &ShapeFixParameters::step_reader(),
@@ -106,6 +123,34 @@ impl ActorWrite {
             .read()
             .map(|m| m.clone())
             .unwrap_or_default()
+    }
+
+    /// Push the PD a component's children relate to (`SDR0`'s product
+    /// definition, see [`ActorWrite::parent_pd_stack`]).
+    pub(crate) fn push_parent_pd(&self, pd: Arc<GeomItem>) {
+        if let Ok(mut stack) = self.parent_pd_stack.write() {
+            stack.push(pd);
+        }
+    }
+
+    pub(crate) fn pop_parent_pd(&self) {
+        if let Ok(mut stack) = self.parent_pd_stack.write() {
+            stack.pop();
+        }
+    }
+
+    /// The `PRODUCT_DEFINITION` of the SDR0 currently being transferred, i.e.
+    /// the NAUO's `relating_product_definition` (`STEPConstruct_Assembly.cxx:88-92`).
+    pub(crate) fn current_parent_pd(&self) -> Option<Arc<GeomItem>> {
+        self.parent_pd_stack
+            .read()
+            .ok()
+            .and_then(|s| s.last().cloned())
+    }
+
+    /// Root product of the transfer, the parent of every level-1 component.
+    pub(crate) fn root_pd(&self) -> Option<Arc<GeomItem>> {
+        self.root_pd.read().ok().and_then(|s| s.clone())
     }
 
     /// `SetShapeFixParameters(ParameterMap)` (`Transfer_ActorOfFinderProcess.cxx:83-87`).
@@ -390,13 +435,12 @@ impl ActorWrite {
         let ac_item = apd_items.first().cloned();
         let apd_item = apd_items.get(1).cloned().or_else(|| apd_items.last().cloned());
 
-        // Transfer geometry first so SDR can reference the ShapeRepresentation.
-        let resbind = self.transfer_shape(start.clone(), 0, fp, &factors, None, true);
-        let shape_rep = resbind
-            .as_ref()
-            .and_then(|b| helpers::shape_representation_from_binder(b));
-
-        // MakeSDR draft graph; `app_ctx=1` / `shape_repr=0` are external remap keys.
+        // `MakeSDR` runs *before* the transfer (`cxx:634-640`), so the assembly
+        // links built inside `TransferCompound` have the root product definition
+        // to relate to (`SDR0` in `MakeRelationship`, `cxx:86-143`). The used
+        // representation is bound afterwards, like `SDR0->SetUsedRepresentation`
+        // in `TransferCompound` (`cxx:1823`).
+        // `app_ctx=1` / `shape_repr=0` are the external remap keys.
         let mut part = Part::new();
         let product_name = self.context.read().unwrap().get_product_name();
         part.make_sdr(0, &product_name, 1, params.write_schema);
@@ -404,12 +448,32 @@ impl ActorWrite {
         if let Some(ac) = &ac_item {
             external.insert(1usize, ac.clone());
         }
-        if let Some(sr) = &shape_rep {
-            external.insert(0usize, sr.clone());
+        let mut part_items = helpers::part_drafts_to_geom_items(&part.drafts, &external);
+        let sdr_index = part.sdr_value();
+        let root_pd = sdr_index
+            .and_then(|i| part_items.get(i - 1))
+            .and_then(helpers::product_definition_of_sdr);
+        if let Ok(mut slot) = self.root_pd.write() {
+            *slot = root_pd;
         }
-        let part_items = helpers::part_drafts_to_geom_items(&part.drafts, &external);
-        let sdr_item = part
-            .sdr_value()
+
+        let resbind = self.transfer_shape(start.clone(), 0, fp, &factors, None, true);
+        let shape_rep = resbind
+            .as_ref()
+            .and_then(|b| helpers::shape_representation_from_binder(b));
+
+        // `SDR0->SetUsedRepresentation(shapeRep)` (`cxx:1823`): args are
+        // `(definition, used_representation)`, so the second ref is the SR.
+        if let (Some(sr), Some(i)) = (&shape_rep, sdr_index) {
+            if let Some(item) = part_items.get_mut(i - 1) {
+                if let Some(patch) = Arc::get_mut(item) {
+                    if patch.refs.len() > 1 {
+                        patch.refs[1] = sr.clone();
+                    }
+                }
+            }
+        }
+        let sdr_item = sdr_index
             .and_then(|i| part_items.get(i - 1).cloned())
             .unwrap_or_else(|| Arc::new(GeomItem::new("SHAPE_DEFINITION_REPRESENTATION")));
         let prpc_item = part

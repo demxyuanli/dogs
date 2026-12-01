@@ -64,13 +64,16 @@ impl<'a> Resolver<'a> {
                 "MAPPED_ITEM #{target_ref}: case not recognized, location ignored"
             ));
         } else if mk.transformation().form() != occt_core::gp::TrsfForm::Identity {
-            // `cxx:156` Transform: OCCT uses `shape.Move(TopLoc_Location(Trsf))`.
-            // This port's geometry registry is location-blind, so bake via
-            // `transformed_copy` (same as prior MappedItem path).
-            match occt_topo::shape_ops::transformed_copy(&mapped, mk.transformation()) {
-                Ok(copy) => mapped = copy,
-                Err(e) => self.warn(format!("MAPPED_ITEM: transform failed: {e}")),
-            }
+            // `cxx:156` Transform: `shape.Move(TopLoc_Location(Trsf))`. Keeping the
+            // transform as a location (instead of baking it into new geometry) is
+            // what lets a later writer recognise the repeated instance: the
+            // unlocated `TShape` is the identity key (STEPControl_ActorWrite
+            // `TransferSubShape`, `cxx:1894-2071`). Geometry access applies the
+            // location in `BRepTool::*_world` (`BRep_Tool::Surface(F)`,
+            // `BRep_Tool.cxx:123-140`).
+            mapped.move_location(&occt_core::toploc::TopLocLocation::from_transformation(
+                &mk.transformation(),
+            ));
         }
         Ok(mapped)
     }
@@ -153,14 +156,16 @@ impl<'a> Resolver<'a> {
             vxdir: targ.vxdir,
             vydir: targ.vydir,
         };
-        let mut t_orig = occt_core::gp::GpTrsf::identity();
-        t_orig.set_transformation(&ax3_orig);
-        let mut t_targ = occt_core::gp::GpTrsf::identity();
-        t_targ.set_transformation(&ax3_targ);
-        let inv_targ = t_targ
-            .inverted()
-            .unwrap_or_else(|_| occt_core::gp::GpTrsf::identity());
-        t_orig.multiplied(&inv_targ)
+        // One call, not `world->orig` times an inverted `world->targ`: OCCT
+        // evaluates `matrix = Rows(ToA2) * gp_Mat(cols of FromA1)` as a single
+        // product (`gp_Trsf.cxx:172-193`), while inverting the target frame first
+        // multiplies in a different order and shifts the matrix by a few ulps.
+        // On Honda that leaks into a product placement's X direction, whose Y is
+        // a cancellation of two ~0.16 terms, so 3 ulps there become 2e-16 and
+        // flip the discrete `floor(V/(PI/4))` selection in `BndLib::Add(gp_Torus)`.
+        let mut t = occt_core::gp::GpTrsf::identity();
+        t.set_transformation_from_to(&ax3_targ, &ax3_orig);
+        t
     }
 
 }

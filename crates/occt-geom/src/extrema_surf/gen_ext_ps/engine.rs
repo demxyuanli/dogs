@@ -801,6 +801,7 @@ impl<'a> ExtremaGenExtPs<'a> {
         } else {
             // cxx:1113-1150 - the tree algorithm.
             self.build_tree();
+            let gdbg = std::env::var_os("GEXT_DBG").is_some();
 
             if self.flag == ExtremaExtFlag::Min || self.flag == ExtremaExtFlag::MinMax {
                 let idx = self.select_sphere(p, true);
@@ -811,7 +812,41 @@ impl<'a> ExtremaGenExtPs<'a> {
                 let mut params = ExtremaPOnSurfParams::new(u, v, s.d0(u, v));
                 params.set_sqr_distance(p.square_distance(&params.value()));
                 params.set_indices(nu, nv);
+                if gdbg {
+                    let up = self.u_params.as_ref().unwrap();
+                    eprintln!(
+                        "GEXT grid us={} vs={} u0={:.17} u1={:.17} v0={:.17} v1={:.17}",
+                        self.usample,
+                        self.vsample,
+                        up[0],
+                        up[1],
+                        self.v_params.as_ref().unwrap()[0],
+                        self.v_params.as_ref().unwrap()[1]
+                    );
+                    eprintln!(
+                        "GEXT seed idx={} ({},{}) uv=({:.17},{:.17}) sqr={:.9e}",
+                        idx,
+                        nu,
+                        nv,
+                        u,
+                        v,
+                        params.sqr_distance()
+                    );
+                }
                 self.find_solution(p, &params);
+                if gdbg {
+                    let n = self.f.nb_ext();
+                    eprintln!("GEXT nb_ext={n}");
+                    for k in 1..=n {
+                        let (u, v) = self.f.point(k).parameter();
+                        eprintln!(
+                            "GEXT sol{k} uv=({:.17},{:.17}) sqr={:.9e}",
+                            u,
+                            v,
+                            self.f.square_distance(k)
+                        );
+                    }
+                }
             }
             if self.flag == ExtremaExtFlag::Max || self.flag == ExtremaExtFlag::MinMax {
                 let idx = self.select_sphere(p, false);

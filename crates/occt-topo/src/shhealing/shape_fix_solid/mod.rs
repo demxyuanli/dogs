@@ -198,7 +198,7 @@ impl ShapeFixSolid {
                     status = true;
                     self.status |= SHAPEEXTEND_DONE1;
                 }
-                if std::env::var_os("RECORD_PHASE").is_some() {
+                if crate::debug_flags::record_phase() {
                     eprintln!(
                         "PHASE solid-shellfix faces={} {:.3}s",
                         explorer_shapes(&sh, ShapeType::Face).len(),
@@ -219,7 +219,7 @@ impl ShapeFixSolid {
         }
 
         if nb_shells == 1 {
-            if std::env::var_os("RECORD_PHASE").is_some() {
+            if crate::debug_flags::record_phase() {
                 eprintln!("PHASE solid-arm one-shell");
             }
             // `cxx:520-575` via [`fix_solid_from_one_shell`].
@@ -245,7 +245,7 @@ impl ShapeFixSolid {
             self.solid = Some(self.context.apply(&tmp_shape));
         } else {
             // `cxx:577-640`: only set mySolid when CreateSolids succeeds.
-            if std::env::var_os("RECORD_PHASE").is_some() {
+            if crate::debug_flags::record_phase() {
                 eprintln!("PHASE solid-arm multi-shell nb={nb_shells}");
             }
             let a_res_shape = self.context.apply(&my_shape);

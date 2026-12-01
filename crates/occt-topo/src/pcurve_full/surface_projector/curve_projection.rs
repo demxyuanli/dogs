@@ -360,8 +360,11 @@ fn project_curve_on_surface_inner(
     // `ShapeAnalysis_Surface::myExtPS` (`ShapeAnalysis_Surface.cxx:1350-1358`):
     // one `Extrema_ExtPS` for the whole surface, initialized once, so
     // `Extrema_GenExtPS::BuildGrid`'s `myInit` grid (`cxx:531-536`) is built
-    // once per projected curve instead of once per sample.
-    let mut ext_grid: Option<occt_geom::extrema_surf::ExtPs<'_>> = None;
+    // once per projected curve instead of once per sample. The same state
+    // carries `myIsoUF`..`myBndVL` (`cxx:612-623`, `:1898-1922`), the four
+    // bound isos and their boxes that `UVFromIso` rebuilds per sample
+    // otherwise (`cxx:1542`).
+    let mut state = ProjectorReuse::default();
     for ii in 1..=n {
         // `cxx:1313`: the sample order may be reversed.
         let pnt_index = if change_cycle_val { n - ii + 1 } else { ii };
@@ -401,7 +404,7 @@ fn project_curve_on_surface_inner(
                         &p3d,
                         preci,
                         occt_core::precision::CONFUSION + 1000.0 * gap,
-                        &mut ext_grid,
+                        &mut state,
                     );
                     p2d = q;
                     gap = g;
@@ -442,7 +445,7 @@ fn project_curve_on_surface_inner(
                         &p3d,
                         preci,
                         occt_core::precision::CONFUSION + gap,
-                        &mut ext_grid,
+                        &mut state,
                     );
                     p2d = q;
                     gap = g;
@@ -452,7 +455,7 @@ fn project_curve_on_surface_inner(
                     }
                 }
                 None => {
-                    let (q, g) = value_of_uv_with_gap_reuse(surf, &p3d, preci, &mut ext_grid);
+                    let (q, g) = value_of_uv_with_gap_reuse(surf, &p3d, preci, &mut state);
                     p2d = q;
                     gap = g;
                 }
@@ -465,7 +468,7 @@ fn project_curve_on_surface_inner(
                 &p3d,
                 preci,
                 occt_core::precision::CONFUSION + 1000.0 * gap,
-                &mut ext_grid,
+                &mut state,
             );
             p2d = q;
             gap = g;

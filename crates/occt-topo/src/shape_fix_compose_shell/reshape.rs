@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::abs::{Orientation, ShapeType};
 use crate::builder::TopoBuilder;
 use crate::brep_tool::BRepTool;
+use occt_core::gp::GpPnt;
 pub use crate::shape_empty_copied::{empty_copied_edge, empty_copied_face};
 use crate::shape_empty_copied::{copy_edge_geom, copy_face_geom};
 use crate::shape::{Edge, TopoShape, Vertex};
@@ -567,10 +568,16 @@ impl SharedReShape {
     /// A vertex that is not yet recorded is empty-copied and `Replace`d. A
     /// recorded vertex is `Apply`'d and `UpdateVertex`'d in place.
     pub fn copy_vertex(&mut self, vertex: &TopoShape, tol: f64) {
+        let point = BRepTool::vertex_point(&Vertex(vertex.clone()));
+        self.copy_vertex_at(vertex, &point, tol);
+    }
+
+    /// `BRepTools_ReShape::CopyVertex(V, newPos, tol)`
+    /// (`BRepTools_ReShape.cxx:620-638`).
+    pub fn copy_vertex_at(&mut self, vertex: &TopoShape, point: &GpPnt, tol: f64) {
         if !vertex.is_vertex() {
             return;
         }
-        let point = BRepTool::vertex_point(&Vertex(vertex.clone()));
         let new_tol = if tol > 0.0 {
             tol
         } else {
@@ -582,13 +589,17 @@ impl SharedReShape {
                 return;
             }
             let copy = Vertex(applied);
-            copy.set_point(point);
-            copy.set_tolerance(new_tol);
+            copy.set_point(point.clone());
+            // `BRep_Builder::UpdateVertex` -> `BRep_TVertex::UpdateTolerance`
+            // raises only (`BRep_TVertex.hxx: if (T > myTolerance) ...`).
+            copy.set_tolerance(BRepTool::vertex_tolerance(&copy).max(new_tol));
             return;
         }
-        let mut copy = TopoBuilder::new().make_vertex(point, new_tol);
+        let mut copy =
+            TopoBuilder::new().make_vertex(point.clone(), BRepTool::vertex_tolerance(&Vertex(vertex.clone())));
         copy.0.set_orientation(vertex.orientation());
         copy.0.set_location(vertex.location());
+        copy.set_tolerance(BRepTool::vertex_tolerance(&copy).max(new_tol));
         self.replace(vertex, &copy.0);
     }
 }

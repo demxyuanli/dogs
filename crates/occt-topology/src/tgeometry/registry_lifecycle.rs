@@ -7,7 +7,7 @@ impl GeometryRegistry {
     pub fn clear_shape(&self, s: &TopoShape) {
         let k = key(s);
 
-        if crate::debug_flags::value("PCSET_BT").is_some() {
+        if crate::debug_flags::pcset_bt() {
             let ts = s.tshape.read().unwrap();
             if let Some(p) = ts.edge_pcurves() {
                 if !p.curves.keys().next().is_none() {

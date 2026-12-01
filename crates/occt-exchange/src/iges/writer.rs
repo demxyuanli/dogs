@@ -228,6 +228,44 @@ impl IgesWriter {
         self.group_or_single(refs)
     }
 
+    /// `BRepToIGES_BRSolid::TransferCompound` (`BRepToIGES_BRSolid.cxx:245-425`).
+    /// The explorers run over the whole subtree in a fixed type order - every
+    /// solid, then the shells that are not inside a solid, then the faces that
+    /// are not inside a shell, and so on - and everything lands in one group, so
+    /// a compound is a single root and not one root per child.
+    fn emit_compound(&mut self, shape: &TopoShape) {
+        let mut refs: Vec<usize> = Vec::new();
+        for s in occt_topo::topo_tools::explorer_shapes(shape, ShapeType::Solid) {
+            if let Some(r) = self.emit_solid(&Solid(s)) {
+                refs.push(r);
+            }
+        }
+        for sh in occt_topo::topo_tools::explorer_shapes_avoiding(
+            shape,
+            ShapeType::Shell,
+            ShapeType::Solid,
+        ) {
+            if let Some(r) = self.emit_shell(&Shell(sh)) {
+                refs.push(r);
+            }
+        }
+        for f in occt_topo::topo_tools::explorer_shapes_avoiding(
+            shape,
+            ShapeType::Face,
+            ShapeType::Shell,
+        ) {
+            if let Some(r) = self.emit_face(&Face(f)) {
+                refs.push(r);
+            }
+        }
+        // UNPORTED: the isolated wires / edges / vertices arms
+        // (`BRepToIGES_BRSolid.cxx:348-400`) have no `BRepToIGES_BRWire`
+        // counterpart in this writer yet.
+        if let Some(r) = self.group_or_single(refs) {
+            self.roots.push(r);
+        }
+    }
+
     pub(super) fn note_max_coord(&mut self, shape: &TopoShape) {
         // `BRepBndLib::Add` then skip a void or open box
         // (`IGESControl_Writer.cxx:181-189`).
@@ -311,17 +349,7 @@ impl IgesWriter {
         }
         match shape.shape_type() {
             ShapeType::Compound => {
-                let kids: Vec<TopoShape> = shape
-                    .tshape
-                    .read()
-                    .unwrap()
-                    .children
-                    .clone();
-                for k in kids {
-                    // Children contribute entities; Resolution is computed once
-                    // on the compound (`AddShape` sees the whole shape).
-                    self.emit_shape_with_resolution(&k, false);
-                }
+                self.emit_compound(shape);
             }
             ShapeType::Solid => {
                 if let Some(r) = self.emit_solid(&Solid(shape.clone())) {

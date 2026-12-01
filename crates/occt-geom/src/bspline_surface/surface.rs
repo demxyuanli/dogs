@@ -222,7 +222,16 @@ impl Surface for GeomBSplineSurface {
         self.v_periodic
     }
 
+    /// `Geom_BSplineSurface::IsUClosed` (`Geom_BSplineSurface_1.cxx:1350-1366`):
+    /// a surface periodic in U is closed, otherwise the two u-iso curves at
+    /// the first and last parameter must be equal (`IsEqual`, i.e. every pole
+    /// within `Precision::Confusion()`, knots, degree and weights equal).
+    /// The iso curves share the v knots, degree and weights, so the pole rows
+    /// alone decide.
     fn is_u_closed(&self) -> bool {
+        if self.u_periodic {
+            return true;
+        }
         let nu = self.poles.len();
         if nu < 2 {
             return false;
@@ -237,14 +246,20 @@ impl Surface for GeomBSplineSurface {
             .all(|(p, q)| p.square_distance(q) <= 1e-14)
     }
 
+    /// `Geom_BSplineSurface::IsVClosed` (`Geom_BSplineSurface_1.cxx:1372-1390`):
+    /// periodic in V, or the two v-iso curves at the first and last parameter
+    /// are equal.
     fn is_v_closed(&self) -> bool {
+        if self.v_periodic {
+            return true;
+        }
         if self.poles.is_empty() || self.poles[0].len() < 2 {
             return false;
         }
         let nv = self.poles[0].len();
-        self.poles.iter().all(|row| {
-            row.len() == nv && row[0].square_distance(&row[nv - 1]) <= 1e-14
-        })
+        self.poles
+            .iter()
+            .all(|row| row.len() == nv && row[0].square_distance(&row[nv - 1]) <= 1e-14)
     }
 
     fn u_iso_curve(&self, u: f64) -> Option<Arc<dyn Curve>> {

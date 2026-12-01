@@ -74,6 +74,24 @@ impl<'a> Resolver<'a> {
             v2.0.set_orientation(Orientation::Reversed);
         }
         add(PhaseKind::EdgeVert, t_vert);
+        if std::env::var_os("ZZ_EBIND").is_some() {
+            let q1 = GeometryRegistry::global().vertex_point(&v1.0);
+            let q2 = GeometryRegistry::global().vertex_point(&v2.0);
+            eprintln!(
+                "EBIND ec={} first={} last={} ts1={} ts2={} p1={:.12},{:.12},{:.12} p2={:.12},{:.12},{:.12}",
+                id,
+                first_ref,
+                last_ref,
+                Arc::as_ptr(&v1.0.tshape) as usize,
+                Arc::as_ptr(&v2.0.tshape) as usize,
+                q1.x(),
+                q1.y(),
+                q1.z(),
+                q2.x(),
+                q2.y(),
+                q2.z()
+            );
+        }
 
         // `cxx:333-353`: Pcurve-only / SurfaceCurve unwrap / bare 3D curve.
         let t_curve = phase.then(std::time::Instant::now);
