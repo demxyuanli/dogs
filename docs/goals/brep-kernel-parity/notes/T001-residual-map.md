@@ -651,16 +651,42 @@ the OCCT side against `CYLINDRICAL_SURFACE@LINE + TOROIDAL_SURFACE@LINE` on the
 port side.
 
 `SPL1/2` is diagnostic: a degree-1 two-pole B-spline is exactly what
+`ShapeConstruct_ProjectCurveOnSurface::getLine` returns on its non-unit-speed arm
+(`ShapeConstruct_ProjectCurveOnSurface.cxx:1088-1101`; the exact-line arm is
+`cxx:1079-1086`), and it is also what
 `Geom2dConvert::CurveToBSplineCurve` returns for a `Geom2d_TrimmedCurve` over a
-line, and `TopoDSToStep_MakeStepFace.cxx:381-385` converts every trimmed or Bezier
-pcurve that way. The port mirrors that branch
-(`geom_to_step/convert_units.rs:35-39`, `prepare_pcurve_for_step`), so the writer
-is once again excluded: whether a `SPL1/2`, a `LINE` or a `SPL3/25` reaches the
-file is decided by what the *shape* stores as the pcurve, and both sides store a
-different one of those three forms for the same straight pcurve. All 19 edges are
-0 STRUCT / 0 REAL and the 3D geometry is identical, so nothing is patched; the
-open question is which read-side pass leaves the port with a plain `Geom2d_Line`
-where OCCT keeps a trimmed line, and the reverse.
+line, which `TopoDSToStep_MakeStepFace.cxx:381-385` applies to every trimmed or
+Bezier pcurve. The port mirrors both
+(`pcurve_full/projection_cache/line_pcurve.rs:318-341` and
+`geom_to_step/convert_units.rs:35-39`), so the writer is excluded: whether a
+`SPL1/2`, a `LINE` or a `SPL3/25` reaches the file is decided by what the *shape*
+stores as the pcurve.
+
+What the shape stores is decided here, because **the source holds no pcurves at
+all** - `data/occ/T0M.stp` has `PCURVE 0`, `SURFACE_CURVE 0`, `SEAM_CURVE 0`
+against 4067 `EDGE_CURVE`s. Every one of the 8728 pcurves in the written files was
+*computed* during read by both sides, so the divergence is in the projection path,
+not in pcurve transfer.
+
+And the class totals are conserved, which pins it as a numerical tie rather than a
+missing arm:
+
+| `T0M` `rt-step` pcurve class | OCCT | port |
+|---|---|---|
+| `deg=1 / 2-pole` (2D) - the `getLine` non-unit-speed arm | 1019 | **1019** |
+| `LINE` (2D) - the `getLine` exact-line arm | 5278 | 5279 |
+| `B_SPLINE_CURVE_WITH_KNOTS` (2D) `deg=3 n=25` | 801 | 799 |
+| `..`, `deg=3 n=47` | 95 | 96 |
+
+The net delta is exactly zero: two pcurves move from `SPL3/25` into one `LINE`
+and one `SPL3/47`. The 19 differing edges are therefore pairwise *swaps* between
+the four representations of the same straight pcurve - one bound loses `SPL1/2`
+where its partner gains `SPL3/25`, and a different edge does the reverse. Both
+sides carry every arm; the verdicts flip on 19 of 8728 pcurves because the
+`getLine` acceptance tests are knife-edge on the projected parameters (the same
+class of tie already documented at `line_pcurve.rs:53-71`). All 19 edges are
+0 STRUCT / 0 REAL and the 3D geometry is identical, so nothing is patched: the
+four forms are geometrically equivalent descriptions of one straight pcurve.
 
 The 21-pole synthesised-curve branch (`topo_to_step/make_step_edge.rs:237-282`,
 the port of `TopoDSToStep_MakeStepEdge.cxx:274-308`) is excluded as the source of
