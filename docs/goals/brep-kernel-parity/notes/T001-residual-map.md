@@ -431,9 +431,32 @@ and `ITEM_DEFINED_TRANSFORMATION` are 186 each in both files,
 had keyed on the type name at line start, which misses the members of a complex
 instance body.
 
-`CARTESIAN_POINT` (+44) and `B_SPLINE_CURVE_WITH_KNOTS`/`B_SPLINE_SURFACE_WITH_KNOTS`
-(port -16 / -6) still differ; counting those needs a record-aware parser because
-OCCT wraps complex instances across lines, so they are not yet attributed.
+A record-aware pass over both `rt-step` files (statements split on `;`, so the
+line wrapping no longer matters) shows exactly three entity types differ, and
+nothing else:
+
+| entity | OCCT | port | delta |
+|---|---|---|---|
+| `CARTESIAN_POINT` | 525126 | 525170 | +44 |
+| `B_SPLINE_CURVE_WITH_KNOTS` | 19692 | 19676 | -16 |
+| `B_SPLINE_SURFACE_WITH_KNOTS` | 2204 | 2198 | -6 |
+
+No orphaned points: every `CARTESIAN_POINT` in both files is referenced at least
+once (unreferenced = 0 on both), so the `+44` is not a leaked/recycled point.
+Attributing the points by consumer:
+
+| consumer | OCCT | port | delta |
+|---|---|---|---|
+| `VERTEX_POINT` locations | 13655 | 13655 | 0 |
+| spline curve control points | 360879 | 360543 | -336 |
+| spline surface control points | 69598 | 69204 | -394 |
+| everything else | 80994 | 81768 | +774 |
+
+So the two spline families each carry *fewer* control points in the port while
+the non-spline consumers carry 774 more: this is not a leak and not a dedup
+difference (those move one way). It needs the per-entity control-point
+distribution (poles per curve, rows x cols per surface, and which face-bound edge
+each curve belongs to) before any cause can be claimed.
 
 ### Honda reader-side: the assembly tree is flattened on written files
 
