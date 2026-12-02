@@ -544,6 +544,61 @@ optional whitespace run and `(` matches both simple instances (`#5=LINE(...)`) a
 the sub-members of a complex instance body, and is not contaminated
 (`B_SPLINE_CURVE_WITH_KNOTS(` does not contain `LINE(`).
 
+### Orphan census: identical on both sides, and the `#N` scan must strip strings
+
+An earlier note booked "the writer leaves one unreferenced `CARTESIAN_POINT`
+(`#703440`) that nothing recycles". That was wrong on both counts; the item is
+closed.
+
+The first mistake was the reference scan: `#(\d+)` also matches inside a STEP name
+string. `Cube.occ.rt-step.step` carries `REPRESENTATION_CONTEXT('Context #1', …)`,
+so the `#1` occupying the `APPLICATION_PROTOCOL_DEFINITION` id looked referenced
+when it is not. Strip `'[^']*'` before counting occurrences; an id whose
+occurrence count is 1 is defined but never referenced.
+
+With that method the Honda written files agree exactly:
+
+| orphan type | OCCT | port |
+|---|---|---|
+| `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` | 186 | 186 |
+| `SHAPE_DEFINITION_REPRESENTATION` | 158 | 158 |
+| `PRODUCT_RELATED_PRODUCT_CATEGORY` | 158 | 158 |
+| `APPLICATION_PROTOCOL_DEFINITION` | 1 | 1 |
+| total | 503 | 503 |
+
+So both writers leave the same 503 AP214 framework entities unreferenced — that is
+normal for an AP214 file, since `SHAPE_DEFINITION_REPRESENTATION`,
+`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION`, `PRODUCT_RELATED_PRODUCT_CATEGORY` and the
+protocol definition are roots that nothing points at. OCCT does not "recycle" them
+either, so there is no missing dedup step to port. The remaining Honda entity-count
+difference (+44 `CARTESIAN_POINT`) is the separate ungraded cell already booked
+against one curve written with 69 poles instead of 25.
+
+### `APPLICATION_PROTOCOL_DEFINITION`: the two labels were swapped
+
+`STEPConstruct_ContextTool::AddAPD` (`STEPConstruct_ContextTool.cxx:127-132`, the
+AP214 / schema 4 arm) sets year 2000, then `status = "international standard"`,
+then `application_interpreted_model_schema_name = "automotive_design"`.
+`application_protocol_definition` is an `application_context_element` subtype in
+ISO 10303-41, so it writes `name`, `status`, then the schema name — every seed file
+in `data/` spells it `('international standard','automotive_design',…)`.
+
+The port emitted the reverse, `('automotive_design','international standard',…)`,
+from two places:
+
+1. `ContextTool::add_apd` (`construct/context_tool.rs`) pushed
+   `[schema_name, status, year, ac]`. This is the arm the STEP writer actually
+   reaches, via `actor_write/mod.rs:451`. Its `init_from_records` read the same
+   reversed positions back, so the round trip was self-consistent and hid the bug.
+2. `write_context/context.rs::emit_apd` hard-coded the reversed literal.
+
+Both now emit and read `status` first. Verified on the `l0`/`l1`/`l2`/`iges`/`brep`/
+`occ` rungs: the written `APPLICATION_PROTOCOL_DEFINITION` is character-for-character
+`('international standard','automotive_design',2000,#N)` on every model, and the
+graded totals are unchanged (35 / 28 / 42 / 14 / 84 / 56 records, 0 STRUCT and
+0 REAL everywhere except the two parked `acs10` IGES structural cells). The attribute
+is ungraded, so this is a spec-conformance fix, not a cell change.
+
 ### Small/medium sweep after the `CheckRational` fix (2026-12-03, release)
 
 With the corrected method, four of the small and medium `rt-step` pairs in

@@ -1214,12 +1214,18 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
     }
 
     /// `STEPConstruct_ContextTool::AddAPD` AP214 (schema 4) — once per model.
+    /// `STEPConstruct_ContextTool.cxx:127-132` sets, in EXPRESS attribute order,
+    /// `status = "international standard"` then
+    /// `application_interpreted_model_schema_name = "automotive_design"`, with
+    /// year 2000; `StepBasic_ApplicationProtocolDefinition` writes `status`
+    /// first (`application_context_element` subtypes precede the derived
+    /// schema-name attribute), so the two labels must not be swapped here.
     pub(crate) fn emit_apd(&mut self) {
         if self.apd_emitted {
             return;
         }
         self.w.emit(format!(
-            "APPLICATION_PROTOCOL_DEFINITION('automotive_design','international standard',2000,#{})",
+            "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{})",
             self.app_ctx
         ));
         self.apd_emitted = true;

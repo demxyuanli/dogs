@@ -56,11 +56,13 @@ impl ContextTool {
             };
             if type_upper(&rec.type_name).contains("APPLICATION_PROTOCOL_DEFINITION") {
                 self.apd.entity_id = Some(id);
-                self.apd.status = req_str(rec.args.get(1).map(String::as_str));
-                self.apd.schema_name = req_str(rec.args.first().map(String::as_str));
-                if self.apd.schema_name.is_empty() {
-                    self.apd.schema_name = req_str(rec.args.get(2).map(String::as_str));
-                }
+                // EXPRESS attribute order for `application_protocol_definition`
+                // (ISO 10303-41): inherited `name`, then `status`, then
+                // `application_interpreted_model_schema_name`. OCCT's
+                // `StepBasic_ApplicationProtocolDefinition::Init` reads them in
+                // that order, so positions 1 and 2 are status then schema name.
+                self.apd.status = req_str(rec.args.first().map(String::as_str));
+                self.apd.schema_name = req_str(rec.args.get(1).map(String::as_str));
                 if let Ok(y) = req_str(rec.args.get(2).map(String::as_str)).parse::<i32>() {
                     self.apd.year = y;
                 }
@@ -126,8 +128,8 @@ impl ContextTool {
         let apd = self.push(
             "APPLICATION_PROTOCOL_DEFINITION",
             vec![
-                quote(&self.apd.schema_name),
                 quote(&self.apd.status),
+                quote(&self.apd.schema_name),
                 self.apd.year.to_string(),
                 format!("#{ac}"),
             ],
