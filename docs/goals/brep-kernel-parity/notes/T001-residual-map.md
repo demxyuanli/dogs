@@ -462,12 +462,33 @@ port's `transfer_product_definition` branch (`read.step.assembly.level` →
 (`cxx:837-850`) both match the C++. `SHARING.V/E/W/F/SH/SO` are identical to OCCT
 on all three files, so the difference is confined to compound nesting.
 
-Latent defect found while checking that branch: the port maps the **names** of
-`read.step.assembly.level` as `assembly -> 3, structure -> 2`
+The cause is the read *path*, not a lost branch. `zz_step_census` reports
+`roots=1 transferred=1 NbShapes=1` for the written file on the OCCT side, so OCCT
+drops nothing either: its `OneShape()` is that one root PD's
+`TransferEntity(PD)` result, a `Cund` whose children are the sub-assembly
+transfers, recursively. The port's `read_step_impl` walks the same root through
+`TransferRoot::ProductDefinition` and emits one **document label per geometry
+owning product** (`read_assembly::collect_product_nodes`, mirroring
+`STEPCAFControl_Reader`'s per-component `AddShape`), so `document_shape` glues
+those labels into one flat compound. The comparison is therefore
+`document labels -> compound` against `STEPControl_Reader::OneShape`, and the
+nesting cannot match unless the document layer is bypassed. Nothing geometric
+depends on it: `V/E/W/F/SH/SO` and every graded cell agree.
+
+Defect found and fixed while checking that branch: the port mapped the **names**
+of `read.step.assembly.level` as `assembly -> 3, structure -> 2`
 (`transfer_shape.rs:267-273`), while the OCCT enum registered in
-`STEPControl_Controller.cxx:142-148` is `all=1, assembly=2, structure=3, shape=4`.
-The numeric form (`ival`) is correct; the named form swaps `assembly` and
-`structure`. The default is `all`, so no graded cell is affected today.
+`STEPControl_Controller.cxx:142-148` is `all=1, assembly=2, structure=3, shape=4`
+— "assembly" is *structure with the shapes of the final parts* and "structure" is
+*only the structure*, so the two levels were inverted. Now `assembly -> 2,
+structure -> 3`; `l0` stays 0 STRUCT / 0 REAL.
+
+Related, not fixed: OCCT stores an enum static's **index** alongside its canonical
+name (`MoniTool_TypedValue::SetCStringValue`, `cxx:990-1001`), so `IVal` answers 2
+after `SetCVal("assembly")`. The port's `Static::ival` only parses digits, so an
+enum set *by name* reads back as 0 through `ival`; only the four `read.step.*`
+enums whose names the reader matches itself are safe. Fixing that means giving
+`StaticEntry` an index alongside `value`, in the shared `if_select` layer.
 
 ### Honda written-file REAL cells: split into reader-side and writer-side
 

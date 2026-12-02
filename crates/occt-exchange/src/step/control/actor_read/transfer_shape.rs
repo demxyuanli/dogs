@@ -264,10 +264,14 @@ fn transfer_product_definition(
     let nb_not_aspect = list_sdr.len();
     list_sdr.extend(list_aspect);
 
+    // Enum values from `STEPControl_Controller.cxx:142-148`:
+    // `all=1, assembly=2, structure=3, shape=4`. "assembly" is *structure with
+    // the shapes of the final parts* (2) and "structure" is *only the structure*
+    // (3); they were swapped here, which inverted the two levels.
     let read_assembly = match Static::cval("read.step.assembly.level").to_ascii_lowercase().as_str()
     {
-        "assembly" => 3,
-        "structure" => 2,
+        "assembly" => 2,
+        "structure" => 3,
         "shape" => 4,
         _ => Static::ival("read.step.assembly.level").max(1),
     };
