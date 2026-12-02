@@ -617,25 +617,56 @@ is attributable yet:
   0 REAL, so nothing is patched.
 - `T0M` / `TDB` share one shape: the port writes one curve as `LINE` where OCCT
   writes `B_SPLINE_CURVE_WITH_KNOTS`, and the `LINE`'s vector brings the extra
-  `DIRECTION`. The writer cannot be the cause: `GeomBSplineCurve` does not answer
-  `gp_line` (`occt-geom/src/curve.rs:92` returns `None`), so `MakeCurve` never
-  falls back to the line arm for a spline. The two shapes hold different curve
-  types on that edge, so the divergence is on the read side and is not yet named.
+  `DIRECTION`. The two shapes hold different curve types on that edge, so the
+  divergence is on the read side.
 
-The poles-per-curve histogram localises the `T0M` case and rules out the one
-writer branch that could have made it (`topo_to_step/make_step_edge.rs:237-282`,
-the port of `TopoDSToStep_MakeStepEdge.cxx:274-308`):
+The `T0M` case is now measured down to the entity class, and it is a **pcurve**
+difference, not a 3D-curve one. STEP writes a 2D pcurve through the same
+`LINE` / `B_SPLINE_CURVE_WITH_KNOTS` entity types as a 3D curve, so the raw type
+count mixes the two. Splitting by the referenced point's coordinate count
+separates them:
 
-| `T0M` degree/poles | OCCT | port |
+| `T0M` `rt-step` | OCCT | port |
 |---|---|---|
-| `deg=3 n=25` | 801 | 799 |
-| `deg=3 n=47` | 95 | 96 |
+| `LINE` with a 3D point | 1510 | 1510 |
+| `LINE` with a 2D point | 5278 | **5279** |
+| `B_SPLINE_CURVE_WITH_KNOTS`, 3D poles, every degree/pole bucket | - | identical |
+| `B_SPLINE_CURVE_WITH_KNOTS`, 2D poles, `deg=3 n=25` | 801 | **799** |
+| `..`, `deg=3 n=47` | 95 | **96** |
 
-So one degree-3 25-pole spline is written as a `LINE` by the port, and a second
-one comes out with 47 poles instead of 25. The synthesised-curve branch cannot be
-either: it emits a **degree-1, 21-pole** spline (`Nbpt = 21`, `Mult(1) =
-Mult(Nbpt) = 2`, degree 1 — `MakeStepEdge.cxx:288-307`), and that bucket is 0 in
-**both** files, so the branch fires on neither side.
+So the whole residue is two pcurves: one that OCCT writes as a `deg=3`/25-pole
+spline and the port writes as a 2D `LINE`, and one that OCCT writes with 25 poles
+and the port with 47. Pairing every edge by its two endpoint coordinates (4205
+edges, identical key sets on both files) confirms it: 3D curve classes match on
+**all 4205** edges and 19 edges differ, each only in the pcurve class of one of
+its two bounds. The recurring shape of the divergence is
+
+```
+occ : <surf A>@SPL1/2    + <surf B>@SPL3/25
+port: <surf A>@SPL3/25   + <surf B>@SPL3/25        (and the mirror image on others)
+```
+
+and one instance reads `CYLINDRICAL_SURFACE@LINE + TOROIDAL_SURFACE@SPL3/25` on
+the OCCT side against `CYLINDRICAL_SURFACE@LINE + TOROIDAL_SURFACE@LINE` on the
+port side.
+
+`SPL1/2` is diagnostic: a degree-1 two-pole B-spline is exactly what
+`Geom2dConvert::CurveToBSplineCurve` returns for a `Geom2d_TrimmedCurve` over a
+line, and `TopoDSToStep_MakeStepFace.cxx:381-385` converts every trimmed or Bezier
+pcurve that way. The port mirrors that branch
+(`geom_to_step/convert_units.rs:35-39`, `prepare_pcurve_for_step`), so the writer
+is once again excluded: whether a `SPL1/2`, a `LINE` or a `SPL3/25` reaches the
+file is decided by what the *shape* stores as the pcurve, and both sides store a
+different one of those three forms for the same straight pcurve. All 19 edges are
+0 STRUCT / 0 REAL and the 3D geometry is identical, so nothing is patched; the
+open question is which read-side pass leaves the port with a plain `Geom2d_Line`
+where OCCT keeps a trimmed line, and the reverse.
+
+The 21-pole synthesised-curve branch (`topo_to_step/make_step_edge.rs:237-282`,
+the port of `TopoDSToStep_MakeStepEdge.cxx:274-308`) is excluded as the source of
+the `LINE`: it emits a **degree-1, 21-pole** spline (`Nbpt = 21`,
+`Mult(1) = Mult(Nbpt) = 2`, degree 1 - `MakeStepEdge.cxx:288-307`), and that
+bucket is 0 in **both** files, so the branch fires on neither side.
 
 That branch does have a condition divergence worth recording even though it does
 not fire here: OCCT tests the *3D adaptor* type, `BRepAdaptor_Surface SA` vs
