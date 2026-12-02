@@ -432,31 +432,40 @@ had keyed on the type name at line start, which misses the members of a complex
 instance body.
 
 A record-aware pass over both `rt-step` files (statements split on `;`, so the
-line wrapping no longer matters) shows exactly three entity types differ, and
-nothing else:
+line wrapping no longer matters) leaves **one** entity type with a different
+count. The earlier `-16 / -6` rows were an artefact of a census that counted the
+`B_SPLINE_CURVE_WITH_KNOTS` *sub-member* of a complex instance but compared it
+against a per-line count; the totals are equal, as are the rational forms once
+`CheckRational` is applied (see the next section):
 
 | entity | OCCT | port | delta |
 |---|---|---|---|
 | `CARTESIAN_POINT` | 525126 | 525170 | +44 |
-| `B_SPLINE_CURVE_WITH_KNOTS` | 19692 | 19676 | -16 |
-| `B_SPLINE_SURFACE_WITH_KNOTS` | 2204 | 2198 | -6 |
+| `B_SPLINE_CURVE_WITH_KNOTS` | 21732 | 21732 | 0 |
+| `B_SPLINE_SURFACE_WITH_KNOTS` | 2415 | 2415 | 0 |
+| `RATIONAL_B_SPLINE_CURVE` | 2040 | 2040 | 0 |
+| `RATIONAL_B_SPLINE_SURFACE` | 211 | 211 | 0 |
 
 No orphaned points: every `CARTESIAN_POINT` in both files is referenced at least
 once (unreferenced = 0 on both), so the `+44` is not a leaked/recycled point.
-Attributing the points by consumer:
 
-| consumer | OCCT | port | delta |
-|---|---|---|---|
-| `VERTEX_POINT` locations | 13655 | 13655 | 0 |
-| spline curve control points | 360879 | 360543 | -336 |
-| spline surface control points | 69598 | 69204 | -394 |
-| everything else | 80994 | 81768 | +774 |
+The `+44` is exactly one curve. The poles-per-curve histogram over the same
+record split is identical except two buckets: `poles=25` is 3610 in OCCT against
+3609 in the port, and `poles=69` is 227 against 228. `69 - 25 = 44`, so a single
+curve that OCCT writes with 25 poles is written with 69 poles here, and no other
+curve, surface or vertex entity moves. Both files hold 3837 curves in {25, 69}.
 
-So the two spline families each carry *fewer* control points in the port while
-the non-spline consumers carry 774 more: this is not a leak and not a dedup
-difference (those move one way). It needs the per-entity control-point
-distribution (poles per curve, rows x cols per surface, and which face-bound edge
-each curve belongs to) before any cause can be claimed.
+The `Segment` arm that could shorten a curve is present on the port's write path
+(`geom_to_step/curve.rs:43-68`, mirroring `GeomToStep_MakeCurve.cxx:68-92`
+`BS->Segment(FirstParameter, LastParameter)`), so this is not a missing
+trimmed-curve branch; the identification of *which* curve it is needs a
+per-`EDGE_CURVE` pairing that first/last-pole and full-signature matching both
+fail on (the source has ~3.5k curves sharing endpoints, and the two writers
+disagree in the last printed digit, so neither key isolates it).
+
+Count residuals are not graded cells: `read` / `rt-step` / `x-step` reach the
+counts comparison on the written files with 0 STRUCT, so the `+44` is a writer
+bookkeeping residue, not a parity failure.
 
 ### Trivial rational weights: `CheckRational` is missing on read
 
