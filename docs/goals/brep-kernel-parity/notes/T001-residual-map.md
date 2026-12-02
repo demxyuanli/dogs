@@ -576,6 +576,37 @@ is attributable yet:
   falls back to the line arm for a spline. The two shapes hold different curve
   types on that edge, so the divergence is on the read side and is not yet named.
 
+The poles-per-curve histogram localises the `T0M` case and rules out the one
+writer branch that could have made it (`topo_to_step/make_step_edge.rs:237-282`,
+the port of `TopoDSToStep_MakeStepEdge.cxx:274-308`):
+
+| `T0M` degree/poles | OCCT | port |
+|---|---|---|
+| `deg=3 n=25` | 801 | 799 |
+| `deg=3 n=47` | 95 | 96 |
+
+So one degree-3 25-pole spline is written as a `LINE` by the port, and a second
+one comes out with 47 poles instead of 25. The synthesised-curve branch cannot be
+either: it emits a **degree-1, 21-pole** spline (`Nbpt = 21`, `Mult(1) =
+Mult(Nbpt) = 2`, degree 1 — `MakeStepEdge.cxx:288-307`), and that bucket is 0 in
+**both** files, so the branch fires on neither side.
+
+That branch does have a condition divergence worth recording even though it does
+not fire here: OCCT tests the *3D adaptor* type, `BRepAdaptor_Surface SA` vs
+`CA.GetType() == GeomAbs_Line` (`MakeStepEdge.cxx:274-278`), while the port tests
+the *pcurve*, `surf.gp_pln().is_some() && c2d.gp_lin2d().is_some()`
+(`make_step_edge.rs:256`). On this path `CA` was built by
+`BRepAdaptor_Curve(E)`, whose `Initialize` loads `myConSurf` and leaves `myCurve`
+untouched when the edge has no 3D curve
+(`BRepAdaptor_Curve.cxx:Initialize(E)`), and `GetType()` returns the untouched
+`myTypeCurve`, initialised to `GeomAbs_OtherCurve`
+(`GeomAdaptor_Curve.hxx:95`, `:179`). OCCT's plane+line shortcut is therefore
+**unreachable** for an edge without a 3D curve: OCCT always takes the 21-point
+spline, and the port would take the line whenever the pcurve happens to be linear
+on a plane. Left unpatched, because no instance in the ladder fires it (the
+`deg=1 n=21` bucket is empty on every side); it is recorded as a latent condition
+divergence rather than a measured cell.
+
 ### Honda reader-side: the assembly tree is flattened on written files
 
 `SHARING` is not graded, but its occurrence census exposes a structural read-side
