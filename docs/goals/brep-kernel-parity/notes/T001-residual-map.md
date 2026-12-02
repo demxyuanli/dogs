@@ -518,6 +518,64 @@ equal between the two files. Ladder: `l0` 35, `l1` 28, `l2` 42, `iges` 14, `brep
 84 records all keep their previous 0 STRUCT / 0 REAL and their previous
 THRESH/TINY counts.
 
+An A/B on `a3n00` (`rt-step`, pre-fix build at `8bad3073` against this one) shows
+the rule is not merely plausible but exactly what OCCT does:
+
+| `a3n00` rational curves | constant weights | varying weights | total |
+|---|---|---|---|
+| OCCT | **0** | 198 | 198 |
+| port, pre-fix | **12** | 197 | 209 |
+| port, post-fix | **0** | 197 | 197 |
+
+OCCT never writes a rational curve with a constant weight array, and the fix
+removes all 12 port violations. The residual `-1` on the *varying* column is a
+separate, pre-existing defect: one 3D curve whose weights OCCT holds as varying
+and the port holds as constant. Pre-fix the port wrote that curve as one of the
+12 constant-weight rationals, i.e. already wrong, with the wrong weights; the fix
+moved the symptom from "rational with constant weights" to "non-rational". The
+weight loss itself is upstream of this rule and is not yet traced.
+
+### Census method: count `TYPE(` , never the bare name
+
+A small/medium sweep that counted bare type names over-reported `LINE` badly:
+`B_SPLINE_CURVE_WITH_KNOTS` contains the substring `LINE`, so `a3n00` looked like
+`LINE 1884/1882` when the truth is `781/781`. Counting `TYPE` followed by an
+optional whitespace run and `(` matches both simple instances (`#5=LINE(...)`) and
+the sub-members of a complex instance body, and is not contaminated
+(`B_SPLINE_CURVE_WITH_KNOTS(` does not contain `LINE(`).
+
+### Small/medium sweep after the `CheckRational` fix (2026-12-03, release)
+
+With the corrected method, four of the small and medium `rt-step` pairs in
+`.target-gate/record` differ anywhere in the entity list, and every other pair is
+equal type by type:
+
+| model | differences (OCCT / port) |
+|---|---|
+| `a3n00` | `CARTESIAN_POINT` 13476/13483, `RATIONAL_B_SPLINE_CURVE` 198/197 |
+| `bottom` | `CIRCLE` 176/175, `ELLIPSE` 4/5 |
+| `T0M` | `CARTESIAN_POINT` 58093/58091, `DIRECTION` 14354/14355, `LINE` 6788/6789, `B_SPLINE_CURVE_WITH_KNOTS` 3650/3649 |
+| `TDB` | `CARTESIAN_POINT` 79533/79554, `DIRECTION` 18886/18887, `LINE` 10065/10066, `B_SPLINE_CURVE_WITH_KNOTS` 4863/4862 |
+
+All four are 0 STRUCT / 0 REAL, so these are ungraded bookkeeping residues. None
+is attributable yet:
+
+- `a3n00`'s `-1` rational is the upstream weight loss measured in the A/B above.
+- `bottom`: the source holds `CIRCLE` 175 / `ELLIPSE` 5 (two of the ellipses have
+  equal semi-axes `43.796818179081`, i.e. a circle written as an ellipse). OCCT
+  writes `176/4`, promoting one of them; the port writes `175/5`, echoing the
+  source. Neither end of the STEP path has such a rule: `StepToGeom::MakeEllipse`
+  (`StepToGeom.cxx:1536-1566`) always returns a `Geom_Ellipse`, and
+  `GeomToStep_MakeConic` (`GeomToStep_MakeConic.cxx:44-78`) dispatches on the
+  dynamic type only. The promotion happens elsewhere in OCCT's reader and is not
+  named. No port change made, because there is no branch to mirror.
+- `T0M` / `TDB` share one shape: the port writes one curve as `LINE` where OCCT
+  writes `B_SPLINE_CURVE_WITH_KNOTS`, and the `LINE`'s vector brings the extra
+  `DIRECTION`. The writer cannot be the cause: `GeomBSplineCurve` does not answer
+  `gp_line` (`occt-geom/src/curve.rs:92` returns `None`), so `MakeCurve` never
+  falls back to the line arm for a spline. The two shapes hold different curve
+  types on that edge, so the divergence is on the read side and is not yet named.
+
 ### Honda reader-side: the assembly tree is flattened on written files
 
 `SHARING` is not graded, but its occurrence census exposes a structural read-side
