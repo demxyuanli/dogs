@@ -714,11 +714,14 @@ So the 1e-8 relative gap is the arithmetic of two deviation integrals, and the
 `tol_pr < tol` tie lands on a different sample on each engine. Registered as the
 `end4-xs-pcurve-pick` family (2 cells: `rt-step` + `x-step`).
 
-## Record-parity rung `occ` (2026-12-01, release, OCCT 8.0.0 probe)
+## Record-parity rung `occ` (2026-12-02, release, OCCT 8.0.0 probe)
 
 `specs/record_parity/run_record_parity.ps1 -Set occ -Modes read,rt-step,x-step,rt-brep,x-brep,rt-iges,x-iges`
 over `a3n00`, `acs10`, `ATU01038`, `bottom`, `motoc`, `T0M`, `TDB`, `top` = 56 records,
 structural 2, real 0. Both `STRUCT` cells are `acs10` `rt-iges` / `x-iges` and are one face.
+Re-run 2026-12-02 reproduces them at the same values (`VALID 0 / 1`, `COUNTS.E 3764 / 3763`,
+`FACE[0] edges 5 / 4`, OCCT area `-0.0024668708271688065` on `rt-iges` and
+`-0.0024668708271661441` on `x-iges`, port `141.36847634378663` on both).
 
 ### `acs10` IGES FACE[0]: OCCT-side non-idempotency, not a port gap
 
