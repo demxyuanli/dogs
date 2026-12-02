@@ -1517,3 +1517,87 @@ difference, not a missing branch: the port follows the 8.0.1 `.cxx` it is checke
 against, and bending it to 8.0.0's superseded implementation would break gate 2.
 The same mechanism is what the Honda `FACE[527]`/`[2010]`/`[2250]` area cells and
 the `T0M`/`TDB` pole-row `KNIFE` entries run on.
+
+**CORRECTION (2026-12-03): the "version difference" attribution above is false.**
+An OCCT 8.0.1 build was produced from `D:\source\OCCT-src` (git tag `V8_0_1`) and
+the same probe was compiled against it; see the section below. The two oracle
+versions emit **byte-identical** records, so the pole-row family is a genuine port
+deviation and not version skew. The mechanism described above (shared corner UV,
+`getLine` bail, C2-interpolated pcurve bow) is still the correct causal chain; only
+the "not our bug" conclusion is withdrawn.
+
+### An OCCT 8.0.1 oracle exists: 8.0.0 and 8.0.1 records are byte-identical
+
+Every parity cell in this document was measured with `specs/occt_probe`, which linked
+the installed OCCT 8.0.0 distribution (`D:\source\occt-8.0.0`). The port is written
+against the 8.0.1 sources, so "is this cell a port gap or an oracle version
+difference?" was an open question for several parked families. It is now settled,
+because a version-correct oracle was built:
+
+| piece | value |
+|---|---|
+| sources | `D:\source\OCCT-src`, `git describe` = `V8_0_1`, `b8f597c677811d1f9f4d8a97f5ae2825c0353a42` |
+| build | `D:\source\occt-8.0.1-build`, Ninja + MSVC 19.44, Release, `BUILD_MODULE_{Visualization,Draw,ApplicationFramework}=OFF`, TBB from the 8.0.0 3rdparty bundle |
+| toolkits | the probe's link set: TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKTopAlgo TKPrim TKBO TKBool TKGeomAlgo TKShHealing TKXSBase TKDESTEP TKDEIGES TKMesh TKOffset |
+| probe | `specs/occt_probe/occt_probe801.exe`, built by `build801.bat`, run by `run801.bat` |
+| sanity | TKernel.dll 1562112 bytes (8.0.1) vs 1712640 (8.0.0): different binaries |
+
+One build detail worth keeping: an OCCT source build does not copy
+`src/Deprecated/NCollectionAliases` into `inc`, so `build801.bat` also passes
+`-I D:\source\OCCT-src\src\Deprecated\NCollectionAliases` (the release distribution
+ships those legacy alias headers inside `inc`; they are pure typedefs).
+
+Result on Honda `read` (both sides read the same `data/occ/flex/Honda GX390
+horizontal shaft.stp`, deflection 0.1, angle 0.5):
+
+```text
+sha256  8.0.0 occ.read.txt  = 92F1EB952B1820E16D9A6F47F63C511D5795A372FBC91699A56BC4F15458F5EC
+sha256  8.0.1 occ.read.txt  = 92F1EB952B1820E16D9A6F47F63C511D5795A372FBC91699A56BC4F15458F5EC
+```
+
+Byte-identical, 9119 faces on both. In particular the three disputed cells agree to
+the last digit between the two oracles:
+
+| cell | 8.0.0 | 8.0.1 | port |
+|---|---|---|---|
+| `FACE[527]` area | 0.36924528426696229 | 0.36924528426696229 | 0.36908591210654734 |
+| `FACE[2010]` area | 37.349744297676295 | 37.349744297676295 | 37.354622304454928 |
+| `FACE[2250]` area | 5.7574322968056864 | 5.7574322968056864 | 5.7561973928486401 |
+
+Consequences:
+
+1. The Honda `FACE[527]`/`[2010]`/`[2250]` area cells, the `end4` `FACE[275]`/`[276]`
+   area cells and the `T0M`/`TDB` pole-row families are **not** oracle artifacts.
+   They are real port deviations and stay graded.
+2. The "the port follows the 8.0.1 `.cxx`, the oracle is superseded" argument must
+   not be used again to park a cell. It was only ever an assumption; it is now
+   measured and false.
+3. Any future "is it the oracle version?" question is cheap to answer: run the same
+   input through `run801.bat` and compare record text.
+
+Where the port actually diverges is now narrowed but not yet found, and the earlier
+notes were partly misleading in that direction:
+
+- `pcurve_full/surface_projector/newton_uv.rs::value_of_uv` **is** a faithful port
+  of `ShapeAnalysis_Surface::ValueOfUV`: it forces `IsUClosed`/`IsVClosed` to set
+  `myUDelt`/`myVDelt` (`cxx:672`), takes the `du = min(myUDelt, UResolution(preci))`
+  window (`cxx:1345-1346`), skips the expansion for offset surfaces, runs the
+  Extrema, and then applies the `disSurf > preci` Newton tail (`cxx:1376-1378`,
+  `:1390-1401`) and `min(disSurf, DistMinOnIso)`.
+- `shhealing/shape_analysis_surface/mod.rs::value_of_uv` is a thin wrapper over
+  `geom_api::project_point_on_surface` (whole surface range, no window, no tail),
+  but it is only used by `step/read_topology/translate_poly_loop.rs`; it is **not**
+  on the pcurve-synthesis path. Do not "fix" it to chase these cells.
+- The `Extrema_ExtFlag` split does exist in the port, spelled `ExtremaExtFlag`
+  (`gen_ext_ps/engine.rs:700`, `:771`) with the MIN-only and MAX-only gates
+  (`Extrema_GenExtPS.cxx:978`, `:1081`), so the missing flag is not the cause
+  either.
+
+What is left to pin is the solution enumeration itself on the degenerate row: the
+`8.0.0`/`8.0.1` probe keeps a **single** foot (`nb=1`) for the corner point in every
+window it prints, while the port enumerates several, and `ValueOfUV`'s selection is
+a strict `dist2Min > dist2` scan (`cxx:1357-1369`) which keeps the *first* of an
+exact tie. So the next concrete step is a local one: dump both grids
+(`myusample`/`myvsample`, including the `300` degenerate-side replacement at
+`Extrema_ExtPS.cxx:237-261`) and both solution lists for the same window and
+`preci = 5.080e-2`, then compare element types and `is_min` verdicts node by node.
