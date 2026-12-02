@@ -46,8 +46,6 @@ pub struct ActorWrite {
     model: RwLock<StepModelHandle>,
     /// Default AXIS2_PLACEMENT_3D draft for assembly origins.
     default_axis: RwLock<Option<Arc<GeomItem>>>,
-    /// Shared `GEOMETRIC_REPRESENTATION_CONTEXT` for ShapeRepresentation.
-    geom_rep_context: RwLock<Option<(u64, Arc<GeomItem>)>>,
     /// SDR entity drafts produced during Transfer (GetRootsForPart stand-in).
     part_roots: RwLock<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
     /// The root `PRODUCT_DEFINITION` of the transfer: `SDRTool.SDRValue()`'s
@@ -107,7 +105,6 @@ impl ActorWrite {
             context: RwLock::new(ContextTool::new()),
             model: RwLock::new(StepModelHandle::new()),
             default_axis: RwLock::new(None),
-            geom_rep_context: RwLock::new(None),
             part_roots: RwLock::new(Vec::new()),
             root_pd: RwLock::new(None),
             shape_proc_params: RwLock::new(ShapeFixParameterMap::new()),
@@ -319,18 +316,22 @@ impl ActorWrite {
     /// by `UsedTolerance(aStepModel, mytoler, theShape)` (`ActorWrite.cxx:1110`),
     /// so the context depends on the shape's tolerance, not on
     /// `write.precision.val`.
+    ///
+    /// One fresh context per call, never a shared one: OCCT constructs the maker
+    /// on the stack at every `SetContextOfItems` site
+    /// (`STEPConstruct_UnitContext mk; mk.Init(Tol, aStepModel, theLocalFactors);`
+    /// at `ActorWrite.cxx:1686-1688` in `TransferCompound`, `:1880-1882` in
+    /// `TransferShape`, `:1610`/`:1655` in the tessellated arms), and `Init`
+    /// allocates a brand new
+    /// `StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx` with a
+    /// new unit triple each time (`STEPConstruct_UnitContext.cxx:66-190`). Every
+    /// `SHAPE_REPRESENTATION` therefore names its own `GLOBAL_UNIT_ASSIGNED_CONTEXT`
+    /// and its own `UNCERTAINTY_MEASURE_WITH_UNIT`; reusing one instance by
+    /// tolerance collapses them (Honda rt-step: 59 contexts vs OCCT's 158, one
+    /// per representation).
     pub(crate) fn geom_rep_context(&self, tol: f64) -> Arc<GeomItem> {
-        let mut slot = self.geom_rep_context.write().unwrap();
-        let key = tol.to_bits();
-        if let Some((k, item)) = slot.as_ref() {
-            if *k == key {
-                return item.clone();
-            }
-        }
         let params = self.model.read().unwrap().params.clone();
-        let item = helpers::make_geom_rep_context_with_units(&params, tol);
-        *slot = Some((key, item.clone()));
-        item
+        helpers::make_geom_rep_context_with_units(&params, tol)
     }
 
     pub(crate) fn ensure_units(&self) {

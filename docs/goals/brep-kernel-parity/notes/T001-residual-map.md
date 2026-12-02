@@ -284,6 +284,27 @@ no small or medium rung affected — and the read side is verified equal on file
 are full of coincident `VERTEX_POINT`s (table above), so nothing systematic is
 hidden behind this cell. It stays parked as `honda-write-counts-v1`.
 
+One earlier premise of this entry is **retracted** by the 2026-12-02 census: the
+port's read shape does share located instances. `SHARING_CENSUS=1 record_dump` on
+the source file reports
+
+```text
+CENSUS Solid    occ=180 pairs=180 tshapes=151
+CENSUS Compound occ=7   pairs=1   tshapes=7
+CENSUS Face     occ=9119 pairs=9119 tshapes=8244
+```
+
+i.e. 151 distinct solid `TShape`s across 180 occurrences — the same split OCCT has
+(151 `ADVANCED_BREP_SHAPE_REPRESENTATION` instances plus duplicates), and the
+written file now carries 149 `MANIFOLD_SOLID_BREP` / 151 `ADVANCED_BREP_SHAPE_
+REPRESENTATION` / 167 `CLOSED_SHELL` / 13655 `VERTEX_POINT` / 21542 `EDGE_CURVE` /
+8244 `ADVANCED_FACE`, matching OCCT record for record. So `resolve_mapped_item`
+already keeps the assembly placement as a `TopLoc_Location`
+(`step/read_topology/translate_mapped_item.rs:66-78`) and `ShapeBuild_ReShape` runs
+with `ModeConsiderLocation` (`resolver_context.rs:191-201`); the "reader bakes the
+transforms" reading behind the old `location-aware-geometry` / `honda-writer-dedup`
+premise no longer holds. The +1 vertex is the same one junction described above.
+
 ### Honda written-file assembly graph: one `SHAPE_REPRESENTATION` per level
 
 Entity census of the two `rt-step` files (same healed shape, `Honda GX390`):
@@ -325,6 +346,65 @@ reproducing the two-phase handle:
 
 Verified: Honda `rt-step`/`x-step` keep the identical REAL cell set (no
 regression), `l0` 15/15, `brep` 36/36, `occ` 24 records with 0 STRUCT / 0 REAL.
+
+### Honda written-file unit / representation-context graph
+
+A second census pass over the same two `rt-step` files (2026-12-02, after the
+assembly-representation fix) found the geometry scaffolding already aligned and
+the *context* graph not:
+
+| entity | OCCT | port before | port after |
+|---|---|---|---|
+| `MANIFOLD_SOLID_BREP` | 149 | 149 | 149 |
+| `ADVANCED_BREP_SHAPE_REPRESENTATION` | 151 | 151 | 151 |
+| `CLOSED_SHELL` | 167 | 167 | 167 |
+| `VERTEX_POINT` | 13655 | 13655 | 13655 |
+| `EDGE_CURVE` | 21542 | 21542 | 21542 |
+| `ADVANCED_FACE` | 8244 | 8244 | 8244 |
+| `GLOBAL_UNIT_ASSIGNED_CONTEXT` | 158 | **59** | **158** |
+| `UNCERTAINTY_MEASURE_WITH_UNIT` | 158 | **59** | **158** |
+| `LENGTH_UNIT` / `PLANE_ANGLE_UNIT` | 158 each | 59 | **158** |
+| `SI_UNIT` | 474 | **177** | **474** |
+| `DIMENSIONAL_EXPONENTS` | 0 | **177** | **0** |
+
+Two shared-path writer defects, both fixed:
+
+* **One context per representation, not one per tolerance.** OCCT constructs the
+  maker on the stack at every `SetContextOfItems` site — `STEPConstruct_UnitContext
+  mk; mk.Init(Tol, aStepModel, theLocalFactors);` at `ActorWrite.cxx:1686-1688`
+  (`TransferCompound`), `:1880-1882` (`TransferShape`), `:1610`/`:1655`
+  (tessellated arms) — and `Init` allocates a brand-new
+  `StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx` plus a new
+  unit triple every time (`STEPConstruct_UnitContext.cxx:66-190`). The port cached
+  one context keyed on `tol.to_bits()` in `ActorWrite::geom_rep_context`, so every
+  representation sharing an uncertainty also shared a `GLOBAL_UNIT_ASSIGNED_CONTEXT`
+  (59 distinct uncertainties across 158 representations). Now the function builds
+  a fresh context per call, which is also why `SI_UNIT` lands at exactly
+  474 = 158 x 3.
+* **SI units carry no `DIMENSIONAL_EXPONENTS`.** `StepBasic_SiUnitAndLengthUnit::
+  Init(true, siPref, sunMetre)` (`cxx:123-126`),
+  `StepBasic_SiUnitAndPlaneAngleUnit::Init` and the solid-angle twin
+  (`cxx:152-167`) leave the inherited `NamedUnit::Dimensions` null, which the
+  writer prints as `*`: `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`.
+  `make_geom_rep_context_with_units` nevertheless put a `DIMENSIONAL_EXPONENTS`
+  in each unit's ref list, emitting an entity per unit that nothing referenced
+  (177 orphan records and no `#` token in the body). Dropped for the SI arm; kept
+  where OCCT really uses it, the conversion-based arm
+  (`StepBasic_ConversionBasedUnitAndLengthUnit::Init(theDimExp, ...)`,
+  `cxx:138-145`), whose record is
+  `(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(#1))` — the same
+  layout the reader hands back for a degree angle,
+  `(CONVERSION_BASED_UNIT('DEGREE',#20)NAMED_UNIT(#19)PLANE_ANGLE_UNIT())`. That
+  arm previously passed three arguments to `CONVERSION_BASED_UNIT` (name plus
+  both refs) and is corrected with the `#N` numbering.
+
+Verification: the graded cells are unchanged (Honda `rt-step` keeps the same 1
+STRUCT / 14 REAL, all listed above), and `l0` 35, `l1` 28, `l2` 42, `brep` 84
+records stay 0 STRUCT / 0 REAL. `occt-exchange` 128 tests pass.
+
+`CARTESIAN_POINT` (+44) and `B_SPLINE_CURVE_WITH_KNOTS`/`B_SPLINE_SURFACE_WITH_KNOTS`
+(port -16 / -6) still differ; counting those needs a record-aware parser because
+OCCT wraps complex instances across lines, so they are not yet attributed.
 
 ### Honda written-file REAL cells: split into reader-side and writer-side
 
