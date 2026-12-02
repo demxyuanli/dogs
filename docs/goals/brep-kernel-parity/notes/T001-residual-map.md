@@ -305,6 +305,25 @@ with `ModeConsiderLocation` (`resolver_context.rs:191-201`); the "reader bakes t
 transforms" reading behind the old `location-aware-geometry` / `honda-writer-dedup`
 premise no longer holds. The +1 vertex is the same one junction described above.
 
+The writer side is now also excluded by measurement, in two independent censuses.
+First, the read shapes themselves are identical: `--vertexrep` on the source gives
+**14868 vertices, 197 coincident coordinate buckets, same multiplicities** on both
+engines (`record_dump` stdout vs `occt_probe` stdout, points compared exactly). So
+the port's reader reproduces OCCT's in-memory vertex set before anything is
+written. Second, the two written files have the same vertex graph: a record-aware
+two-pass scan (the streams wrap long records, so a single-pass line parser reports
+false "0 coincident" — do not use one) gives
+
+| | `VERTEX_POINT` | distinct coords | coincident buckets | multiplicities |
+|---|---|---|---|---|
+| port `rt-step` file | 13655 | 13325 | 229 | 4, 3, 3, 3, ... |
+| OCCT `rt-step` file | 13655 | 13325 | 229 | 4, 3, 3, 3, ... |
+
+Both writers keep the same 229 coincident groups, so the port's writer is not
+emitting a duplicate the OCCT one avoids. With `x-step` reading one single text
+and still splitting 14890 / 14889, the residual is confined to how each reader
+collapses that junction.
+
 ### Honda written-file assembly graph: one `SHAPE_REPRESENTATION` per level
 
 Entity census of the two `rt-step` files (same healed shape, `Honda GX390`):
