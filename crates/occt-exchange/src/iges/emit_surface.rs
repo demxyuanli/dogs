@@ -419,15 +419,58 @@ impl IgesWriter {
         // re-origin.
         //
         // `CloseU = mysurface->IsUClosed()` / `CloseV` (`cxx:347-348`), read from
-        // the **unperiodized** surface: a periodic direction whose first and last
-        // pole rows coincide is closed, which the pole comparison below detects
-        // after the cyclic extension.
-        let closed_u = iso_rows_equal(&poles[0], &poles[nu - 1])
-            && (!rational || weights[0].iter().zip(&weights[nu - 1]).all(|(a, b)| weight_equal(*a, *b)));
-        let closed_v = (0..nu).all(|i| {
-            iso_rows_equal(&poles[i][0..1], &poles[i][nv - 1..nv])
-                && (!rational || weight_equal(weights[i][0], weights[i][nv - 1]))
-        });
+        // the surface OCCT holds at this point: the copy that was re-origined and
+        // then `SetUNotPeriodic`/`SetVNotPeriodic`-ed (`cxx:303-343`). Both go
+        // through `UIso`/`VIso` at the two bounds plus `Geom_BSplineCurve::IsEqual`
+        // (`Geom_BSplineSurface_1.cxx:1350-1390`), which the surface trait
+        // implements; comparing the pole rows directly would be wrong here,
+        // because `Unperiodize` keeps `degree` wrapped extra rows, so the first
+        // and last pole rows are one period apart even on a closed direction.
+        let unper = occt_geom::bspline_surface::GeomBSplineSurface::from_parts(
+            poles.clone(),
+            if rational { Some(weights.clone()) } else { None },
+            knots_u.clone(),
+            knots_v.clone(),
+            deg_u,
+            deg_v,
+            false,
+            false,
+        );
+        use occt_geom::surface::Surface as _;
+        let (closed_u, closed_v) = (unper.is_u_closed(), unper.is_v_closed());
+        if occt_topo::debug_flags::iges_trace() && unper.nb_v_poles() > 2 && unper.nb_u_poles() > 2 && (period_v || closed_v) {
+            eprintln!(
+                "TRACE closed flags u={} v={} nbu={} nbv={} ur={:?} vr={:?}",
+                closed_u,
+                closed_v,
+                unper.nb_u_poles(),
+                unper.nb_v_poles(),
+                unper.u_range(),
+                unper.v_range()
+            );
+            let (v1, v2) = unper.v_range();
+            if let (Ok(a), Ok(b)) = (unper.v_iso(v1), unper.v_iso(v2)) {
+                let mut dmax = 0.0f64;
+                for i in 0..a.nb_poles() {
+                    let p = a.pole(i);
+                    let q = b.pole(i);
+                    dmax = dmax.max((p.x() - q.x()).abs().max((p.y() - q.y()).abs()).max((p.z() - q.z()).abs()));
+                }
+                eprintln!("TRACE viso np={}/{} dmax={dmax:e}", a.nb_poles(), b.nb_poles());
+                eprintln!(
+                    "TRACE viso eq={} deg={}/{} nk={}/{} mults={:?}/{:?} rat={}/{}",
+                    a.is_equal(&b, occt_core::CONFUSION),
+                    a.degree(),
+                    b.degree(),
+                    a.distinct_knots().len(),
+                    b.distinct_knots().len(),
+                    a.multiplicities(),
+                    b.multiplicities(),
+                    a.is_rational(),
+                    b.is_rational()
+                );
+            }
+        }
 
         let mut s = format!(
             "128,{ind_u},{ind_v},{deg_u},{deg_v},{},{},{},{},{}",

@@ -37,6 +37,15 @@ impl ComposeShell {
             Some(f) => f.clone(),
             None => return,
         };
+        if crate::debug_flags::record_phase() {
+            let b = crate::brep_bnd_lib::shape_bnd_box(&face_val);
+            eprintln!(
+                "PHASE cshell-patch torus={} loops={} faces_in={} bbox={b:?}",
+                surf.gp_torus().is_some() as u8,
+                loops.len(),
+                faces.len()
+            );
+        }
 
         // cxx:2984-3010: single loop.
         if loops.len() == 1 {
@@ -175,6 +184,12 @@ impl ComposeShell {
                 // `PerformInfinitePoint` (`cxx:3132`) is `Perform(P, false)`
                 // (`BRepTopAdaptor_FClass2d.cxx:515-522`), same TabOrien path.
                 let st_infin = clas.perform_infinite_point_tab_orien();
+                if crate::debug_flags::record_phase() {
+                    eprintln!(
+                        "PHASE cshell-root i={i} j={j} pt={} inf={}",
+                        st_point as i32, st_infin as i32
+                    );
+                }
                 if st_point != st_infin {
                     break;
                 }
@@ -182,6 +197,9 @@ impl ComposeShell {
             }
             if j >= loops.len() {
                 roots.push(shape);
+            }
+            if crate::debug_flags::record_phase() {
+                eprintln!("PHASE cshell-rootres i={i} root={}", (j >= loops.len()) as u8);
             }
         }
 

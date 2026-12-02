@@ -2,9 +2,18 @@
 use super::*;
 
 impl<'a> Resolver<'a> {
-    pub(in crate::step) fn resolve_loop(&self, rec: &'a Record) -> Result<TopoShape, String> {
+    pub(in crate::step) fn resolve_loop(
+        &self,
+        id: usize,
+        rec: &'a Record,
+    ) -> Result<TopoShape, String> {
         let phase = phase_on();
         let items = parse_ref_list(&rec.args[1]);
+        let _diag_saved = if diag_vertex_roots() {
+            Some(set_diag_loop(Some(id)))
+        } else {
+            None
+        };
         // `StepToTopoDS_TranslateEdgeLoop.cxx:288-403` and `:405-491` bind
         // (confuse) the loop's vertices before the oriented edges are mapped, so a
         // loop whose edges reference distinct `VERTEX_POINT` entities at the same
@@ -159,7 +168,9 @@ impl<'a> Resolver<'a> {
                 if trace {
                     let pf = point_of(&to);
                     eprintln!(
-                        "VBIND1 oe={oe} ec={ec_id} vstart={vstart} vend={vend} ist={ist_v} ise={ise_v} bind nd={from} at {:.12},{:.12},{:.12}",                        pf.x(),
+                        "VBIND1 loop={:?} oe={oe} ec={ec_id} vstart={vstart} vend={vend} ist={ist_v} ise={ise_v} bind nd={from} at {:.12},{:.12},{:.12}",
+                        diag_loop(),
+                        pf.x(),
                         pf.y(),
                         pf.z()
                     );
@@ -209,7 +220,8 @@ impl<'a> Resolver<'a> {
                     if trace {
                         let p = point_of(&v2);
                         eprintln!(
-                            "VBIND2 vs1={vs1} -> vs2={vs2} (ec1 free) at {:.12},{:.12},{:.12}",
+                            "VBIND2 loop={:?} vs1={vs1} -> vs2={vs2} (ec1 free) at {:.12},{:.12},{:.12}",
+                            diag_loop(),
                             p.x(),
                             p.y(),
                             p.z()
@@ -220,7 +232,8 @@ impl<'a> Resolver<'a> {
                     if trace {
                         let p = point_of(&v1);
                         eprintln!(
-                            "VBIND2 vs2={vs2} -> vs1={vs1} (ec2 free) at {:.12},{:.12},{:.12}",
+                            "VBIND2 loop={:?} vs2={vs2} -> vs1={vs1} (ec2 free) at {:.12},{:.12},{:.12}",
+                            diag_loop(),
                             p.x(),
                             p.y(),
                             p.z()

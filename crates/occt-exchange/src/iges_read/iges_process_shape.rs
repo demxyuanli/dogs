@@ -363,8 +363,11 @@ fn perform_face(
         preci
     };
     if face_modes.need_fix_wire() {
+        // One projector cache for the whole face (`ShapeFix_Face.cxx:349`,
+        // `:378`: one `theAdvFixWire` with one `mySurf` across all wires).
+        let mut wire_cache = occt_topo::pcurve_full::ProjectorCache::new();
         for mut wire in wires_stored_on_face(&face) {
-            perform_wire_first_round(&mut wire, &face, wire_preci, ctx, &first_round);
+            perform_wire_first_round(&mut wire, &face, wire_preci, ctx, &first_round, &mut wire_cache);
         }
     }
     trace_face_wires("face-post-first", &face);

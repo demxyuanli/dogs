@@ -703,10 +703,18 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
             .as_ref()
             .map(|s| tname(mesh_surface_type(s.as_ref())))
             .unwrap_or("Other");
-        // `--ptuv x y z preci`: `ShapeAnalysis_Surface::ValueOfUV`
+        // `--ptuv x y z preci du dv`: `ShapeAnalysis_Surface::ValueOfUV`
         // (`ShapeAnalysis_Surface.cxx:1245-1515`) for one point on this face,
         // plus the `Extrema_ExtPS` solution list it selects from.
-        if let (Some([px, py, pz, preci, du, dv]), Some(s)) = (pt, BRepTool::face_surface(face)) {
+        // The point comes in the shape's world frame (`BRep_Tool::Pnt` /
+        // `BRepAdaptor_Curve` answer world coordinates), so the surface must be
+        // the world one: `BRep_Tool::Surface(F, L)` answers the local surface
+        // plus `L`, and using the local one projects the far-away point the
+        // located solid's own offset away (Honda FACE[1482] lands ~19.5 away,
+        // pinning every `Extrema_ExtPS` foot to the `ul + du` window edge).
+        if let (Some([px, py, pz, preci, du, dv]), Some(s)) =
+            (pt, BRepTool::face_surface_world(face))
+        {
             let p = occt_core::gp::GpPnt::new(px, py, pz);
             let (uf, ul) = s.u_range();
             let (vf, vl) = s.v_range();
@@ -1079,6 +1087,22 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                         }
                     }
                     println!("    PCURVE_DEV max={worst:.17e} at t={worst_t:.17}");
+                }
+                // Stored endpoint UV points: `BRep_Tool::UVPoints(E, F)`
+                // (`BRep_Tool.cxx`), what `occt_probe --facepc` prints as
+                // `uv=(...)-(...)`. Not the pcurve box: the box (`pcb` above)
+                // is `BndLib_Add2dCurve` over the real curve, so the two are
+                // only comparable field to field.
+                {
+                    let (pf, pl) =
+                        occt_topo::brep_tool::BRepTool::uv_points(&e, &face);
+                    println!(
+                        "    UVPTS ({:.17},{:.17})-({:.17},{:.17})",
+                        pf.x(),
+                        pf.y(),
+                        pl.x(),
+                        pl.y()
+                    );
                 }
                 // Every stored CurveOnSurface representation of this edge on
                 // this face (slot 0 is what `BRep_Tool::CurveOnSurface` hands a

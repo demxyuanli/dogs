@@ -1066,7 +1066,10 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
         );
     }
     let t = if to { Some(std::time::Instant::now()) } else { None };
-    fix_same_parameter(&tmp, face);
+    // `XSAlgo_ShapeProcessor.cxx:443`: `anEdgeFixer->FixSameParameter(aTmpEdge)`
+    // is the *single-argument* overload, i.e. the empty-face arm
+    // (`ShapeFix_Edge.cxx:790-794`), so the deviation walks every Cos.
+    crate::shhealing::wire_fix::fix_same_parameter_no_face(&tmp);
     pcchk_time::add(&pcchk_time::T_FIXSP, t);
     if crate::debug_flags::do_s_pcchk_trace() {
         eprintln!(
@@ -1106,7 +1109,8 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
             // `XSAlgo` drives its own `ShapeFix_Edge`, so this cache is fresh.
             let mut cache = crate::pcurve_full::ProjectorCache::new();
             let _ = fix_add_pcurve(&pr, face, is_seam, preci, &mut cache);
-            fix_same_parameter(&pr, face);
+            // `XSAlgo_ShapeProcessor.cxx:454`: again the single-argument overload.
+            crate::shhealing::wire_fix::fix_same_parameter_no_face(&pr);
             pcchk_time::add(&pcchk_time::T_ADD, t);
             if to && t0.elapsed().as_secs_f64() > 0.02 {
                 let kind = BRepTool::face_surface(face)
@@ -1123,7 +1127,11 @@ pub(crate) fn edge_pcurve_check(edge: &Edge, face: &Face, preci: f64, is_seam: b
                 );
             }
             let tol_pr = BRepTool::edge_tolerance(&pr);
-            if tol_pr < tol || !same_range {
+            let take = tol_pr < tol || !same_range;
+            if crate::debug_flags::do_s_pcchk_trace() {
+                eprintln!("PCCHK-ADD tol={tol:.9e} tol_pr={tol_pr:.9e} take={}", take as i32);
+            }
+            if take {
                 same_range = reg.edge_geom(&pr.0).map(|g| g.same_range).unwrap_or(true);
                 same_param = BRepTool::same_parameter(&pr);
                 tol = tol_pr;

@@ -86,6 +86,14 @@ impl<'a> Resolver<'a> {
                 // (`ShapeFix_Shape.cxx:257`) turns 1772 imported faces into
                 // 1778 (`FromSTEP.exec.op = FixShape`).
                 let faces = occt_topo::topo_tools::faces_of(&s);
+                if phase {
+                    eprintln!(
+                        "PHASE shell-split item#{} compound={} faces={}",
+                        it,
+                        s.is_compound() as u8,
+                        faces.len()
+                    );
+                }
                 if faces.is_empty() {
                     return Err(format!("#{it}: expected FACE in CLOSED_SHELL"));
                 }

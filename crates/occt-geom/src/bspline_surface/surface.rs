@@ -3,6 +3,7 @@
 //! `Resolution` flag helpers.
 
 use super::*;
+use crate::bspline_curve::GeomBSplineCurve;
 use crate::curve::Curve;
 use crate::surface::Surface;
 use occt_core::gp::{GpTrsf, GpVec};
@@ -70,6 +71,22 @@ impl GeomBSplineSurface {
         }
 
         (u_rational, v_rational)
+    }
+
+    /// The `IsEqual` half of `Geom_BSplineSurface::IsUClosed` /
+    /// `IsVClosed` (`Geom_BSplineSurface_1.cxx:1358-1366`, `:1380-1390`):
+    /// `!aBsF.IsNull() && !aBsL.IsNull() && aBsF->IsEqual(aBsL,
+    /// Precision::Confusion())`. A null iso (degenerate pole grid) is "not
+    /// closed", like the `IsNull()` guard in the C++.
+    fn iso_curves_equal(
+        &self,
+        a: Option<GeomBSplineCurve>,
+        b: Option<GeomBSplineCurve>,
+    ) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a.is_equal(&b, occt_core::CONFUSION),
+            _ => false,
+        }
     }
 }
 
@@ -223,43 +240,30 @@ impl Surface for GeomBSplineSurface {
     }
 
     /// `Geom_BSplineSurface::IsUClosed` (`Geom_BSplineSurface_1.cxx:1350-1366`):
-    /// a surface periodic in U is closed, otherwise the two u-iso curves at
-    /// the first and last parameter must be equal (`IsEqual`, i.e. every pole
-    /// within `Precision::Confusion()`, knots, degree and weights equal).
-    /// The iso curves share the v knots, degree and weights, so the pole rows
-    /// alone decide.
+    /// a surface periodic in U is closed; otherwise `UIso` at `Bounds`' first and
+    /// last U are built and compared with `Geom_BSplineCurve::IsEqual` at
+    /// `Precision::Confusion()`. The comparison must go through the iso curves,
+    /// not the pole rows: an **unperiodized** closed direction keeps `degree`
+    /// extra poles (`Unperiodize` appends the wrapped rows), so the first and
+    /// last pole rows are one period apart and differ even though the two end
+    /// curves coincide.
     fn is_u_closed(&self) -> bool {
         if self.u_periodic {
             return true;
         }
-        let nu = self.poles.len();
-        if nu < 2 {
-            return false;
-        }
-        let a = &self.poles[0];
-        let b = &self.poles[nu - 1];
-        if a.len() != b.len() {
-            return false;
-        }
-        a.iter()
-            .zip(b.iter())
-            .all(|(p, q)| p.square_distance(q) <= 1e-14)
+        let (u1, u2) = self.u_range();
+        self.iso_curves_equal(self.u_iso(u1).ok(), self.u_iso(u2).ok())
     }
 
     /// `Geom_BSplineSurface::IsVClosed` (`Geom_BSplineSurface_1.cxx:1372-1390`):
-    /// periodic in V, or the two v-iso curves at the first and last parameter
-    /// are equal.
+    /// periodic in V, or `VIso` at the two V bounds are equal (see
+    /// [`Self::is_u_closed`] for why the iso curves decide and not the poles).
     fn is_v_closed(&self) -> bool {
         if self.v_periodic {
             return true;
         }
-        if self.poles.is_empty() || self.poles[0].len() < 2 {
-            return false;
-        }
-        let nv = self.poles[0].len();
-        self.poles
-            .iter()
-            .all(|row| row.len() == nv && row[0].square_distance(&row[nv - 1]) <= 1e-14)
+        let (v1, v2) = self.v_range();
+        self.iso_curves_equal(self.v_iso(v1).ok(), self.v_iso(v2).ok())
     }
 
     fn u_iso_curve(&self, u: f64) -> Option<Arc<dyn Curve>> {

@@ -28,6 +28,38 @@
 #   FACE[2019] U high: port starts 1.0 (OCCT 0.99999999999999889); xmax 1.0002032619822938 identical in both
 #   FACE[2271] U high: port starts 1.0 (OCCT 0.99999999999999478); xmax 1.0001269025736326 identical in both
 #   FACE[2301] U low : port pcurve box ends -3.19e-15 (OCCT +5.9e-15), so only OCCT clamps -4.2575221e-6 away
+#   T0M FACE[64]  U low : the port's 2-pole boundary pcurve starts (0,0) exactly, OCCT's starts (3.6417005485e-13, 6.3415207799e-15),
+#                         so only OCCT clamps the -0.00393553857382475 overshoot (hull, z-min 94.204102) and the port keeps it (grid, 94.201581)
+#   T0M FACE[224] U low : the port's boundary pcurve ends at u=+1.3211653993e-14, OCCT's at -3.2745322810e-14 (same 3D point, both Newton
+#                         residues), so only the port clamps the -0.00029567581933690 overshoot (hull, z 26.948714) and OCCT keeps it
+#                         (grid, z 26.986511). OCCT's own mirrored twin of the same patch takes the other branch, so the two OCCT boxes are
+#                         not mirror-equal while the port's are.
+#
+# FAMILY `edgeproj-window-tilt` (TDB rt-step FACE[313] area, 1 cell):
+# `ShapeFix_EdgeProjAux::Init2d` (ShapeFix_EdgeProjAux.cxx:285-350) cuts an
+# infinite `Geom2d_Line` pcurve by the surface bounds. When both components of
+# the line direction are non-zero it takes the common case
+#     cfi = (uf - Pnt.X()) / Dir.X() ; cli = (vl - Pnt.Y()) / Dir.Y()
+# and keeps `min(cfi,cli) .. max(cfi,cli)`. For a u-iso boundary pcurve the
+# direction is a near-vertical line whose X component is a projection residue of
+# order 1e-15, so `cfi` is the parameter where the pcurve leaves the surface's U
+# range, an arbitrary value of order 2*pi. The two engines' residues differ by
+# 8e-15, which moves `cfi` from below to above `cli = 2*pi`:
+#     port Dir.X() 8.152590153898e-15, Pnt.X -5.051519210909e-14 -> cfi 6.196213860320 (< 2pi)
+#     OCCT Dir.X() 6.626577086256e-15, Pnt.X -4.239827581943e-14 -> cfi 6.398216646022 (> 2pi)
+# Below 2*pi the window keeps a real span that excludes the edge start 5.3667,
+# `B.Range` writes it, and `XSAlgo_ShapeProcessor::CheckPCurve`
+# (XSAlgo_ShapeProcessor.cxx:393-412) then compares `Curve3d()->Value(5.3667)`
+# with `Surface()->Value(pcurve(6.196213860))` (11.28 apart), drops the pcurve
+# and `ShapeFix_Edge::FixAddPCurve` reprojects a 25-pole deg-3 interpolate. Above
+# 2*pi both ends clamp onto 2*pi, `|FirstParam-LastParam| < PConfusion` makes
+# `StepToTopoDS_TranslateEdgeLoop.cxx:849-862` skip the Range write, the pcurve
+# keeps its COS range and the line survives. Both readers (this port and OCCT
+# 8.0.0) take the same branch on the same file: reading the port's written STEP
+# gives 54.793146848 for both, reading OCCT's own written STEP gives
+# 54.807487483 for both, and the port reading OCCT's file gives 54.807487482971
+# bit-identical to OCCT. Nothing in Init2d, the Extrema projection or CheckPCurve
+# branches differently; the input 2D line is one projection residue apart.
 #
 Honda GX390 horizontal shaft|read|FACE[8488] bbox|8.3248420079999992 -80.643942164999999 -312.20300475400001 21.489810217999999 -67.436609781000001 -296.056288634|8.3248420080269963 -80.643942164836744 -312.20300475363439 20.553812963352961 -68.493742987245156 -296.05628863448493|BndLib::Add(gp_Torus) samples the V range at pi/4 steps: Fi2 = floor(VMax/(M_PI/4)) + 1 (BndLib.cxx:1550-1606). OCCT VMax is exactly 3*M_PI, 3*M_PI/(M_PI/4) rounds to 12.0, Fi2 = 13 and the index-5 cross-section (radius Ra - Ri*cos45) enters the box, giving x-max 21.489810. The port VMax is 1 ulp below (9.42477796076937757), the quotient rounds to 11.999999999999998, Fi2 = 12 and that cross-section is skipped, giving x-max 20.553813. The 1 ulp is upstream of BndLib: the face VMax is the seam pcurve end, projected by ShapeAnalysis_Surface::ValueOfUV -> ElSLib::TorusParameters, whose local point P.Transformed(Tref) is 2.1e-14 off (a 300-magnitude cancellation) because this surface is not a STEP TOROIDAL_SURFACE but a BSpline recognised as a torus (GeomConvert_SurfToAnaSurf.cxx:604-611 three-point circle -> gp_Ax3(aCenter, aDir)), and the resulting placement directions differ by 1-2 ulp (xd 0.34202014332566816 vs 0.34202014332566810, yd 0.66446302438867499 vs 0.66446302438867511). Nothing in BndLib, ElSLib or the seam code branches differently; the 0.936 mm is one extra 45-degree cross-section of a torus.
 Honda GX390 horizontal shaft|read|FACE[622] bbox|79.901282682000002 15.292268436000001 -259.47976037500001 80.979950470999995 16.308268636000001 -258.76030283099999|79.901282682421012 15.291206429252927 -259.48048777180963 80.9806763212449 16.308268636435002 -258.76030365995649|uv-clamp-equality, U low: the port keeps the -0.00133085580404598 overshoot and samples the 20x20 grid (y-min 15.291206429), OCCT clamps it away (`aUmin < aXmax` holds at 6.5071934224838017e-14 but not at 0.0) and hulls the poles (y-min 15.292268436).
@@ -38,3 +70,262 @@ Honda GX390 horizontal shaft|read|FACE[1851] bbox|-17.022892379999998 -9.6510533
 Honda GX390 horizontal shaft|read|FACE[2019] bbox|37.968648747000003 185.34686239800001 36.454209300000002 62.124035341999999 207.343767966 57.741474152000002|38.010426024440946 185.34496366074126 36.454209301137446 62.127072345771403 207.34376796552127 57.741473497673766|uv-clamp-equality, U high: port xmin=1.0 exactly keeps 1.0002032619822938 (grid: x-min 38.010426), OCCT's 0.99999999999999889 clamps to 1.0 (pole hull: x-min 37.968649).
 Honda GX390 horizontal shaft|read|FACE[2271] bbox|-141.57455808500001 43.255383860999999 -260.58153997099998 -125.06542257300001 57.198721419999998 -257.56164018800001|-141.57485299837793 43.25521734446675 -260.58153997119331 -125.06542257271599 57.19872141961342 -257.56162562546245|uv-clamp-equality, U high: port xmin=1.0 exactly keeps 1.0001269025736326 (grid), OCCT's 0.99999999999999478 clamps to 1.0 (pole hull: y-min 43.255384 vs 43.255217).
 Honda GX390 horizontal shaft|read|FACE[2301] bbox|-1.230214366 74.556385090999996 -45.832884239000002 0.48336025199999999 75.779309424000004 -39.787806387000003|-1.2302143658556002 74.556841714193837 -45.832884238965399 0.48336483665479452 75.779321725897617 -39.787805203141453|uv-clamp-equality, U low: the port's pcurve box ends at -3.19e-15 so `aUmin < aXmax` is false and the -4.2575221e-6 overshoot is kept (grid), OCCT's ends at +5.9e-15 and clamps it (pole hull: y-min 74.556385 vs 74.556842).
+T0M|read|FACE[64] bbox|-7.5000984539999997 -259.04155033400002 94.204102359000004 -6.9999998999999997 -258.02525169699999 95.575058013000003|-7.4999947894707093 -259.04155033409597 94.201580716325395 -6.9999998999889499 -258.03430125046776 95.575109937511286|uv-clamp-equality, U low: the edge pcurve at the patch boundary is a 2-pole chord whose start is (0,0) in the port and (3.6417005485e-13, 6.3415207799e-15) in OCCT (probe zz_uv_boxes / port --faceuv), i.e. one Newton residue apart on an exact boundary point. BRepTools.cxx:272 `(aXmin < aUmin) && (aUmin < aXmax)` then clamps the -0.00393553857382475 overshoot only in OCCT, so OCCT UVBounds U=(0,1) (pole hull, z-min 94.204102) and the port keeps U=(-0.00393553857382475,1) (grid, z-min 94.201581). Every pcurve, the area and the counts agree.
+T0M|read|FACE[224] bbox|-7.4314202720000004 -237.445203276 26.986511267000001 -1.159552447 -235.51810644299999 27.560477919|-7.4313266118154004 -237.44498161846099 26.948713539462698 -1.1595524467396499 -235.51810644329902 27.5604174027456|uv-clamp-equality, U low, opposite direction: the boundary pcurve (OCCT FACE 184 E0, port `--faceuv` pcb) ends at u=+1.3211653993e-14 in the port and at u=-3.2745322810e-14 in OCCT, so `aUmin < aXmax` holds only for the port: the port clamps the -0.00029567581933690 overshoot to 0 (pole hull, z 26.948714) while OCCT keeps U=(-0.00029567581933690157,1) and samples the grid (z 26.986511). The patch's 4x4 poles, its 4 pcurve types and the area agree, and OCCT's mirrored twin of the same patch (FACE 135, U=(0,1.0000000000000209)) takes the hull branch, so the two OCCT boxes are not mirror-equal whereas the port's are.
+T0M|read|FACE[1760] bbox|-35.177746609000003 -180.41610277500001 -184.597672507 26.576975033 -113.89367703000001 -153.77699488499999|-35.17774660949803 -180.41610277532828 -184.59767250721339 26.576975033122221 -113.89367703040972 -157.73457958719152|torus-section-floor: BndLib::Add(gp_Torus) builds the box from V cross-sections at pi/4 steps, Fi1 = floor(VMin/(M_PI/4)) (BndLib.cxx:1550-1560), and unions the circles of those sections (BndLib.cxx:1600-1606). OCCT UVBounds VMin is -4.8229929001094507e-15 (probe UVBOUNDS), so Fi1 = -1 and the index-7 section (center C - Ri*cos45*axis, radius Ra + Ri*cos45) enters the box; the port UVBounds VMin is 0.0 exactly (PORT FACEUV), Fi1 = 0, so index 7 is skipped. Verified from the frame C=(0,-147.15488990286900162,-169.18733369625098817), axis=(0,0.32556815445712706,-0.94551857559932706), xd=(0,0.94551857559932706,0.32556815445712706), Ra=25.5, Ri=7: the index-7 circle inflated to (Ra+Ri*cos45)/cos(pi/8) along xd gives z = -153.777, exactly the OCCT z-max, while the index-0 circle gives -157.7346, exactly the port z-max. The 4.8e-15 is a pole-hull y of one projected pcurve (GeomBndLib_BSplineCurve2d::Box adds poles, GeomBndLib_BSplineCurve2d.cxx:52-57); area, edges and every other cell of the face agree, so the 3.96 is one extra 45-degree section, not a geometry difference.
+
+# FAMILY `pole-row-u-tie` (T0M read, small BSpline patches with a degenerate
+# pole row): the face's arc edge (Geom_Ellipse, range 0..pi/2) ends on the
+# v = -pi/2 degenerate row, where every u is the same 3D point, so the projected
+# u of that end is undetermined. OCCT 8.0.0 itself returns both ends of that row
+# for the same model (zz_getline_dbg, preci = 1e-2):
+#   FACE 53 / 59 -> u = 0.000113636364   (ends of the row: 1/8800)
+#   FACE 55 / 56 -> u = 0.999886364      (1 - 1/8800)
+#   FACE 53 at preci <= 1e-5 -> u = 0.47675, the interior foot
+# and the two candidates are tied at d2 = 5.19e-27 vs 6.23e-27 (FACE 53) and
+# 1.96e-26 vs 1.51e-26 (FACE 55), i.e. below the 1e-13 residue of the projected
+# point: the winner is decided by where SurfaceNewton stopped, not by geometry.
+# The pick then decides ShapeConstruct_ProjectCurveOnSurface::getLine
+# (cxx:1036-1058, myPreci = FixShape.Tolerance3d = the file's UNCERTAINTY 0.01):
+#   u = 0.000113636364 -> maxdist 0.1067 > 0.01 -> four null -> interpolatePCurve
+#                         (OCCT stores a deg-3 / 25-pole curve)
+#   u = 0.999886364    -> maxdist 7.2e-4 < 0.01 -> accept -> 2-pole chord
+# The port lands on the accept branch on these four faces, OCCT on the reject
+# branch; the 3.5e-4 area is the boundary-contour term BRepGProp_Sinert
+# integrates over the pole-row pcurve end, not a surface difference (patch poles,
+# COUNTS and every other cell of the face agree).
+T0M|read|FACE[45] area|0.32084127215885622|0.32119304363042117|pole-row-u-tie: the port takes the getLine accept branch (TRACE getLine kind=Other n=23 np2=2 probes=(1.0,-0.0)(0.9999,-1.5708)) where OCCT rejects it and stores the deg-3/25 interpolate; see the family block above for the tied feet and the 0.1067 vs 7.2e-4 maxdist split.
+T0M|read|FACE[50] area|0.32084387789417562|0.32049278460483938|pole-row-u-tie, mirrored patch: same tie, the port lands 3.5e-4 on the other side (port area below OCCT). Patch poles and every COUNT cell agree.
+T0M|read|FACE[51] area|0.32084411623910769|0.32049431352887803|pole-row-u-tie, mirrored patch: same tie, port 3.5e-4 below OCCT.
+T0M|read|FACE[54] area|0.32085008124980213|0.3211984252509329|pole-row-u-tie: same tie, port 3.5e-4 above OCCT.
+T0M|read|FACE[238] area|5.2759582486953081|5.2757347602130782|pole-row-u-tie, accept/reject the other way: on OCCT FACE 1356 the edge at range (-0.001126561177,0.297177727408) is stored as a deg-3/25-pole interpolate, the port stores a 2-pole chord (probe zz_face_pc_compare vs port `zz_pc_class`, bbox 23.630442,-147.593447,-107.554977). Same corner tie as the family above: the chord runs (0.00011363636,-0.001126561177)-(0.0,0.297177727408), so the port's endpoint u differs by one arbitrary pole-row pick and getLine's maxdist test lands under 0.01 for the port and over it for OCCT. Patch poles, pcurve types of the other three edges and every COUNT agree.
+T0M|read|FACE[255] area|57.169716062057987|57.172227835488385|pole-row-u-tie: OCCT FACE 467 stores the u=0 boundary edge as a 2-pole chord from (-6.23e-16,1.4343730005665938) to (0.00011363636363567296,-0.0024089158384594371) and its v=-0.0024089 Line edge runs u=(0.000113636364..1.0); the port stores the same edge as a deg-3/47-pole interpolate pinned at u=0 and the Line edge at u=(0..1). The two deg-3/47 pole rows are otherwise identical (u=0 and u=1 with the same v steps), and the 1.1363636e-4 = 1/8800 offset is the same one the family block records on FACE 53/59, so the 5.2e-4 is the boundary-contour term BRepGProp_Sinert integrates between u=0 and u=0.000113636364, not a surface difference.
+T0M|read|FACE[180] area|3.0745853596787986|3.0747010188413872|pole-row-u-tie: OCCT FACE 490's edge (0,0.1004485691) is a 2-pole chord from (0,-7.2e-19) to (0.00011363636363649207,-0.10044856909972703); the port stores a deg-3/25-pole interpolate from (0,0) to (0,-0.100448569099727). The port's getLine trace on that edge reads probes=(0.0001,-0.1004)(0.0,0.0)(0.0,0.0)(1.0,0.0): its second endpoint came out u=1.0 while OCCT's is u=-7.2e-19, and both are on the patch's degenerate v=0 row (that row's own edge is a 2-pole chord in both readers with PCURVE_DEV max 7.5e-6 < myPreci 0.01, i.e. the whole row is one 3D point). The u=1.0 pick turns the candidate chord into a full-patch diagonal, so maxdist > 0.01 and getLine returns four null; the stored interpolate then integrates 1.16e-4 more area. Patch poles and every COUNT cell agree.
+TDB|read|FACE[213] area|20.029617187006693|20.030690892786563|pole-row-u-tie: the face (OCCT FACE 1029, `--box 17.293819 15.345080 -85.659013 23.276400 17.500000 -78.045616`) is the u=[0,1] x v=[5.4e-16,1.1870138019] band whose degenerate corner row leaves the corner's u arbitrary: the port's `Extrema_ExtPS` and OCCT's both return three feet for it at u=0.00011363.., u=0.186, u=0.99988636.. with d2 in the 1e-27..1e-28 range (port ZZ_EXTPS n=1/3 d2=1.42e-28, n=2/3 d2=2.30e-28, n=3/3 d2=5.56e-27 on the sibling point). OCCT keeps u=0.99988636363632344 = 1 - 1/8800 on that corner, so its v=max Line pcurve ends at parameter 0.999886363636 (probe `EDGE pcrange=(0,0.999886363636) box2d u=(0,0.99988636363632344)`) and its u=1 boundary is a 2-pole deg-1 chord from (0.99988636363632344,9.19e-16) to (1.0000000000000004,1.1870138019), leaving a 1.1364e-4 wide notch in the corner. The port lands on u=1.0 exactly: its Line covers u=[0,1] (`LN p=(1,1.187) d=(-1,0)`, COS range [0,1]) and its u=1 edge is a 47-pole deg-3 interpolate from (1.0,5.4e-16) to (1.0000000000000002,1.187), so the contour closes. The 1.076e-3 is the `BRepGProp_Sinert` boundary-contour term across that notch, not a surface difference: the probe's own product Gauss over the full rectangle gives 20.03069301087417 (the port's 20.030690892786563 with its v order 61 vs 64) while OCCT's `SurfaceProperties` integrates the notched domain and reports 20.029617187006693. The two deg-3/47-pole rows, the two Lines, the patch poles and every COUNT cell agree.
+TDB|read|FACE[167] bbox|-21.706984955999999 -23.554413217 -82.816600430999998 -5.1223020730000002 -9.0447719759999998 -77.603053630999995|-21.705086324152802 -23.552357319312001 -82.816565008586792 -5.1223020728806397 -9.0294819325750808 -77.603053630984405|uv-clamp-equality, U low: the face's edge 1 (OCCT FACE 825, `--box` above) is a 2-pole deg-1 pcurve whose 2d box is u=(-0.00027427516591951097,-2.6196751313706547e-17) in OCCT and u=(-0.00027427516591852,+3.5e-16) in the port, i.e. its high end straddles the surface u-min by 4e-16. `BRepTools::AddUVBounds` (BRepTools.cxx:270-280) clamps the -2.7427522e-4 overshoot only when `(aXmin < aUmin) && (aUmin < aXmax)`, which holds for the port's +3.5e-16 and fails for OCCT's -2.6e-17: OCCT UVBounds U=(-0.00027427516591951097,1) (probe `UVBounds u=(-0.00027427516591951097,1)`), port U=[0,1] (`--faceuv idx=1183 U=[0,1.0]`). The wider OCCT range is out of bounds, so `GeomBndLib_BSplineSurface::Box` samples the 20x20 grid (y-min -9.044771976) while the port hulls the poles (y-min -9.029481933). V bounds, every other pcurve box, the area (127.81962997145241 vs 127.8196310544148) and every COUNT cell agree.
+# FAMILY `t0m-rt-knife` (T0M, the write/read modes): the cells below are the
+# same faces the `T0M|read|*` entries above already document, re-printed after
+# each engine round-trips its own file. Two mechanisms, both already probed:
+#   * the small BSpline patches with a degenerate pole row reproduce the
+#     `pole-row-u-tie` accept/reject flip of the read entries (same patch box,
+#     same 3.5e-4), and the uv-clamp bbox cells repeat `uv-clamp-equality`;
+#   * T0M rt-step FACE[250] area is OCCT's own writer/reader non-idempotency:
+#     OCCT reads the source at 53.178272420006699 and its own written file at
+#     53.171764769400987 (6.5e-3), while the port keeps 53.178267818715099 on
+#     its file, and `x-step` (both readers on the port's file) is cell-clean -
+#     the same shape of discontinuity as the TDB|rt-step|FACE[313] entry.
+T0M|rt-step|FACE[45] area|0.32084127216838487|0.32119304363255313|pole-row-u-tie, same patch box as the read entry (port takes the getLine accept branch, OCCT rejects it); the rt-step numbers are the written file's re-read.
+T0M|rt-step|FACE[50] area|0.32084387791206193|0.32049278462262204|pole-row-u-tie, mirrored patch (read entry above).
+T0M|rt-step|FACE[51] area|0.32084411624129761|0.3204943135281641|pole-row-u-tie, mirrored patch (read entry above).
+T0M|rt-step|FACE[54] area|0.32085008126204484|0.32119842526331605|pole-row-u-tie (read entry above).
+T0M|rt-step|FACE[65] bbox|-7.5000984539999997 -259.04155033400002 94.204102359000004 -6.9999998999999997 -258.02525169699999 95.575058013000003|-7.4999947894707875 -259.04155033400002 94.201580716325381 -6.9999998999889996 -258.03430125040626 95.575109937510888|uv-clamp-equality, U low: the same face as the read `FACE[64] bbox` entry (the rt-step face order shifts it by one): the boundary pcurve start is one Newton residue apart, so `(aXmin < aUmin) && (aUmin < aXmax)` clamps the -0.00393553857382475 overshoot only in OCCT.
+T0M|rt-step|FACE[180] area|3.0745853597234438|3.0747010188860409|pole-row-u-tie: the u=1.0 pick turns the candidate chord into a full-patch diagonal so getLine returns four null and the stored interpolate adds 1.16e-4 (read entry above).
+T0M|rt-step|FACE[224] bbox|-7.4314202720000004 -237.445203276 26.986511267000001 -1.159552447 -235.51810644299999 27.560477919|-7.4313266118149999 -237.44498161839999 26.948713539463 -1.15955244674 -235.5181064432 27.560417402746001|uv-clamp-equality, U low, opposite direction (read entry above): the pcurve end is +1.3e-14 in the port and -3.3e-14 in OCCT, so only the port clamps the -2.956e-4 overshoot.
+T0M|rt-step|FACE[238] area|5.2759582488385437|5.2757347603563165|pole-row-u-tie, accept/reject the other way (read entry above).
+T0M|rt-step|FACE[250] area|53.171764769400987|53.178267818715099|writer-non-idempotent: OCCT reads the source at 53.178272420006699 and its own written file at 53.171764769400987, the port keeps 53.178267818715099 from its file, and x-step (both readers on the port's file) agrees - so the 6.5e-3 appears only in OCCT's own write/read cycle.
+T0M|rt-step|FACE[255] area|57.169716062182879|57.172227835612979|pole-row-u-tie: OCCT stores the u=0 boundary edge as a 2-pole chord to u=0.00011363636 and the port a deg-3/47-pole interpolate pinned at u=0 (read entry above).
+T0M|rt-step|FACE[1760] bbox|-35.177746609000003 -180.41610277500001 -184.597672507 26.576975033 -113.89367703000001 -153.77699488499999|-35.17774660949803 -180.41610277525942 -184.59767250716197 26.576975033126818 -113.89367703034056 -157.73457958714098|torus-section-floor: BndLib::Add(gp_Torus) takes V cross-sections at pi/4 steps and Fi1 = floor(VMin/(M_PI/4)); OCCT's UVBounds VMin is -4.82e-15 (Fi1 = -1, index-7 section enters) and the port's is 0.0 exactly (Fi1 = 0), so the 3.96 is one extra 45-degree section (read entry above).
+T0M|rt-brep|FACE[45] area|0.32084127215885627|0.32119304363042123|pole-row-u-tie (read entry above); the BREP writer stores the same pcurve set.
+T0M|rt-brep|FACE[50] area|0.32084387789417562|0.32049278460483938|pole-row-u-tie, mirrored patch (read entry above).
+T0M|rt-brep|FACE[51] area|0.32084411623910769|0.32049431352887803|pole-row-u-tie, mirrored patch (read entry above).
+T0M|rt-brep|FACE[54] area|0.32085008124980186|0.3211984252509329|pole-row-u-tie (read entry above).
+T0M|rt-brep|FACE[64] bbox|-7.5000984539999997 -259.04155033400002 94.204102359000004 -6.9999998999999997 -258.02525169699999 95.575058013000003|-7.4999947894707093 -259.04155033409597 94.201580716325395 -6.9999998999889499 -258.03430125046776 95.575109937511286|uv-clamp-equality, U low (same pair as the read `FACE[64] bbox` entry, re-printed by the BREP round-trip).
+T0M|rt-brep|FACE[180] area|3.0745853596788382|3.0747010188414263|pole-row-u-tie (read entry above).
+T0M|rt-brep|FACE[224] bbox|-7.4314202720000004 -237.445203276 26.986511267000001 -1.159552447 -235.51810644299999 27.560477919|-7.4313266118154004 -237.44498161846099 26.948713539462698 -1.1595524467396499 -235.51810644329902 27.5604174027456|uv-clamp-equality, U low, opposite direction (same pair as the read `FACE[224] bbox` entry).
+T0M|rt-brep|FACE[238] area|5.2759582486953081|5.2757347602130782|pole-row-u-tie, accept/reject the other way (read entry above).
+T0M|rt-brep|FACE[255] area|57.169716062057987|57.172227835488385|pole-row-u-tie (read entry above).
+T0M|rt-brep|FACE[1760] bbox|-35.177746609000003 -180.41610277500001 -184.597672507 26.576975033 -113.89367703000001 -153.77699488499999|-35.17774660949803 -180.41610277532828 -184.59767250721339 26.576975033122221 -113.89367703040972 -157.73457958719152|torus-section-floor, the same pi/4 cross-section floor as the read entry, re-printed by the BREP round-trip.
+T0M|rt-iges|FACE[47] area|0.32084198646225282|0.321193043466662|pole-row-u-tie, same patch box as the read FACE[45] entry (the IGES round-trip renumbers the faces): port takes the getLine accept branch, OCCT rejects it.
+T0M|rt-iges|FACE[49] area|0.32084316057637696|0.32049278168901457|pole-row-u-tie, mirrored patch (read FACE[50] entry).
+T0M|rt-iges|FACE[51] area|0.32084483081965226|0.32049431039099141|pole-row-u-tie, mirrored patch (read FACE[51] entry).
+T0M|rt-iges|FACE[54] area|0.3208507959078376|0.32119842546624994|pole-row-u-tie (read FACE[54] entry).
+T0M|rt-iges|FACE[64] bbox|-7.5000984539999997 -259.04155033400002 94.204102359000004 -6.9999998999999997 -258.02525169699999 95.575058013000003|-7.4999947894826464 -259.04155033399996 94.20158071604267 -6.9999998999999997 -258.03430124999898 95.575109937874259|uv-clamp-equality, U low (same pair as the read `FACE[64] bbox` entry, re-printed by the IGES round-trip).
+T0M|rt-iges|FACE[180] area|3.0745853700277537|3.0747010198817351|pole-row-u-tie (read entry above).
+T0M|rt-iges|FACE[238] area|5.2759582505995635|5.2757347621174553|pole-row-u-tie, accept/reject the other way (read entry above).
+T0M|rt-iges|FACE[255] area|57.169716059552293|57.17222783298562|pole-row-u-tie (read entry above).
+# END FAMILY `t0m-rt-knife`.
+TDB|rt-brep|FACE[213] area|20.029617187006693|20.030690892786563|pole-row-u-tie, same corner as the read entry above (the BREP writer stores the same pcurve set, so the pair repeats bit for bit): OCCT keeps u=0.99988636363632344 = 1 - 1/8800 on the face's degenerate corner and leaves a 1.1364e-4 notch in the Sinert contour, the port lands on u=1.0 and closes it.
+TDB|rt-brep|FACE[167] bbox|-21.706984955999999 -23.554413217 -82.816600430999998 -5.1223020730000002 -9.0447719759999998 -77.603053630999995|-21.705086324152802 -23.552357319312001 -82.816565008586792 -5.1223020728806397 -9.0294819325750808 -77.603053630984405|uv-clamp-equality, U low, same pair as the read entry above (the BREP writer stores the same pcurve boxes): the edge 1 2-pole box high end is +3.5e-16 in the port and -2.6196751313706547e-17 in OCCT, so only the port clamps the -2.7427522e-4 U overshoot and only the port hulls the poles instead of sampling the grid.
+TDB|rt-step|FACE[213] area|20.029617187002899|20.030690892786048|pole-row-u-tie, rt-step: each engine reads back its own written file, and the corner-u tie (read entry above) reproduces in both because the written numbers round the same way; x-step (both readers on the port's file) is cell-clean, so the readers agree on one file and the 1.07e-3 is the same unclamped vs notched Sinert contour.
+TDB|rt-step|FACE[167] bbox|-21.706984955999999 -23.554413217 -82.816600430999998 -5.1223020730000002 -9.0447719759999998 -77.603053630999995|-21.705086324150002 -23.552357319310001 -82.81656500858 -5.1223020728809994 -9.0294819325750009 -77.60305363098|uv-clamp-equality, U low, rt-step: the same 4e-16 pcurve-box sign decides the `(aXmin < aUmin) && (aUmin < aXmax)` clamp in both engines' own written files, giving the grid box in OCCT and the pole hull in the port; the values are the re-printed file numbers of the read pair.
+TDB|rt-iges|FACE[213] area|20.029617186876518|20.030690892937113|pole-row-u-tie, rt-iges: each engine reads back its own IGES file; the corner-u tie reproduces with the IGES writer's rounding, and x-iges (both readers on the port's file) is cell-clean, so this is the same unclamped vs notched Sinert contour and not a reader branch.
+TDB|rt-step|FACE[2074] bbox|-22.274170648999998 26.398498385 -216.204632172 -22.118174814 35.124045055000003 -206.40312179|-22.272292539360002 26.400376495210999 -216.2027540624 -22.120052924259998 35.122166945061011 -206.40499989989999|writer-pcurve-residue, edge tolerance: the face is a Plane, and `BRepBndLib::Add` boxes a plane face from its edges' 3D curves enlarged by `BRep_Tool::Tolerance(edge)` plus `Enlarge(Tolerance(face))` (BRepBndLib.cxx:127-131), so the OCCT box is the port box grown by exactly 1.8782100275099251e-3 on all six sides (the port's max Z is the surface bound -206.4049999). That tolerance is the edge 4 (index 3, 3D range 0.278655316405..1.121705309943) tolerance after each engine reads back its own written STEP: in OCCT's file the edge's pcurve on the neighbouring BSpline face is `LINE Pnt=(1.823690314347E-12,-1.998401444325E-15) Dir=(-1.626091727768E-12,1.)`, its reader rejects it, rebuilds a Geom2d_BSplineCurve whose v end is 1.1215174908061454 (1.87819e-4 short of the 3D end) and raises the edge tolerance to 1.8782100275099251e-3; in the port's file the same pcurve is `LINE Pnt=(1.908612920892E-12,-1.7763568394E-15) Dir=(-1.701527936057E-12,1.)`, its reader keeps it (Geom2d_Line, v end 1.1217053099429983 = the 3D end) with tol 1e-7, which is what the ORIGINAL data\occ\TDB.stp already gives (Geom2d_Line, tol 1e-7). Both readers agree on each file: the port reading the OCCT-written file reports the same -22.274170648999998 box and 1.878e-3 tolerance, and reading its own file the same -22.272292539360002 box as OCCT, so this is one projection residue in the written 2D line flipping OCCT's own pcurve accept/reject, not a reader branch difference. CORRECTED 2026-12-02 (measured on fresh files): the rebuild is identical on both files - OCCT reading the port's file produces the same Geom2d_BSplineCurve deg=3 npoles=4 uv=(26.398000335711043,11.797753962500025)-(34.812386250139816,11.276875029900026) as reading its own file, so the reader is NOT the variable; the stored per-edge tolerance is. Source data/occ/TDB.stp gives edge3 (0..0.0312027) 1.9563192068358185e-4 and edge4 (0.2786553..1.1217053) 1e-7; OCCT reading the port's file returns exactly those (1.9563191826642328e-4 and 1e-7), OCCT reading its own file returns edge3 1e-7 and edge4 1.8782100275099251e-3. The OCCT round trip moves the tolerance off edge3 onto edge4 and inflates it; the port writer is idempotent under OCCT's reader. Reproducing this would mean degrading the port's stored tolerances to match an OCCT writer defect, so this cell stays KNIFE as OCCT writer non-idempotency and must not be "fixed" in the port. See T001-residual-map.md section "Record-parity occ rung: TDB rt-step FACE[2074] bbox".
+TDB|rt-step|FACE[313] area|54.807487482971013|54.793146847752084|edgeproj-window-tilt: the face's edge 4 pcurve (the ellipse arc at u=0, 3D range 5.366711752..6.283185307) is an infinite Geom2d_Line in both written files; the port's has Pnt=(-5.051519210909e-14,-6.28318530718) Dir=(8.152590153898e-15,1), OCCT's has Pnt=(-4.239827581943e-14,-6.28318530718) Dir=(6.626577086256e-15,1). ShapeFix_EdgeProjAux::Init2d (cxx:285-350) computes cfi=(uf-Pnt.X())/Dir.X(), which is the parameter where the pcurve leaves the surface U range: 6.196213860320 for the port (below cli=2pi) and 6.398216646022 for OCCT (above it). Below 2pi the cut window [6.196213860320,6.283185307180] excludes the edge start, B.Range writes it (port PCRANGE 6.196213860319859..6.283185307179968), XSAlgo_ShapeProcessor::CheckPCurve (cxx:393-412) then measures 11.283 between Curve3d()->Value(5.366711752) and Surface()->Value(pcurve(6.196213860)), removes the pcurve, and ShapeFix_Edge::FixAddPCurve reprojects a 25-pole deg-3 bspline; above 2pi both ends clamp onto 2pi so StepToTopoDS_TranslateEdgeLoop.cxx:849-862 skips the Range write and the line survives. Both readers agree on each file (port file: port 54.793146847752084, OCCT 54.793146847752517; OCCT file: port 54.807487482971013, OCCT 54.807487482971013), so this is one projection residue in the 2D line, not a reader branch difference.
+
+# FAMILY `end4-pole-row-tie` (end4 read/rt-step/rt-brep/rt-iges, FACE[275]/[276]
+# area): the two faces are twins of one BSpline patch whose u = 0 boundary is a
+# degenerate pole row, i.e. the whole row maps to the single point
+# (-4921.9182348720997, -552, -450.76349208180102) (port --ptuv: `urow gap min=0`,
+# `iso_deg=(true,false)`). Every v in [0,1] is therefore an exact preimage, and
+# the projected corner v is what the two oracle versions disagree on. Measured,
+# not inferred:
+#   OCCT 8.0.0 (`zz_getline_dbg end4.stp 242.69 242.71 5.08e-2`), on both twins
+#     (FACE 5715 / 7302): the top edge is the third one, its pcurve is
+#     accepted -- `end3=(-0.000000000,1.000000000) ... maxdist=5.070596e-03
+#     verdict=accept` (the face's FixShape.Tolerance3d is 5.08e-2), and every
+#     Extrema_ExtPS window it prints reports `nb=1`:
+#       ext     win [0,1]x[0,1]                -> uv=(0.0, 0.034282165416777) d2=0
+#       ext0    win [0,1]x[-2.47e-4,1+2.47e-4] -> uv=(0.0, 0.033811389757405) d2=0
+#       ext1    win [-1.05e-4,1+1.05e-4]x[0,1] -> uv=(0.0, 0.056088153365419) d2=2.10e-25
+#       ext2    win [-1.05e-4,1.05e+0]x[-2.47e-4,1+2.47e-4]
+#                                              -> uv=(0.0, 0.055146874382966) d2=3.23e-27
+#     i.e. on this degenerate row 8.0.0 keeps exactly one foot per window.
+#   port (release record_dump, ZZ_VOU on the same corner point):
+#     `du=5.330542526e-4 dv=0.0 ... ext=(-1.49e-15, 0.3127985802939632) d=0`
+#     and `--ptuv` on the same face (explicit [uf-du,ul+du] window, PCONFUSION)
+#     enumerates three feet, all `d=0`:
+#       (0.0, 0.03428216363210632), (0.0, 1.0), (0.0, 0.55819928327097723)
+#     The real call's picked foot is 0.31279858, which is NOT the first of that
+#     enumerated list, so the tie-break rule itself is still UNPINNED; all this
+#     family records is the measured outcome: 8.0.0 lands on v = 1.0, the port
+#     does not, and `v = 1.0` is the singular end of the row where getLine's
+#     normal check is disabled (ShapeConstruct_ProjectCurveOnSurface.cxx:
+#     1040-1046), so 8.0.0 accepts the 2-pole chord while the port returns null
+#     from getLine, falls through to `Perform`'s tail and stores the deg-3 /
+#     25-pole interpolate (cxx:769-771) whose C2 bow reaches v = 1.0001303 and
+#     adds 7.559e-3 of BRepGProp_Sinert contour area. The port cannot follow
+#     8.0.0 here without abandoning the 8.0.1 Extrema_GenExtPS rewrite (see
+#     docs/goals/brep-kernel-parity/notes/T001-residual-map.md).
+end4|read|FACE[275] area|242.69971774277101|242.70727699566811|end4-pole-row-tie: OCCT corner v=1.0 -> getLine accept -> 2-pole chord; port v=0.31279858 -> bail -> deg-3/25 interpolate (family block above).
+end4|read|FACE[276] area|242.69972105709468|242.70728034360687|end4-pole-row-tie, mirrored twin (family block above).
+end4|rt-step|FACE[275] area|242.69971774796903|242.70727700104655|end4-pole-row-tie: each engine reads back its own written STEP; the corner tie reproduces because both files round the same way (family block above).
+end4|rt-step|FACE[276] area|242.69972106027021|242.70728034695523|end4-pole-row-tie, mirrored twin, rt-step (family block above).
+end4|rt-brep|FACE[275] area|242.69971774277101|242.70727699566811|end4-pole-row-tie: the BREP writer stores the same pcurve set, so the read pair repeats bit for bit (family block above).
+end4|rt-brep|FACE[276] area|242.69972105709479|242.70728034360687|end4-pole-row-tie, mirrored twin, rt-brep (family block above).
+end4|rt-iges|FACE[275] area|242.69971909561747|242.70727832595605|end4-pole-row-tie: each engine reads back its own IGES file; the tie reproduces with the IGES writer rounding (family block above).
+end4|rt-iges|FACE[276] area|242.69972287291077|242.70728213881418|end4-pole-row-tie, mirrored twin, rt-iges (family block above).
+# END FAMILY `end4-pole-row-tie`.
+
+# FAMILY `end4-bbox-knot-hunt` (end4 read/rt-brep, FACE[434]/[435]/[436] bbox).
+# The three faces are three instances of one deg-3 (U) / deg-3 (V) patch family,
+# area 5746.7855395336319 / ...5548487241 / ...5579385996 on both engines (rel
+# 3e-10), and their face UV windows agree to 1e-12: `U=[0.009896992..., 0.5049504950504...]`,
+# `V=[0,1]`. The bbox still lands 52.4796598691 apart because the width is decided
+# by `BSplCLib::Hunt`, which compares with a strict `<` (`BSplCLib.cxx`, the
+# dichotomy `if (theArray.Value(aMid) < theX)`), so a `umax` that sits exactly on
+# the interior knot 0.504950495050421 returns one knot index lower than a `umax`
+# one ulp above it. `ComputePolesIndexes` (`GeomBndLib_BSplineSurface.cxx:40-57`,
+# port `geom_bnd_lib/spline_helpers.rs:106-151`) turns that index into the pole
+# range the convex-hull branch adds, so the two branches differ at the upper end
+# of the pole range and the box is either 115.17166872194 or 167.65132859121
+# wide (+52.4796598691 on xmax; xmin/ymin/zmin identical).
+# Which side of the tie each instance lands on is a last-bit property of that
+# instance's projected trim parameter, and it differs per engine:
+#   FACE[434] (x=1237): OCCT umax=0.50495049505042111 (+1 ulp) -> wide 1405.3666645180001;
+#                       port umax=0.50495049505042100 (exact knot) -> narrow 1352.88700464883.
+#   FACE[435] (x=3237): OCCT umax=0.50495049505042100 (exact) -> narrow 3352.8870046490001;
+#                       port umax=0.50495049505042267 (+2.7e-16) -> wide 3405.3666645180997.
+#   FACE[436] (x=2237): OCCT umax=0.50495049505042100 (exact) -> narrow 2352.8870046490001;
+#                       port umax=0.50495049505042222 (+2.2e-16) -> wide 2405.3666645180997.
+# Measured, both sides, 6/6 on the rule (OCCT `zz_face_bnd` prints `uv=`+`box=`
+# per face; port `record_dump --faceuv` prints FACEUV). Neither engine is wrong
+# for its own input: the port's box is the one its own `umax` selects, exactly as
+# 8.0.0's is. The residual is the ulp of the trim edge's projected parameter, the
+# same `uv-clamp-equality` class as the Honda / T0M / TDB cells above. rt-brep
+# repeats the read pair bit for bit because both writers store the same pcurve.
+end4|read|FACE[434] bbox|1237.7153359270001 -617.86722616899999 -1809.7975053079999 1405.3666645180001 -607.37499990000003 -1723.840373988|1237.71533592689 -617.86722616909492 -1809.7975053075002 1352.88700464883 -607.37499989999708 -1723.84037398791|end4-bbox-knot-hunt: OCCT umax 1 ulp above knot -> wide hull, port umax exactly on knot -> narrow (family block above).
+end4|read|FACE[435] bbox|3237.7153359270001 -617.86722616899999 -1809.7975053079999 3352.8870046490001 -607.37499990000003 -1723.840373988|3237.71533592689 -617.86722616909492 -1809.7975053075002 3405.3666645180997 -607.37499989999708 -1723.84037398791|end4-bbox-knot-hunt: mirrored twin, OCCT umax on knot -> narrow, port 2.7e-16 above -> wide (family block above).
+end4|read|FACE[436] bbox|2237.7153359270001 -617.86722616899999 -1809.7975053079999 2352.8870046490001 -607.37499990000003 -1723.840373988|2237.71533592689 -617.86722616909492 -1809.7975053075002 2405.3666645180997 -607.37499989999708 -1723.84037398791|end4-bbox-knot-hunt: third instance, OCCT umax on knot -> narrow, port 2.2e-16 above -> wide (family block above).
+end4|rt-brep|FACE[434] bbox|1237.7153359270001 -617.86722616899999 -1809.7975053079999 1405.3666645180001 -607.37499990000003 -1723.840373988|1237.71533592689 -617.86722616909492 -1809.7975053075002 1352.88700464883 -607.37499989999708 -1723.84037398791|end4-bbox-knot-hunt, rt-brep: the BREP writer stores the same pcurve set, so the read pair repeats bit for bit (family block above).
+end4|rt-brep|FACE[435] bbox|3237.7153359270001 -617.86722616899999 -1809.7975053079999 3352.8870046490001 -607.37499990000003 -1723.840373988|3237.71533592689 -617.86722616909492 -1809.7975053075002 3405.3666645180997 -607.37499989999708 -1723.84037398791|end4-bbox-knot-hunt, mirrored twin, rt-brep (family block above).
+end4|rt-brep|FACE[436] bbox|2237.7153359270001 -617.86722616899999 -1809.7975053079999 2352.8870046490001 -607.37499990000003 -1723.840373988|2237.71533592689 -617.86722616909492 -1809.7975053075002 2405.3666645180997 -607.37499989999708 -1723.84037398791|end4-bbox-knot-hunt, third instance, rt-brep (family block above).
+# END FAMILY `end4-bbox-knot-hunt`.
+
+# FAMILY `end4-rtstep-line-tilt` (end4 rt-step, FACE[243]/[245]/[246]/[531]/[532]/
+# [533] bbox). Same discontinuity as `end4-bbox-knot-hunt` - a face U window that
+# lands on the interior knot 0.666666666666 decides whether
+# `ComputePolesIndexes` keeps the last pole column - but here the tie is created
+# by the file each writer emits, and it is measured in BOTH directions, which is
+# what makes it a coincidence of two last bits and not a port defect:
+#   FACE[243] (and [245]/[246], one patch family, delta 8.6607744104):
+#     read (source STEP, no PCURVE) both engines ymin = -531.9823233324 (wide).
+#     rt-step: OCCT's written file reads back -523.321548922 (one pole row
+#     dropped), the port's written file reads back -531.9823233324 (unchanged).
+#   FACE[531] (and [532]/[533], delta 27.9882154886):
+#     read both engines ymin = -532.98526946 (narrow).
+#     rt-step: OCCT's written file reads back -532.98526946 (unchanged), the
+#     port's written file reads back -560.9734849486 (one pole row added).
+# The pcurve of the face's u = const edge is a `Geom2d_Line` (STEP `LINE`); the
+# trace on FACE[243] is:
+#   surface, identical text in both files (the poles too: -531.9823232324 appears
+#     18 times in each):
+#       B_SPLINE_SURFACE_WITH_KNOTS('',3,3,...,(4,2,2,4),(4,1,1,4),
+#         (0.,0.333333333333,0.666666666666,1.),(0.,0.428571428571,
+#          0.714285714286,1.),.UNSPECIFIED.)
+#     so the double 0.66666666666600005 is the same interior knot on both sides.
+#   the u = const pcurve, port (end4.port.rt-step.step):
+#       #1487738=CARTESIAN_POINT('',(0.666666666666,1.007473858395E-16));
+#       #1487739=DIRECTION('',(1.33226762955E-15,1.));      <- tilted
+#   the u = const pcurve, OCCT (end4.occ.rt-step.step):
+#       #1475241 = CARTESIAN_POINT('',(0.666666666666,5.138217850691E-16));
+#       #1475243 = DIRECTION('',(0.,1.));                   <- exactly axial
+#   read back (`record_dump --faceuv`, the port as the reader for both files):
+#       port file FACEUV U=[0.33333333333299886,0.66666666666600138]
+#         -> umax = knot + 12 ulp  (the 1.33226762955E-15 direction component)
+#       occ  file FACEUV U=[0.33333333333300003,0.66666666666600005]
+#         -> umax = the knot bit for bit
+#   `BSplCLib::Hunt` compares with a strict `<`, so `umax == knot` selects the
+#   pole range ending before the last column and `umax == knot + 12 ulp` selects
+#   one column more; the extra column carries y = -531.9823232324 and the box
+#   grows by exactly 8.6607744104 on ymin while xmin/ymin-max/z are identical.
+# The tilt itself is a last-bit property of the two corner projections
+# (`getLine`'s `aDirL = (aP2d(3) - aP2d(1)) / |...|`,
+# ShapeConstruct_ProjectCurveOnSurface.cxx:1080-1086, port
+# `pcurve_full/surface_projector/curve_projection.rs:847-861`), and both engines
+# emit tilted directions on their own edge sets: of the 121 vertical 2D line
+# directions in each file, the port has 101 exact `(0.,1.)` and 20 tilted, OCCT
+# 78 exact and 43 tilted. So neither engine "always" lands on the knot; each
+# cell is one coincidence of a `1e-15` direction component with a 12-digit knot.
+# The source has no PCURVE at all, so the in-memory pcurve is synthesised:
+# `record_dump --faceuv data/occ/flex/end4.stp` on the same face gives
+# `U=[0.33333333333287196,0.66666666666642804]` (umax = knot + 3.8e-13) with the
+# `u = const` edge's box `[0.66666666666642671,...,0.66666666666642804,...]`,
+# i.e. in memory both engines sit well clear of the knot (the ~1e-13 scatter of
+# synthesised endpoints, which is why read mode agrees). Writing quantises the
+# LINE's point to the 12-digit knot and leaves the residual in the direction
+# only, so the tie is created by the write/read pair, not present before it.
+# Both readers agree on each written file (x-step keeps only FACE[399]), so the
+# difference is the text, not the reader or the box algorithm.
+end4|rt-step|FACE[243] bbox|805.03520383199998 -523.32154892200003 -1623.4879877430001 952.60452475900001 -493.00883828399998 -1580.5905665339999|805.03520383199998 -531.98232333239991 -1623.4879877430001 952.60452475909995 -493.00883828369996 -1580.5905665339999|end4-rtstep-line-tilt: OCCT's written pcurve direction is exactly (0.,1.) -> umax == knot -> last pole column dropped; the port writes 1.33226762955E-15 -> umax = knot + 12 ulp -> column kept (family block above).
+end4|rt-step|FACE[245] bbox|2805.0352038320002 -494.33038730499999 -1623.4879877430001 2952.604524759 -464.01767666699999 -1580.5905665339999|2805.0352038320002 -502.99116171610001 -1623.4879877430001 2952.604524759 -464.01767666749998 -1580.5905665339999|end4-rtstep-line-tilt, same patch family at x=2805 (family block above).
+end4|rt-step|FACE[246] bbox|805.03520383199998 -494.33038730499999 -1623.4879877430001 952.60452475900001 -464.01767666699999 -1580.5905665339999|805.03520383199998 -502.99116171610001 -1623.4879877430001 952.60452475909995 -464.01767666749998 -1580.5905665339999|end4-rtstep-line-tilt, same patch family at x=805 / second y row (family block above).
+end4|rt-step|FACE[531] bbox|684.61363247300005 -532.98526946000004 -2033.9747859209999 744.54002398600005 -477.00883828399998 -1817.797505105|684.61363247270003 -560.9734849486 -2033.9747859210001 744.54002398559999 -477.00883828369996 -1817.797505105|end4-rtstep-line-tilt, mirrored: the source reads narrow on both engines, the port's written pcurve tilt adds the pole column, OCCT's written file keeps it out (family block above).
+end4|rt-step|FACE[532] bbox|1684.6136324730001 -532.98526946000004 -2033.9747859209999 1744.5400239860001 -477.00883828399998 -1817.797505105|1684.6136324729998 -560.9734849486 -2033.9747859210001 1744.5400239860001 -477.00883828369996 -1817.797505105|end4-rtstep-line-tilt, mirrored twin at x=1684 (family block above).
+end4|rt-step|FACE[533] bbox|2684.6136324730001 -532.98526946000004 -2033.9747859209999 2744.5400239860001 -477.00883828399998 -1817.797505105|2684.6136324730001 -560.9734849486 -2033.9747859210001 2744.5400239860001 -477.00883828369996 -1817.797505105|end4-rtstep-line-tilt, mirrored twin at x=2684 (family block above).
+# END FAMILY `end4-rtstep-line-tilt`.
+
+# FAMILY `end4-xs-pcurve-pick` (end4 rt-step + x-step, FACE[399] bbox).
+# The face is one of three instances of a deg-3/deg-3 patch family (area
+# 4475.5332702...). Read mode on the source agrees on all three, so the split is
+# created by the write/read pair. On the file the PORT wrote both readers are
+# opened on the same text: BRepTools::UVBounds gives
+# U=[-2.68e-15,0.50000000000099998] on the port and
+# U=[-2.681318264148e-15,0.50000000000117661] on OCCT; the surface interior knot
+# is `0.500000000001`, whose 12-digit text parses to exactly
+# `0.50000000000099998`. So the port's umax is the knot bit for bit and OCCT's is
+# `knot + 1.77e-13`, and `BSplCLib::Hunt`'s strict `<` drops vs keeps the last U
+# pole column. The box rule is not the culprit: the third instance, whose window
+# does land above the knot, prints the wide box on the port too.
+# The window differs because the two readers keep a different pcurve for the
+# face's 47-pole boundary edge. The file text is 12-digit (`0.496073882868`, one
+# occurrence) and the port's `--faceuv` poles are that text
+# (`P1=0.50000000000099998,0.99598832096800005`); `zz_uv_boxes` prints OCCT's as
+# `P1=0.50000000000117661,0.99598832096941436`, i.e. every pole differs at the
+# 12th digit, the signature of a projection. OCCT's E0 ends with tol
+# 2.6797292945842891e-05, E1..E3 keep 1e-7.
+# Both engines compute the same same-parameter deviation for the file pcurve
+# (port DOGS_PCCHK_TRACE: 2.679729270e-5), so they part company at
+# `XSAlgo_ShapeProcessor::CheckPCurve` (`XSAlgo_ShapeProcessor.cxx:344-500`), the
+# `aTolerancePr < aTolerance` verdict (`cxx:457-465`). Measured on the three
+# instances: tol 2.679729270e-5 / tol_pr 2.679729299e-5 -> keep; 2.679702158e-5 /
+# 2.679702103e-5 -> reproject; 2.679765124e-5 / 2.679765139e-5 -> keep. The two
+# tolerances are numerically tied at ~1e-8 relative (3e-13 absolute on 2.7e-5),
+# which is the noise floor of two independently computed deviation integrals, so
+# the strict `<` lands on a different sample on each engine. Not a control-flow
+# gap: `BRepLib_ValidateEdge::myIsExactMethod` is false and `SetExactMethod` is
+# never called, so OCCT runs `processApprox` (22 control points), which is what
+# the port ports; `read.stdsameparameter.mode` is 0 at read time (verified with
+# the probe), so `cxx:436-441` does not clear the flag either.
+end4|rt-step|FACE[399] bbox|2404.5411231610001 -521.52096580800003 -1809.7975053079999 2416.2194514530001 -435.02651505099999 -1702.2033521799999|2404.8728182270002 -521.52096580839998 -1809.7975053080002 2416.2064669719998 -463.01473053959995 -1703.247244122|end4-xs-pcurve-pick: OCCT's XSAlgo re-projects the written pcurve (umax = knot + 1.77e-13, column kept), the port keeps the file pcurve (umax == knot, column dropped); the `tol_pr < tol` verdict ties at 1e-8 relative (family block above).
+end4|x-step|FACE[399] bbox|2404.5411231610001 -521.52096580800003 -1809.7975053079999 2416.2194514530001 -435.02651505099999 -1702.2033521799999|2404.8728182270002 -521.52096580839998 -1809.7975053080002 2416.2064669719998 -463.01473053959995 -1703.247244122|end4-xs-pcurve-pick, x-step: both readers open the port's own file, so the pair repeats bit for bit (family block above).
+# END FAMILY `end4-xs-pcurve-pick`.

@@ -696,9 +696,13 @@ fn transfer_cdsr(
                 Some(t)
             };
             if let Some(tr) = apply {
-                if let Ok(copy) = occt_topo::shape_ops::transformed_copy(&shape, &tr) {
-                    shape = copy;
-                }
+                // `ApplyTransformation` (`cxx:412-420`): `shape.Move(TopLoc_Location(Trsf))`,
+                // i.e. a location, never a geometry bake. Baking here made every
+                // assembly instance a distinct unlocated TShape, so the writer
+                // could no longer recognise the repeated product (port 180
+                // distinct solids vs OCCT 151 on Honda) and the written file
+                // read back with one extra vertex.
+                shape.move_location(&occt_core::toploc::TopLocLocation::from_transformation(&tr));
             }
         }
     }
@@ -773,12 +777,11 @@ fn transfer_srr(
     } else {
         bld.make_compound_of(&children).0
     };
-    // `ApplyTransformation(OneResult|Cund, Trsf)` (`cxx:1408-1417`).
+    // `ApplyTransformation(OneResult|Cund, Trsf)` (`cxx:1408-1417`): a location,
+    // as in the CDSR arm above (`cxx:412-420`).
     if let Some(t) = trsf {
         if t.form() != occt_core::gp::TrsfForm::Identity {
-            if let Ok(copy) = occt_topo::shape_ops::transformed_copy(&shape, &t) {
-                shape = copy;
-            }
+            shape.move_location(&occt_core::toploc::TopLocLocation::from_transformation(&t));
         }
     }
     let binder = shape_binder(shape);

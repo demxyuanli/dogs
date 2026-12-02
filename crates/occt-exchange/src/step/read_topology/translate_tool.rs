@@ -1,6 +1,43 @@
 //! Top-level `StepToTopoDS_TranslateTool::Bind` dispatch over the STEP entity type, plus `StepToTopoDS_TranslateVertex`.
 use super::*;
 
+thread_local! {
+    /// Diagnostic only (`ZZ_STEP_VP`): the entity id of the transfer root that is
+    /// currently being resolved. `None` outside a root transfer. Used to print one
+    /// `ZZVP` line per `VERTEX_POINT` create / bind-reuse with the root that
+    /// reached it, so the per-root vertex census can be diffed against OCCT.
+    static DIAG_ROOT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Diagnostic only: the `EDGE_LOOP` entity id currently being resolved, so
+    /// the `ZZVP` / `VBIND` traces can be ordered per loop.
+    static DIAG_LOOP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set the [`DIAG_LOOP`] for the duration of one `EDGE_LOOP` resolution.
+pub(in crate::step) fn set_diag_loop(id: Option<usize>) -> Option<usize> {
+    DIAG_LOOP.with(|l| l.replace(id))
+}
+
+/// The `EDGE_LOOP` currently being resolved, if the diagnostic is on.
+pub(in crate::step) fn diag_loop() -> Option<usize> {
+    DIAG_LOOP.with(|l| l.get())
+}
+
+/// True when the `ZZ_STEP_VP` diagnostic switch is on.
+pub(in crate::step) fn diag_vertex_roots() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ZZ_STEP_VP").is_some())
+}
+
+/// The transfer root recorded by [`diag_vertex_roots`], if any.
+fn diag_root() -> Option<usize> {
+    DIAG_ROOT.with(|r| r.get())
+}
+
+/// Set the [`diag_root`] for the duration of a root transfer.
+pub(in crate::step) fn set_diag_root(id: Option<usize>) -> Option<usize> {
+    DIAG_ROOT.with(|r| r.replace(id))
+}
+
 impl<'a> Resolver<'a> {
     pub(in crate::step) fn resolve_shape(&self, id: usize) -> Result<TopoShape, String> {
         let rec = self.record(id)?;
@@ -16,6 +53,17 @@ impl<'a> Resolver<'a> {
         let is_vertex = rec.type_name == "VERTEX_POINT";
         if is_vertex {
             if let Some(v) = self.vertex_bind.borrow().get(&id) {
+                if diag_vertex_roots() {
+                    let p = BRepTool::vertex_point_world(&Vertex(v.clone()));
+                    eprintln!(
+                        "ZZVP reuse #{id} root={:?} loop={:?} p={:.12},{:.12},{:.12}",
+                        diag_root(),
+                        diag_loop(),
+                        p.x(),
+                        p.y(),
+                        p.z()
+                    );
+                }
                 return Ok(v.clone());
             }
         }
@@ -69,11 +117,16 @@ impl<'a> Resolver<'a> {
         } else {
             None
         };
+        let diag_saved_root = if is_root_transfer && diag_vertex_roots() {
+            Some(set_diag_root(Some(id)))
+        } else {
+            None
+        };
         let shape = match rec.type_name.as_str() {
             "VERTEX_POINT" => self.resolve_vertex(id, rec),
             "EDGE_CURVE" => self.resolve_edge(id, rec),
             "ORIENTED_EDGE" => self.resolve_oriented_edge(rec),
-            "EDGE_LOOP" => self.resolve_loop(rec),
+            "EDGE_LOOP" => self.resolve_loop(id, rec),
             "VERTEX_LOOP" => self.resolve_vertex_loop(rec),
             // `POLY_LOOP` needs face/surface context from `TranslateFace`
             // (`StepToTopoDS_TranslateFace.cxx:666-687`); standalone resolve is
@@ -97,6 +150,9 @@ impl<'a> Resolver<'a> {
         };
         if let Some(saved) = root_scope {
             *self.vertex_bind.borrow_mut() = saved;
+        }
+        if let Some(saved) = diag_saved_root {
+            set_diag_root(saved);
         }
         self.resolving.borrow_mut().remove(&id);
         match shape {
@@ -140,6 +196,16 @@ impl<'a> Resolver<'a> {
         let p = self.resolve_point(pid)?;
         // `cxx:108`: `MakeVertex(V, P2->Pnt(), Precision::Confusion())`.
         let v = self.b.make_vertex(p, occt_core::precision::CONFUSION).0;
+        if diag_vertex_roots() {
+            eprintln!(
+                "ZZVP new #{id} root={:?} loop={:?} p={:.12},{:.12},{:.12}",
+                diag_root(),
+                diag_loop(),
+                p.x(),
+                p.y(),
+                p.z()
+            );
+        }
         // `cxx:109`: `aTool.Bind(aVertex, V)` - the tool map the loop rebinds
         // (`TranslateEdgeLoop.cxx:384-396`, `:466-477`) and `Init` (`cxx:70`)
         // read back; it is scoped per transfer root in `resolve_shape`.

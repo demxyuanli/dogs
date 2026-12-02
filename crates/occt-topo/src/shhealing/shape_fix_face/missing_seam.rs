@@ -119,8 +119,9 @@ impl ShapeFixFace {
                 }
             };
             if crate::debug_flags::iges_trace_wire() {
+                let b = crate::brep_bnd_lib::shape_bnd_box(&face.0);
                 eprintln!(
-                    "DBGSEAM face={:#x} nbw={} i={} u={isuopen} v={isvopen} deg={isdeg}",
+                    "DBGSEAM face={:#x} nbw={} i={} u={isuopen} v={isvopen} deg={isdeg} bbox={b:?}",
                     Arc::as_ptr(&face.0.tshape) as usize,
                     ws.len(),
                     i + 1
@@ -343,6 +344,13 @@ impl ShapeFixFace {
             );
             let (m2c0, m2c1) = pick(&m2, coord);
             let (m1c0, m1c1) = pick(&m1, coord);
+            if crate::debug_flags::iges_trace_wire() {
+                let (fu1, fu2, fv1, fv2) = brep_tools::uv_bounds(&face);
+                eprintln!(
+                    "DBGSEAM-SHIFT face={:#x} coord={coord} isneg={isneg} period={period:.9} m1=({m1c0:.9},{m1c1:.9}) m2=({m2c0:.9},{m2c1:.9}) shiftw2={shiftw2:.9} facebox=({fu1:.9},{fu2:.9},{fv1:.9},{fv2:.9})",
+                    Arc::as_ptr(&face.0.tshape) as usize
+                );
+            }
             // cxx:2077-2078: `m1[coord][0] = min(...)`, `m1[coord][1] = max(...)`
             // — the update lands on whichever pair `coord` selects (V when
             // `ismodeu`), not on U.
@@ -554,6 +562,13 @@ impl ShapeFixFace {
         // ShapeFix_Wire::FixSmall(true, Precision()) with SetContext, then
         // Context()->Remove empty wires / faces; Apply rebuilds (cxx:2302).
         let mut nb_faces = 0usize;
+        if crate::debug_flags::record_phase() {
+            let n = result
+                .as_ref()
+                .map(|r| crate::topo_tools::faces_of(r).len())
+                .unwrap_or(0);
+            eprintln!("PHASE seam-clean-in faces={n}");
+        }
         if let Some(res) = result.clone() {
             for f in crate::topo_tools::faces_of(&res) {
                 let mut nb_wires = 0usize;
@@ -568,6 +583,10 @@ impl ShapeFixFace {
                         true,
                         Some(&self.context),
                     );
+                    let remaining = edges_of_wire(&w2).len();
+                    if crate::debug_flags::record_phase() {
+                        eprintln!("PHASE seam-clean-wire edges_after={remaining}");
+                    }
                     if edges_of_wire(&w2).is_empty() {
                         // cxx:2287-2290.
                         self.context.remove(&w.0);
@@ -581,6 +600,9 @@ impl ShapeFixFace {
                     continue;
                 }
                 nb_faces += 1;
+            }
+            if crate::debug_flags::record_phase() {
+                eprintln!("PHASE seam-clean-out nb_faces={nb_faces}");
             }
             // cxx:2302.
             result = self.context.apply_option(&res);

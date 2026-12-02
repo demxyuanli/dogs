@@ -117,16 +117,11 @@ fn check_same_parameter_opt(edge: &Edge, face: Option<&Face>) -> f64 {
             // curve range and `TolU = curve.Resolution(Precision::Confusion())`,
             // then `Perform`ed at every control point.
             //
-            // UNPORTED: `CurveOnSurface` has no `Resolution` override, so the
-            // cos `TolU` is `Curve`'s default `Precision::Parametric(Confusion)`
-            // instead of `Adaptor3d_CurveOnSurface::Resolution`
+            // `TolU` comes from `CurveOnSurface::Resolution`
             // (`Adaptor3d_CurveOnSurface.cxx:1364-1370`:
             // `myCurve->Resolution(min(mySurface->UResolution(R3d),
-            // mySurface->VResolution(R3d)))`). The ingredients exist
-            // (`occt_geom::approx_same_parameter::{u_resolution,v_resolution}` +
-            // `pcurve.resolution`), but the override lives on the shared
-            // meshing/discretisation adaptor, so it is registered rather than
-            // changed here.
+            // mySurface->VResolution(R3d)))`), which
+            // `meshing::edge_discret::CurveOnSurface::resolution` implements.
             let mut ref_ext = LocateExtPC::default();
             ref_ext.initialize(c3d.as_ref(), first, last, c3d.resolution(CONFUSION));
             let cos = CurveOnSurface::new(pc.clone(), surf.clone(), *cf, *cl);
@@ -529,7 +524,16 @@ fn fix_same_parameter_opt(edge: &Edge, face: Option<&Face>) {
             if brl_tol < brl_dev {
                 brl_tol = brl_dev; // cxx:895-898
             }
-            if brl_tol < maxdev {
+            let picked = brl_tol < maxdev;
+            if zz_sp() {
+                let (fp, lp) = BRepTool::edge_parameters(edge);
+                eprintln!(
+                    "ZZ_SPP was_sp={} tol={tol:.9e} maxdev={maxdev:.9e} brl_tol={brl_tol:.9e} brl_dev={brl_dev:.9e} picked={} range=[{fp:.9e},{lp:.9e}]",
+                    was_sp as i32,
+                    picked as i32
+                );
+            }
+            if picked {
                 copy_pcurves(edge, copy); // cxx:906
                 maxdev = brl_tol; // cxx:907
                 reg.set_edge_tolerance(&edge.0, brl_tol); // cxx:908

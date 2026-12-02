@@ -89,7 +89,52 @@ fn collect_solids(shells: &[TopoShape]) -> (Vec<ShellHoles>, Vec<(TopoShape, i32
     }
     for (i, shell1) in shells.iter().enumerate() {
         // cxx:135 `BRep_Tool::IsClosed(aShell1)` — edge-fold, not Closed flag.
-        if !BRepTool::is_closed(shell1) || edges_of(shell1).is_empty() {
+        let closed = BRepTool::is_closed(shell1);
+        if !closed || edges_of(shell1).is_empty() {
+            if trace {
+                // Why the shell cannot be a root: cxx:134-137 has no print, so
+                // name the unpaired edge occurrences the fold leaves behind.
+                // `BRepTool::is_closed` folds *occurrences* (`TopExp_Explorer`),
+                // so the walk here must not use the distinct-shape helper.
+                let occurrences = crate::topo_tools::explorer_shapes(shell1, ShapeType::Edge);
+                let mut folded: Vec<TopoShape> = Vec::new();
+                let mut excluded = 0usize;
+                for e in &occurrences {
+                    let deg = BRepTool::is_degenerated(&crate::shape::Edge(e.clone()));
+                    if deg
+                        || matches!(
+                            e.orientation(),
+                            crate::abs::Orientation::Internal | crate::abs::Orientation::External
+                        )
+                    {
+                        excluded += 1;
+                        continue;
+                    }
+                    match folded.iter().position(|f| is_same(f, e)) {
+                        Some(k) => {
+                            folded.remove(k);
+                        }
+                        None => folded.push(e.clone()),
+                    }
+                }
+                eprintln!(
+                    "COLLECT i={i} skip closed={} faces={} edge_occ={} excluded={} left={}",
+                    closed,
+                    faces_of(shell1).len(),
+                    occurrences.len(),
+                    excluded,
+                    folded.len()
+                );
+                for e in folded.iter().take(6) {
+                    let bbox = crate::brep_bnd_lib::shape_bnd_box(e);
+                    let ori = e.orientation();
+                    let key = crate::topo_tools::shape_map_key(e);
+                    eprintln!(
+                        "COLLECT i={i} left ori={ori:?} key=({},{:?}) bbox={bbox:?}",
+                        key.0, key.1
+                    );
+                }
+            }
             continue;
         }
         let st = if let Some((_, found)) = status.iter().find(|(s, _)| is_same(s, shell1)) {

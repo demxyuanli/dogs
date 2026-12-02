@@ -53,6 +53,7 @@ impl ShapeFixFace {
         // `ShapeAnalysis_Wire(aWire, myFace, aTolerance3d)` (`cxx:2356-2357`)
         // with `aTolerance3d = ShapeFix_Root::Precision()`.
         let precision = self.precision;
+        let stored_len = stored.len();
         for wire in stored {
             if crate::shhealing::check_small_area_with_precision(&wire, &face, precision) {
                 nb_removed += 1; // cxx:2362-2365: null area, wire skipped
@@ -62,6 +63,9 @@ impl ShapeFixFace {
             }
         }
 
+        if crate::debug_flags::record_phase() {
+            eprintln!("PHASE smallarea stored={stored_len} removed={nb_removed} kept={nb_wires}");
+        }
         if nb_removed == 0 {
             return false; // cxx:2371-2374
         }

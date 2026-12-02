@@ -290,6 +290,79 @@ impl ShapeFixFace {
         self.context = context;
     }
 
+    /// Diagnostic: dump per-edge p-curve type / range / 2D box, matching the
+    /// `ZZD` print added to the local OCCT `ShapeFix_Face.cxx` copy. Only faces
+    /// whose U box touches the `T0M` torus seam window are printed.
+    pub fn dump_pcurves(&self, stage: &str) {
+        if std::env::var_os("ZZD").is_none() {
+            return;
+        }
+        let Some(face) = self.face.as_ref() else {
+            return;
+        };
+        let (u1, u2, v1, v2) = crate::brep_tools::uv_bounds(face);
+        if u2 < 7.6 && u1 > -4.0 {
+            return;
+        }
+        eprintln!(
+            "ZZD stage={stage} key={:#x} box=({u1:.9},{u2:.9},{v1:.9},{v2:.9}) surf={:?}",
+            Arc::as_ptr(&face.0.tshape) as usize,
+            BRepTool::face_surface(face).map(|s| (
+                s.u_range(),
+                s.v_range(),
+                s.u_period(),
+                s.rectangular_trimmed_basis().is_some(),
+                s.is_u_periodic()
+            ))
+        );
+        for w in crate::topo_tools::explorer_shapes(&face.0, crate::abs::ShapeType::Wire) {
+            let inner = crate::topo_tools::explorer_shapes(&w, crate::abs::ShapeType::Edge);
+            eprintln!(
+                "ZZD wire ori={:?} edges={}",
+                w.orientation(),
+                inner.len()
+            );
+        }
+        for e in crate::topo_tools::explorer_shapes(&face.0, crate::abs::ShapeType::Edge) {
+            let edge = crate::shape::Edge(e);
+            let key = occt_topology::tgeometry::GeometryRegistry::shape_key(&face.0);
+            let stored = occt_topology::tgeometry::GeometryRegistry::global()
+                .edge_pcurves(&edge.0, key)
+                .len();
+            let cos = crate::boptools_2d::curve_on_surface_range(&edge, face);
+            let rng = cos.as_ref().map(|c| (c.1, c.2));
+            let ends = cos.as_ref().map(|c| {
+                (
+                    c.0.value(c.1),
+                    c.0.value(c.2),
+                    c.0.value(0.5 * (c.1 + c.2)),
+                )
+            });
+            let mut bx = occt_core::bnd::BndBox2d::new();
+            crate::brep_uv_bounds::add_uv_bounds_edge(face, &edge, &mut bx);
+            let b = bx.get().unwrap_or((0.0, 0.0, 0.0, 0.0));
+            eprintln!(
+                "ZZD   r=({:?}) box=({:.9},{:.9},{:.9},{:.9}) ori={:?} npc={} ends={:?}",
+                rng.map(|r| format!("{:.9},{:.9}", r.0, r.1)),
+                b.0,
+                b.1,
+                b.2,
+                b.3,
+                edge.0.orientation(),
+                stored,
+                ends.map(|(a, z, m)| format!(
+                    "{:.9},{:.9} -> {:.9},{:.9} mid {:.9},{:.9}",
+                    a.x(),
+                    a.y(),
+                    z.x(),
+                    z.y(),
+                    m.x(),
+                    m.y()
+                ))
+            );
+        }
+    }
+
     /// `Init(face)` (`ShapeFix_Face.cxx:181-224` body used by Shell's per-face
     /// loop at `ShapeFix_Shell.cxx:123-124`).
     pub fn init(&mut self, face: &Face) {

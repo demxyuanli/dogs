@@ -70,12 +70,23 @@ pub struct WireFirstRoundStatus {
 
 /// First wire round of `ShapeFix_Face::Perform` (`ShapeFix_Face.cxx:376-458`
 /// via `ShapeFix_Wire::Perform` with Lacking/SelfIntersection off).
+///
+/// `cache` is the face round's `ShapeConstruct_ProjectCurveOnSurface::myCache`
+/// (`cxx:66`, `:676-683`). OCCT keeps it in the `ShapeConstruct_ProjectCurveOnSurface`
+/// owned by `ShapeFix_Edge`, owned by `ShapeFix_Wire`, and `ShapeFix_Face`
+/// reuses ONE `theAdvFixWire` for every wire of the face (`ShapeFix_Face.cxx:349`,
+/// `:378`, `:524`) with the same `ShapeAnalysis_Surface` handle, so
+/// `SetSurface` (`cxx:676-683`) never clears it between wires. The anchors of
+/// the previously projected pcurve therefore choose the `2*PI` branch of the
+/// next wire's pcurve, which is what puts a torus corner face's seam-adjacent
+/// edge into the same U period as the rest of the face.
 pub fn perform_wire_first_round(
     wire: &mut Wire,
     face: &Face,
     preci: f64,
     ctx: &mut crate::shape_fix_compose_shell::SharedReShape,
     modes: &WireFixModes,
+    cache: &mut crate::pcurve_full::ProjectorCache,
 ) -> WireFirstRoundStatus {
     let mut status = WireFirstRoundStatus::default();
     if crate::debug_flags::iges_trace_wire() {
@@ -149,7 +160,6 @@ pub fn perform_wire_first_round(
             trace_wire("after-connected", wire);
         }
     }
-    let mut cache = crate::pcurve_full::ProjectorCache::new();
     let mut overdegen: Option<usize> = None;
     let mut edge_curves_changed = false;
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:618-633`):
@@ -183,7 +193,7 @@ pub fn perform_wire_first_round(
         let edge = edges[i].clone();
         let is_seam = seams[i];
         cache.done4 = false;
-        let added = fix_add_pcurve(&edge, face, is_seam, preci, &mut cache);
+        let added = fix_add_pcurve(&edge, face, is_seam, preci, cache);
         edge_curves_changed |= added;
         if !is_seam && cache.done4 {
             if super::super::singularity::split_edge_over_singularity(wire, face, &edge, i, ctx) {
@@ -197,7 +207,7 @@ pub fn perform_wire_first_round(
         i += 1;
     }
     if let Some(k) = overdegen {
-        super::super::singularity::adjust_overdegen_pcurve(wire, face, k, preci, &mut cache);
+        super::super::singularity::adjust_overdegen_pcurve(wire, face, k, preci, cache);
         edge_curves_changed = true;
     }
     // `cxx:866-880`: `NeedFix(myFixRemoveCurve3dMode, false)` — off at `-1`.
@@ -267,7 +277,7 @@ pub fn perform_wire_first_round(
                     } else if !check_pcurve_range(first, last, c2d.as_ref()) {
                         let is_seam = seams[i];
                         reg.remove_pcurves_on_surface(&edge.0, &face.0);
-                        let _ = fix_add_pcurve(edge, face, is_seam, preci, &mut cache);
+                        let _ = fix_add_pcurve(edge, face, is_seam, preci, cache);
                         edge_curves_changed = true;
                     }
                 }

@@ -122,8 +122,10 @@ impl ShapeFixFace {
         let t_all = std::time::Instant::now();
         let t_init = std::time::Instant::now();
         let a_init_face = initial_face.0.clone();
+        self.dump_pcurves("before-apply");
         let mut face = apply_face(&initial_face, &mut self.context);
         self.face = Some(face.clone());
+        self.dump_pcurves("entry");
         let d_init = t_init.elapsed().as_secs_f64();
 
         let saved_precision = self.precision;
@@ -165,6 +167,17 @@ impl ShapeFixFace {
             let first_modes = self.wire_modes.first_wire_round();
             let mut fixed = false;
             let mut is_fix_reorder = false;
+            // `ShapeFix_Face::Perform` reuses ONE `theAdvFixWire` for every wire
+            // of the face (`cxx:349`, `:378`) with the same `mySurf` handle, so
+            // `ShapeFix_Edge::myProjector` and its `myCache`
+            // (`ShapeConstruct_ProjectCurveOnSurface.cxx:66`, cleared only by
+            // `SetSurface` at `cxx:676-683`) carry the previous wire's pcurve
+            // endpoints into the next wire's projection. The `2*PI` branch of a
+            // pcurve on a periodic surface is chosen from those anchors
+            // (`fixPeriodicityTroubles`, `cxx:946-1013`), so a fresh cache per
+            // wire puts one wire of a torus face half a period away from the
+            // rest of the face.
+            let mut wire_cache = crate::pcurve_full::ProjectorCache::new();
 
             for child in stored_children(&s_face) {
                 if child.shape_type() != ShapeType::Wire {
@@ -189,6 +202,7 @@ impl ShapeFixFace {
                     wire_precision,
                     &mut self.context,
                     &first_modes,
+                    &mut wire_cache,
                 );
                 is_fix_reorder |= round.reorder_done;
                 reorder_done5 |= round.reorder_done5;
@@ -231,6 +245,7 @@ impl ShapeFixFace {
         }
 
         let d_first = t_first.elapsed().as_secs_f64();
+        self.dump_pcurves("after-wires");
         // `cxx:493-494`.
         self.result = Some(face.0.clone());
         let sav_shape = face.0.clone();
@@ -347,8 +362,7 @@ impl ShapeFixFace {
             }
             if self.fix_wires_two_coinc_edges() {
                 self.status |= DONE7;
-            }
-            if self.modes.need_fix_intersecting_wires() && self.fix_intersecting_wires() {
+            }            if self.modes.need_fix_intersecting_wires() && self.fix_intersecting_wires() {
                 self.status |= DONE6;
             }
             if self.modes.need_fix_orientation() && self.fix_orientation() {
@@ -356,16 +370,29 @@ impl ShapeFixFace {
             }
 
             let mut need_split = true;
+            let mut natural = false;
             if self.fix_add_natural_bound() {
                 need_split = false;
+                natural = true;
                 self.status |= DONE5;
             }
+            let mut split = false;
             if self.modes.need_fix_split_face()
                 && need_split
                 && self.map_wires.len() > 1
                 && self.fix_split_face()
             {
+                split = true;
                 self.status |= DONE8;
+            }
+            if crate::debug_flags::record_phase() && self.map_wires.len() > 1 {
+                let b = crate::brep_bnd_lib::shape_bnd_box(&a_init_face);
+                eprintln!(
+                    "PHASE face-multiwire wires={} natural={} split={} bbox={b:?}",
+                    self.map_wires.len(),
+                    natural as u8,
+                    split as u8
+                );
             }
         }
 
@@ -394,6 +421,14 @@ impl ShapeFixFace {
         }
         let final_root = self.context.apply(&a_init_face);
         self.result = Some(final_root.clone());
+        if crate::debug_flags::record_phase() {
+            let n = crate::topo_tools::explorer_shapes(&final_root, crate::abs::ShapeType::Face)
+                .len();
+            if n != 1 {
+                let b = crate::brep_bnd_lib::shape_bnd_box(&a_init_face);
+                eprintln!("PHASE face-split faces={n} bbox={b:?}");
+            }
+        }
 
         if self.modes.need_fix_small_area_wire() {
             for small_face in stored_faces(&final_root) {

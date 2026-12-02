@@ -56,3 +56,4 @@ use shape_fix_face_perform::*;
 use step_to_geom_bspline::*;
 pub(in crate::step) use phase_stats::*;
 pub(in crate::step) use translate_face::{dump_face_time, face_time_since, face_time_snapshot};
+pub(in crate::step) use translate_tool::{diag_loop, diag_vertex_roots, set_diag_loop};

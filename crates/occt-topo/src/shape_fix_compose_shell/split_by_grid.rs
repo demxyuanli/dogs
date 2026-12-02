@@ -21,6 +21,27 @@ impl ComposeShell {
         };
         let (uf, ul, vf, vl) = crate::brep_tools::uv_bounds(&face);
         let (umin, umax, vmin, vmax) = self.grid.bounds();
+        if crate::debug_flags::record_phase() {
+            eprintln!(
+                "PHASE grid face-uv=({uf:.6},{ul:.6},{vf:.6},{vl:.6}) grid=({umin:.6},{umax:.6},{vmin:.6},{vmax:.6}) closed={} uclosed={} vclosed={}",
+                self.closed_mode as u8, self.u_closed as u8, self.v_closed as u8
+            );
+            if (self.grid.u_joint_value(1) - 1.384362).abs() < 1e-3 {
+                for e in crate::topo_tools::explorer_shapes(&face.0, crate::abs::ShapeType::Edge) {
+                    let edge = crate::shape::Edge(e);
+                    let cos = crate::boptools_2d::curve_on_surface_range(&edge, &face);
+                    let tp = cos.as_ref().map(|c| (c.1, c.2));
+                    let (a, b) = crate::brep_tool::BRepTool::edge_parameters(&edge);
+                    let t3d = crate::brep_tool::BRepTool::edge_curve(&edge);
+                    eprintln!(
+                        "PHASE uvbox-edge pcr={:?} 3dr=({a:.6},{b:.6}) has3d={} closed={}",
+                        tp,
+                        t3d.is_some(),
+                        crate::brep_tool::BRepTool::is_closed_edge(&edge)
+                    );
+                }
+            }
+        }
 
         // cxx:2142.
         let pprec = TOLINT;

@@ -59,7 +59,7 @@ $inv = [System.Globalization.CultureInfo]::InvariantCulture
 # ten-minute one; it also changes what the record contains when the switch is
 # one of the dump modes. Clear them here so a run is graded on the default
 # pipeline, and print what was cleared instead of silently dropping it.
-$script:DiagEnvPattern = '^(ZZ|DOGS_|OCC_|PROBE_|CLS_|IGES_|PORT_|RECORD_|FSTAT_|PCDUMP|MAT2D_|FSRDBG|DBG|SPLIT_DBG|PLNDBG|SFS_PROBE|SHARING_CENSUS|UVISO|UVEDGE|PCRAW|PCREV|PCINIT|PCSET_BT|PCPROJ|EDGEBOX|FACEBOX|FG$|DOVR|DUMP_OBJ|CHKDBG|EDEFPROBE|EINFO|EPROBE|POSTFACE|PREDC|ICF_TRACE|INF3D_TRACE|GCFTRACE|GEXT_DBG|MSHFACEDBG)'
+$script:DiagEnvPattern = '^(ZZ|DOGS_|OCC_|PROBE_|CLS_|IGES_|PORT_|RECORD_|FSTAT_|PCDUMP|MAT2D_|FSRDBG|DBG|SPLIT_DBG|PLNDBG|SFS_PROBE|SHARING_CENSUS|UVISO|UVEDGE|PCRAW|PCREV|PCINIT|PCSET|PCPROJ|EDGEBOX|FACEBOX|FG$|DOVR|DUMP_OBJ|CHKDBG|EDEFPROBE|EINFO|EPROBE|POSTFACE|PREDC|ICF_TRACE|INF3D_TRACE|GCFTRACE|GEXT_DBG|MSHFACEDBG)'
 $script:ClearedEnv = @(Get-ChildItem Env: | Where-Object { $_.Name -match $script:DiagEnvPattern } | ForEach-Object { $_.Name })
 foreach ($n in $script:ClearedEnv) { Remove-Item ("Env:" + $n) -ErrorAction SilentlyContinue }
 if ($script:ClearedEnv.Count -gt 0) {

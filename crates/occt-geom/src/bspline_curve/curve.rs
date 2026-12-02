@@ -140,13 +140,20 @@ impl GeomBSplineCurve {
     /// pole counts, poles within `thePreci`, distinct knots within
     /// `Precision::Parametric(thePreci)` and identical multiplicities; a
     /// rational curve also compares its weights.
+    ///
+    /// OCCT stores the distinct knots in `myKnots`, so its `NbKnots()` is the
+    /// distinct count. The port stores the flat sequence (`nb_knots()`) plus a
+    /// derived `distinct` list, so the count compared here must be
+    /// `other.distinct`, not `other.nb_knots()`.
     pub fn is_equal(&self, other: &GeomBSplineCurve, preci: f64) -> bool {
         if self.distinct.is_empty()
             || self.poles.is_empty()
             || self.mults.is_empty()
             || self.degree != other.degree()
             || self.is_rational() != other.is_rational()
-            || self.distinct.len() != other.nb_knots()
+            // `theOther->NbKnots()` is OCCT's distinct knot count, not the
+            // length of the flat knot sequence the port stores.
+            || self.distinct.len() != other.distinct.len()
             || self.poles.len() != other.nb_poles()
         {
             return false;

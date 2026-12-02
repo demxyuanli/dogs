@@ -1,6 +1,10 @@
 use super::prelude::*;
 use super::*;
 
+use crate::abs::Orientation;
+use crate::tgeometry::GeometryRegistry;
+use occt_core::toploc::TopLocLocation;
+
 
 /// Fill interval bounds from knots (FillIntervalBounds).
 pub(super) fn fill_intervals(a: f64, b: f64, knots: &[f64], _num_subs: usize) -> usize {
@@ -221,6 +225,110 @@ pub fn volume_properties(shape: &TopoShape) -> Result<GaussProperties, String> {
 /// in `volumePropertiesFaces` (`BRepGProp.cxx:296-408`), i.e. a per-face
 /// contribution that sums exactly to the shape's volume.
 pub fn volume_properties_at(shape: &TopoShape, loc: &GpPnt) -> Result<GaussProperties, String> {
+    // `BRepGProp.cxx:412-553` (`volumeProperties`): when one solid `TShape` is
+    // used by more than one occurrence, OCCT integrates the *unique* solids
+    // once and moves the cached result onto every duplicate placement with a
+    // rigid transform plus Huygens (`GPropTransformer`, `cxx:44-79`,
+    // `cxx:446-526`). The face-level sum is mathematically identical but it
+    // rounds once per occurrence instead of once per unique solid, and that is
+    // the whole visible difference on a shape whose solids are shared (Honda
+    // GX390: 180 solid occurrences, 151 TShapes).
+    let solids = crate::topo_tools::explorer_shapes(shape, crate::abs::ShapeType::Solid);
+    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut has_shared_solids = false;
+    for s in &solids {
+        if !seen.insert(GeometryRegistry::shape_key(s)) {
+            has_shared_solids = true;
+            break;
+        }
+    }
+    if !has_shared_solids {
+        // `cxx:436-442`: no shared solids - the plain face-level loop.
+        return volume_properties_faces(shape, loc);
+    }
+
+    // `cxx:446-455`: `SolidCacheEntry { Props, Location, Orientation }`.
+    struct SolidCacheEntry {
+        props: GaussProperties,
+        location: TopLocLocation,
+        orientation: Orientation,
+    }
+    let mut cache: std::collections::HashMap<usize, SolidCacheEntry> =
+        std::collections::HashMap::new();
+    let mut props = GaussProperties::new(*loc);
+
+    for solid in &solids {
+        let key = GeometryRegistry::shape_key(solid);
+        let Some(cached) = cache.get(&key) else {
+            // `cxx:506-526`: first instance of this `TShape`, integrated once.
+            let solid_props = volume_properties_faces(solid, loc)?;
+            props.add(&solid_props);
+            cache.insert(
+                key,
+                SolidCacheEntry {
+                    props: solid_props,
+                    location: solid.location().clone(),
+                    orientation: solid.orientation(),
+                },
+            );
+            continue;
+        };
+        // `cxx:467-468`: placement of this duplicate relative to the instance
+        // the cached properties were integrated at: `solid * cached^-1`, i.e.
+        // `solid` applied after `cached^-1` (`TopoDS_Shape::Move` composes
+        // `thePosition * myLocation`, `TopoDS_Shape.hxx:193-201`). Built from
+        // the two world `gp_Trsf`s rather than from a `TopLoc_Location` chain:
+        // `TopLocLocation::multiplied` only differs from a single-element
+        // location when both operands are non-identity, and the chain it
+        // builds folds `other * self` instead of `self * other`.
+        let cached_trsf = cached.location.transformation();
+        let Ok(rel_trsf) = cached_trsf.inverted().map(|inv| {
+            solid.location().transformation().multiplied(&inv)
+        }) else {
+            let solid_props = volume_properties_faces(solid, loc)?;
+            props.add(&solid_props);
+            continue;
+        };
+        // `cxx:470-475`: `SkipShared` is false on the record path, so the
+        // "exact duplicate instance" skip is inert here.
+        // `cxx:479-494`: cache reuse is only valid for a rigid transform. A
+        // scaling or mirroring location falls back to the face-level integral.
+        let trsf = rel_trsf;
+        if (trsf.scale_factor().abs() - 1.0).abs() > 1.0e-14 || trsf.is_negative() {
+            let solid_props = volume_properties_faces(solid, loc)?;
+            props.add(&solid_props);
+            continue;
+        }
+        // `cxx:496-505`: `GPropTransformer::ApplyTransform` / `Negate`, then
+        // `GProp_GProps::Add` (the Huygens combine of `GaussProperties::add`).
+        let mut moved = cached.props;
+        if trsf.form() != occt_core::gp::TrsfForm::Identity {
+            gprop_apply_transform(&mut moved, &trsf);
+        }
+        if solid.orientation() != cached.orientation {
+            moved.dim = -moved.dim;
+            moved.inertia = moved.inertia.multiply_scalar(-1.0);
+        }
+        props.add(&moved);
+    }
+
+    // `cxx:528-550`: faces that belong to no solid (free shells / faces).
+    let free = crate::topo_tools::explorer_shapes_avoiding(
+        shape,
+        crate::abs::ShapeType::Face,
+        crate::abs::ShapeType::Solid,
+    );
+    if !free.is_empty() {
+        let free_comp = crate::builder::TopoBuilder::new().make_compound_of(&free).0;
+        props.add(&volume_properties_faces(&free_comp, loc)?);
+    }
+    Ok(props)
+}
+
+/// The face-level integration loop of `volumePropertiesFaces`
+/// (`BRepGProp.cxx:296-408`): one term per face of `shape`, all about the
+/// reference point `loc`.
+fn volume_properties_faces(shape: &TopoShape, loc: &GpPnt) -> Result<GaussProperties, String> {
     let coeff = [0.0, 0.0, 0.0];
     let mut props = GaussProperties::new(*loc);
     let faces = faces_of(shape);
@@ -234,6 +342,25 @@ pub fn volume_properties_at(shape: &TopoShape, loc: &GpPnt) -> Result<GaussPrope
         props.add_here(mass, &g, &mat);
     }
     Ok(props)
+}
+
+/// `GPropTransformer::ApplyTransform(GPropTransformer.cxx-inline,
+/// `BRepGProp.cxx:55-73`): the reference point moves as an absolute point,
+/// the center-of-mass offset `g` is a *relative* vector so only the rotation
+/// applies, and the inertia tensor rotates as `R * I * R^T`.
+fn gprop_apply_transform(props: &mut GaussProperties, trsf: &occt_core::gp::GpTrsf) {
+    props.loc = props.loc.transformed(trsf);
+    let form = trsf.form();
+    if form == occt_core::gp::TrsfForm::Identity || form == occt_core::gp::TrsfForm::Translation {
+        return;
+    }
+    let r = trsf.vectorial_part();
+    // `cxx:65-68`: `aGxyz.Multiply(aR)` is `R * g` (matrix times column,
+    // `gp_XYZ.hxx:580-594`), not the row-vector product.
+    props.g = GpVec::from_xyz(&r.multiplied(&props.g.coord));
+    let rt = r.transpose();
+    // `cxx:69-70`: `aR.Multiplied(inertia).Multiplied(aR.Transposed())`.
+    props.inertia = r.multiply(&props.inertia).multiply(&rt);
 }
 
 // ---------------------------------------------------------------------------

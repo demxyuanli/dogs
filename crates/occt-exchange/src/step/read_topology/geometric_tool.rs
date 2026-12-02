@@ -170,10 +170,34 @@ impl<'a> Resolver<'a> {
         // WireO is FaceBound->Orientation (`cxx:272`), not the post-sameSense wire.
         let mut fwd =
             occt_topo::pcurve_full::select_forward_seam(matched[0].as_ref(), matched[1].as_ref());
+        let dbg = std::env::var("PCSEAM").is_ok();
+        let describe = |c: &Arc<dyn Curve2d>| {
+            let (a, b) = (c.first_parameter(), c.last_parameter());
+            let (a, b) = if a.is_finite() && b.is_finite() {
+                (a, b)
+            } else {
+                (0.0, 1.0)
+            };
+            let p0 = c.d0(a);
+            let p1 = c.d0(b);
+            format!("({:.9},{:.9})->({:.9},{:.9})", p0.x(), p0.y(), p1.x(), p1.y())
+        };
+        if dbg {
+            eprintln!(
+                "PCSEAM raw fwd={fwd} c0={} c1={}",
+                describe(&matched[0]),
+                describe(&matched[1])
+            );
+        }
         if fwd != 0 {
             let edge_o = edge.0.orientation();
             let cumul = Orientation::compose(edge_o, wire_o);
             let cumul = Orientation::compose(cumul, face_ori);
+            if dbg {
+                eprintln!(
+                    "PCSEAM ori edge={edge_o:?} wire={wire_o:?} face={face_ori:?} cumul={cumul:?}"
+                );
+            }
             if cumul != Orientation::Forward {
                 fwd = 3 - fwd;
             }

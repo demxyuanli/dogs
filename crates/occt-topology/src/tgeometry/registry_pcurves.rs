@@ -76,7 +76,7 @@ impl GeometryRegistry {
                     if names.last().map(|l| l != name).unwrap_or(true) {
                         names.push(name.to_string());
                     }
-                    if names.len() >= 10 {
+                    if names.len() >= 24 {
                         break;
                     }
                 }
@@ -102,12 +102,39 @@ impl GeometryRegistry {
                 .bspline_copy2d()
                 .map(|b| format!("bs np={} nk={}", b.xs.len(), b.knots.len()))
                 .unwrap_or_else(|| "nobs".to_string());
-            eprintln!(
-                "PCSET1 edge={:p} face={face_key} [{:.17e},{:.17e}] {info}",
-                Arc::as_ptr(&s.tshape),
-                curve.first_parameter(),
-                curve.last_parameter()
-            );
+            let a = curve.first_parameter();
+            let b = curve.last_parameter();
+            let p0 = curve.value(a);
+            let p1 = curve.value(b);
+            let wrap = (p1.x() - p0.x()).abs() > 6.28 || (p1.y() - p0.y()).abs() > 6.28;
+            if !wrap
+                || std::env::var_os("PCSET_WRAP").is_none()
+                || std::env::var_os("PCSET_ALL").is_some()
+            {
+                eprintln!(
+                    "PCSET1 edge={:p} face={face_key} [{:.17e},{:.17e}] uv=({:.9},{:.9})->({:.9},{:.9}) {info}",
+                    Arc::as_ptr(&s.tshape),
+                    a,
+                    b,
+                    p0.x(),
+                    p0.y(),
+                    p1.x(),
+                    p1.y()
+                );
+            }
+            if wrap && std::env::var_os("PCSET_WRAP").is_some() {
+                let text = format!("{}", std::backtrace::Backtrace::force_capture());
+                let frames: Vec<&str> = text
+                    .lines()
+                    .filter(|l| l.contains("occt_topo::") || l.contains("occt_topology::"))
+                    .take(10)
+                    .collect();
+                eprintln!(
+                    "PCSETWRAPBT edge={:p} face={face_key} {}",
+                    Arc::as_ptr(&s.tshape),
+                    frames.join(" <- ")
+                );
+            }
         }
         let (first, last) = self.edge_parameters(s);
         let surf = self.face_surfaces.read().unwrap().get(&face_key).cloned();
