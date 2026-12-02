@@ -33,6 +33,14 @@ pub struct StepGeomItem {
     pub entity_id: Option<EntityId>,
     /// Nested STEP items (Init attributes that are entity refs).
     pub refs: Vec<Arc<StepGeomItem>>,
+    /// Refs filled in after the handle was shared, mirroring an OCCT handle
+    /// that is `Init`-ed without items and gets them later through a setter on
+    /// the same object (`ShapeRepresentation::SetItems`,
+    /// `ActorWrite.cxx:1817-1885`). When `Some`, it replaces `refs` at emit
+    /// time; the assembled compound's `ShapeRepresentation` is created before
+    /// its component loop (so every child `CDSR` can name it) and only then
+    /// receives its item list.
+    pub late_refs: std::sync::Mutex<Option<Vec<Arc<StepGeomItem>>>>,
     /// `SURFACE_CURVE` / `SEAM_CURVE` associated_geometry slots filled later by
     /// `MakeStepFace` without replacing the Arc EdgeCurve already holds
     /// (`MakeStepFace.cxx:447-458` mutates the same handle).
@@ -51,6 +59,7 @@ impl Clone for StepGeomItem {
             type_name: self.type_name.clone(),
             entity_id: self.entity_id,
             refs: self.refs.clone(),
+            late_refs: std::sync::Mutex::new(self.late_refs.lock().unwrap().clone()),
             assoc_geom: std::sync::Mutex::new(self.assoc_geom.lock().unwrap().clone()),
             reals: self.reals.clone(),
             name: self.name.clone(),
@@ -65,6 +74,7 @@ impl StepGeomItem {
             type_name: type_name.into(),
             entity_id: None,
             refs: Vec::new(),
+            late_refs: std::sync::Mutex::new(None),
             assoc_geom: std::sync::Mutex::new(Vec::new()),
             reals: Vec::new(),
             name: String::new(),
@@ -77,6 +87,7 @@ impl StepGeomItem {
             type_name: type_name.into(),
             entity_id: Some(id),
             refs: Vec::new(),
+            late_refs: std::sync::Mutex::new(None),
             assoc_geom: std::sync::Mutex::new(Vec::new()),
             reals: Vec::new(),
             name: String::new(),
@@ -120,6 +131,22 @@ impl StepGeomItem {
 
     pub fn push_ref(&mut self, r: Arc<StepGeomItem>) {
         self.refs.push(r);
+    }
+
+    /// `ShapeRepresentation::SetItems` on an already-shared handle: the item
+    /// list of a representation created before its component loop
+    /// (`ActorWrite.cxx:1878-1879`).
+    pub fn set_late_refs(&self, refs: Vec<Arc<StepGeomItem>>) {
+        *self.late_refs.lock().unwrap() = Some(refs);
+    }
+
+    /// Refs to emit: the late-filled list once a setter ran, else the `Init`
+    /// list.
+    pub fn effective_refs(&self) -> Vec<Arc<StepGeomItem>> {
+        match self.late_refs.lock().unwrap().clone() {
+            Some(r) => r,
+            None => self.refs.clone(),
+        }
     }
 
     pub fn as_entity(&self) -> ModelEntity {
@@ -461,8 +488,8 @@ pub fn add_geom_item_with_refs(
         seen.insert(key, id);
         return id;
     }
-    let mut shared: Vec<i32> = item
-        .refs
+    let effective = item.effective_refs();
+    let mut shared: Vec<i32> = effective
         .iter()
         .map(|r| add_geom_item_with_refs(model, r, seen))
         .collect();

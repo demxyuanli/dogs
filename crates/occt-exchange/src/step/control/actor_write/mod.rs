@@ -69,6 +69,14 @@ pub struct ActorWrite {
     /// keeps the parent PD of each nesting level on a stack: the entry pushed
     /// while a component is transferred is the PD its own children relate to.
     parent_pd_stack: RwLock<Vec<Arc<GeomItem>>>,
+    /// `SDR0->UsedRepresentation()` (`ActorWrite.cxx:1817-1823`): the
+    /// representation of the compound currently being transferred. It is
+    /// created once per level, before the component loop, so every component's
+    /// `CDSR` names the *same* entity (`STEPConstruct_Assembly::Init` sets
+    /// `thesr0` from `SDR0`). Synthesising a fresh representation per
+    /// component instead adds one `SHAPE_REPRESENTATION` per NAUO (Honda:
+    /// 193 instead of OCCT's 7 on a 186-link assembly).
+    parent_sr_stack: RwLock<Vec<Arc<GeomItem>>>,
 }
 
 impl Default for ActorWrite {
@@ -105,6 +113,7 @@ impl ActorWrite {
             shape_proc_params: RwLock::new(ShapeFixParameterMap::new()),
             shape_proc_flags: RwLock::new((Vec::new(), false)),
             parent_pd_stack: RwLock::new(Vec::new()),
+            parent_sr_stack: RwLock::new(Vec::new()),
         };
         a.set_shape_fix_parameters_de(
             &ShapeFixParameters::step_reader(),
@@ -151,6 +160,28 @@ impl ActorWrite {
     /// Root product of the transfer, the parent of every level-1 component.
     pub(crate) fn root_pd(&self) -> Option<Arc<GeomItem>> {
         self.root_pd.read().ok().and_then(|s| s.clone())
+    }
+
+    /// `SDR0->UsedRepresentation()` of the compound being transferred. The
+    /// entry is created before that compound's component loop and filled with
+    /// its item list after it (`ActorWrite.cxx:1817-1823`, `:1878-1879`).
+    pub(crate) fn push_parent_sr(&self, sr: Arc<GeomItem>) {
+        if let Ok(mut stack) = self.parent_sr_stack.write() {
+            stack.push(sr);
+        }
+    }
+
+    pub(crate) fn pop_parent_sr(&self) {
+        if let Ok(mut stack) = self.parent_sr_stack.write() {
+            stack.pop();
+        }
+    }
+
+    pub(crate) fn current_parent_sr(&self) -> Option<Arc<GeomItem>> {
+        self.parent_sr_stack
+            .read()
+            .ok()
+            .and_then(|s| s.last().cloned())
     }
 
     /// `SetShapeFixParameters(ParameterMap)` (`Transfer_ActorOfFinderProcess.cxx:83-87`).

@@ -101,9 +101,9 @@ Four families account for all of it: (a) the degenerate-pole pcurve endpoint
 (`end4` `FACE[275]`/`[276]`, Honda `FACE[527]`/`[2010]`/`[2250]` — the parked
 `pole-endpoint-rule` / `pole-window-rule`; measured split and the still-unpinned
 tie-break in the next section);
-(b) writer-side assembly dedup, which
-only shows on files the port wrote (Honda `COUNTS.V`, and the `rt-step`/`x-step`/
-`rt-brep`/`rt-iges` FACE cells — `honda-writer-dedup`, `writer-parent-pd`);
+(b) writer-side pcurves, which
+only show on files the port wrote (Honda `COUNTS.V`, and the `rt-step`/`x-step`/
+`rt-brep`/`rt-iges` FACE cells);
 (c) the same `BSplCLib::Hunt` pole-range tie on a bbox whose area matches
 exactly, in three measured flavours: `end4-bbox-knot-hunt` (`read`/`rt-brep`
 `FACE[434]`/`[435]`/`[436]`, the trim window's `umax` lands on the knot on one
@@ -242,6 +242,48 @@ the OCCT side, which `occt_probe` does not have. One vertex, one 86 MB written f
 no small or medium rung affected — and the read side is verified equal on files that
 are full of coincident `VERTEX_POINT`s (table above), so nothing systematic is
 hidden behind this cell. It stays parked as `honda-write-counts-v1`.
+
+### Honda written-file assembly graph: one `SHAPE_REPRESENTATION` per level
+
+Entity census of the two `rt-step` files (same healed shape, `Honda GX390`):
+
+| entity | OCCT | port before | port after |
+|---|---|---|---|
+| `SHAPE_REPRESENTATION` | 7 | **193** | **7** |
+| `ADVANCED_BREP_SHAPE_REPRESENTATION` | 151 | 151 | 151 |
+| `SHAPE_DEFINITION_REPRESENTATION` | 158 | 158 | 158 |
+| `PRODUCT_DEFINITION` / `_FORMATION` / `_CONTEXT` | 158 each | 158 | 158 |
+| `PRODUCT_DEFINITION_SHAPE` | 344 | 344 | 344 |
+| `NEXT_ASSEMBLY_USAGE_OCCURRENCE` | 186 | 186 | 186 |
+| `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` | 186 | 186 | 186 |
+
+Every count already matched except the plain `SHAPE_REPRESENTATION`: the port
+had one extra per assembly link (193 = 7 + 186), i.e. one per `CDSR`.
+
+`STEPConstruct_Assembly::Init` (`cxx:45-74`) takes `thesr0` from
+`SDR0->UsedRepresentation()`, and `TransferCompound` creates that representation
+**before** its component loop (`ActorWrite.cxx:1817-1823`), filling
+`SetItems`/`SetContextOfItems` only afterwards (`cxx:1878-1885`). So all
+components of one compound name the same entity; only the nesting level decides
+a new one — 1 root + 6 nested = 7.
+
+The port synthesised `parent_sr` inside `TransferSubShape`
+(`transfer_compound.rs`), which is one new entity per component. Fixed by
+reproducing the two-phase handle:
+
+* `ActorWrite::parent_sr_stack` holds the representation of the compound
+  currently being transferred (`push`/`pop` in `transfer_compound`, same shape as
+  the existing `parent_pd_stack`); `TransferSubShape` reads it instead of
+  building one.
+* The representation handle is created before the loop and receives its item
+  list afterwards through `StepGeomItem::set_late_refs` — the Rust stand-in for
+  `ShapeRepresentation::SetItems` on an already-shared handle. Replacing the
+  `Arc` instead would orphan the `CDSR`s that already name it, which is exactly
+  the duplicate being removed. `add_geom_item_with_refs` emits
+  `effective_refs()`, so the shared `Arc` still lands as one record.
+
+Verified: Honda `rt-step`/`x-step` keep the identical REAL cell set (no
+regression), `l0` 15/15, `brep` 36/36, `occ` 24 records with 0 STRUCT / 0 REAL.
 
 ### Honda written-file REAL cells: split into reader-side and writer-side
 

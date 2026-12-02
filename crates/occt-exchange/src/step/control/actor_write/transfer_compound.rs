@@ -103,6 +103,13 @@ pub(crate) fn transfer_compound(
 
     let mut item_seq: Vec<Arc<StepGeomItem>> = Vec::new();
     item_seq.push(actor.default_axis());
+    // `ActorWrite.cxx:1817-1823`: the compound's own representation exists
+    // before its components are transferred, so each component's `CDSR`
+    // (`STEPConstruct_Assembly` `thesr0 = SDR0->UsedRepresentation()`) names
+    // this one entity. Its `Items` are only known after the loop (`cxx:1878`),
+    // which is what `set_late_refs` fills in below on the same handle.
+    let parent_rep = Arc::new(StepGeomItem::new("SHAPE_REPRESENTATION"));
+    actor.push_parent_sr(parent_rep.clone());
     {
         let mut ctx = actor.context.write().unwrap();
         ctx.next_level();
@@ -188,12 +195,18 @@ pub(crate) fn transfer_compound(
 
     let tol = used_tolerance(&params, actor.tolerance(), &the_shape);
     let _ = factors;
-    // `ShapeRepresentation::SetItems` + ContextOfItems (`ActorWrite.cxx:1729-1890`).
-    let shape_rep = shape_rep_with_context(
-        StepGeomItem::new("SHAPE_REPRESENTATION"),
-        item_seq,
-        actor.geom_rep_context(tol),
-    );
+    // `ShapeRepresentation::SetItems` + `SetContextOfItems` (`ActorWrite.cxx:1878-1885`):
+    // the handle created before the loop receives its items now. Replacing the
+    // handle with a new `Arc` here would orphan the `CDSR`s that already name
+    // it, which is exactly the per-component duplicate this avoids.
+    {
+        let ctx = actor.geom_rep_context(tol);
+        let mut refs = item_seq;
+        refs.push(ctx);
+        parent_rep.set_late_refs(refs);
+    }
+    actor.pop_parent_sr();
+    let shape_rep = parent_rep;
     // The compound's own `ShapeRepresentation` heads the result chain, so the
     // `SHAPE_DEFINITION_REPRESENTATION` of the root product points at it
     // (`ActorWrite.cxx:1860-1889`: `SDR->SetUsedRepresentation(SR)` with the SR
@@ -379,11 +392,19 @@ pub(crate) fn transfer_sub_shape(
                 actor.geom_rep_context(tol),
             )
         });
-    let parent_sr = shape_rep_with_context(
-        StepGeomItem::new("SHAPE_REPRESENTATION"),
-        vec![ax0.clone()],
-        actor.geom_rep_context(tol),
-    );
+    // `STEPConstruct_Assembly::Init` (`cxx:45-74`): `thesr0` is
+    // `SDR0->UsedRepresentation()`, the compound this component belongs to —
+    // one entity per assembly level, not one per component.
+    let parent_sr = actor.current_parent_sr().unwrap_or_else(|| {
+        // `SDR0` carries no representation (a component transferred outside a
+        // `TransferCompound`): `thesr0` would be null. Keep a stand-in so the
+        // SRRWT still has both ends.
+        shape_rep_with_context(
+            StepGeomItem::new("SHAPE_REPRESENTATION"),
+            vec![ax0.clone()],
+            actor.geom_rep_context(tol),
+        )
+    });
     // `SDR0->SetUsedRepresentation(shapeRep)` for this component's own SDR
     // (`cxx:1823`), so points at the representation just transferred. The draft
     // is still unshared here, so the placeholder `#0` can be replaced in place.
