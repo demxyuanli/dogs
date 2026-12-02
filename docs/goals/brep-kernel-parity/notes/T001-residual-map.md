@@ -418,12 +418,56 @@ Two shared-path writer defects, both fixed:
   both refs) and is corrected with the `#N` numbering.
 
 Verification: the graded cells are unchanged (Honda `rt-step` keeps the same 1
-STRUCT / 14 REAL, all listed above), and `l0` 35, `l1` 28, `l2` 42, `brep` 84
-records stay 0 STRUCT / 0 REAL. `occt-exchange` 128 tests pass.
+STRUCT / 14 REAL, all listed above), and `l0` 35, `l1` 28, `l2` 42, `brep` 84,
+`occ` 56, `iges` 14 records stay 0 STRUCT / 0 REAL (the only structural cells in
+that set are the two `acs10` `rt-iges`/`x-iges` ones, already attributed to the
+OCCT-side IGES re-windowing). `occt-exchange` 128 tests pass.
+
+Entities the earlier record-start census mis-reported as zero are in fact aligned;
+`REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, `SHAPE_REPRESENTATION_RELATIONSHIP`
+and `ITEM_DEFINED_TRANSFORMATION` are 186 each in both files,
+`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` 186, `NEXT_ASSEMBLY_USAGE_OCCURRENCE` 186,
+`PRODUCT_DEFINITION_SHAPE` 344, `SHAPE_DEFINITION_REPRESENTATION` 158. The census
+had keyed on the type name at line start, which misses the members of a complex
+instance body.
 
 `CARTESIAN_POINT` (+44) and `B_SPLINE_CURVE_WITH_KNOTS`/`B_SPLINE_SURFACE_WITH_KNOTS`
 (port -16 / -6) still differ; counting those needs a record-aware parser because
 OCCT wraps complex instances across lines, so they are not yet attributed.
+
+### Honda reader-side: the assembly tree is flattened on written files
+
+`SHARING` is not graded, but its occurrence census exposes a structural read-side
+difference that the counts hide. Reading the **same** text (2026-12-02):
+
+| file | engine | `COUNTS.C` | `SHARING.C` |
+|---|---|---|---|
+| source `Honda GX390 horizontal shaft.stp` | OCCT | 1 | 7 |
+| source | port | 1 | 7 |
+| `*.occ.rt-step.step` | OCCT | 1 | 7 |
+| `*.occ.rt-step.step` | port | 1 | 1 |
+| `*.port.rt-step.step` | OCCT | 1 | 7 |
+| `*.port.rt-step.step` | port | 1 | 1 |
+
+Both files hold exactly one distinct compound pair (`COUNTS.C=1`), so `C=7` means
+OCCT's tree references that compound seven times: the product-definition chain is
+kept as nested compounds. The port returns a flat compound of the 180 solids. The
+port does keep the nesting on the source, so the branch that loses it is reached
+only by the written files' shape, i.e. by the `186` single-solid
+`ADVANCED_BREP_SHAPE_REPRESENTATION` + `NAUO` population instead of the source's
+`63` `NAUO`. `STEPControl_ActorRead::TransferEntity(PD)` is not the variable: the
+port's `transfer_product_definition` branch (`read.step.assembly.level` →
+`list_sdr.clear()` / `list_nauo.clear()`, `ActorRead.cxx:693-701`) and the final
+`(Cund.NbChildren() - nbComponents) == 1 && nbComponents == 0` selection
+(`cxx:837-850`) both match the C++. `SHARING.V/E/W/F/SH/SO` are identical to OCCT
+on all three files, so the difference is confined to compound nesting.
+
+Latent defect found while checking that branch: the port maps the **names** of
+`read.step.assembly.level` as `assembly -> 3, structure -> 2`
+(`transfer_shape.rs:267-273`), while the OCCT enum registered in
+`STEPControl_Controller.cxx:142-148` is `all=1, assembly=2, structure=3, shape=4`.
+The numeric form (`ival`) is correct; the named form swaps `assembly` and
+`structure`. The default is `all`, so no graded cell is affected today.
 
 ### Honda written-file REAL cells: split into reader-side and writer-side
 
