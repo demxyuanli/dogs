@@ -772,6 +772,26 @@ enum set *by name* reads back as 0 through `ival`; only the four `read.step.*`
 enums whose names the reader matches itself are safe. Fixing that means giving
 `StaticEntry` an index alongside `value`, in the shared `if_select` layer.
 
+### Flex rung: the full 7-mode baseline (2026-12-02, release)
+
+Both flex models through all seven modes. `end4` is KNIFE-only everywhere; `Honda`
+carries the parked cells:
+
+| mode | Honda graded | Honda real cells |
+|---|---|---|
+| `read` | 0 STRUCT, 3 REAL | `FACE[527]`/`[2010]`/`[2250]` area |
+| `rt-step` | 1 STRUCT (`COUNTS.V`), 14 REAL | 5 reader-side + 9 writer-side (table above) |
+| `x-step` | 1 STRUCT (`COUNTS.V`), 5 REAL | all reader-side |
+| `rt-brep` | 0 STRUCT, 12 REAL | the `read` set, pcurves carried verbatim |
+| `x-brep` | 0 STRUCT, 0 REAL | - |
+| `rt-iges` | 0 STRUCT, 8 REAL | `FACE[527]`/`[2010]`/`[2250]` area + `FACE[622]`/`[1671]`/`[1691]`/`[2019]`/`[8458]` bbox |
+| `x-iges` | 0 STRUCT, 1 REAL | `FACE[8458]` bbox |
+
+The only structural cell in the whole flex rung is Honda's `COUNTS.V`
+14890/14889, which is abandoned as parked (no ported branch produces it). The
+harness exits 6 when graded mismatches are present, so a nonzero exit on this rung
+is the expected state, not a failure.
+
 ### Honda written-file REAL cells: split into reader-side and writer-side
 
 `rt-step` reports 14 REAL cells and `x-step` 5. The difference between the two
@@ -798,6 +818,15 @@ informative ones: `FACE[2010]` and `FACE[2250]` are exactly the pole-row cells
 already root-caused in `read` mode, and they **vanish** when OCCT reads the port's
 file — the port's writer re-projects those pcurves into a form both readers accept,
 so that residual is confined to OCCT's own writer output.
+
+The ABREP mode was never cell-pinned; measured in the 2026-12-02 flex run it
+reports **12** REAL cells, not 14 — `FACE[527]` area, `FACE[2010]` area,
+`FACE[2250]` area, and the bbox cells `FACE[622]`, `FACE[1376]`, `FACE[1481]`,
+`FACE[1691]`, `FACE[1851]`, `FACE[2019]`, `FACE[2271]`, `FACE[2301]`,
+`FACE[8488]`. That set is exactly the `read`-mode set (`FACE[527]`/`[2010]`/`[2250]`
+area plus the same nine bboxes), which is the expected outcome: ASCII BREP carries
+the pcurves verbatim, so no writer-side cell appears and only the reader-side
+families survive.
 
 Measured on the reader-side pair (`--facedges`, port, on
 `…port.x-step.step`, face located by its bbox `-132.085275,…,195.976569,…`, record
