@@ -458,6 +458,57 @@ difference (those move one way). It needs the per-entity control-point
 distribution (poles per curve, rows x cols per surface, and which face-bound edge
 each curve belongs to) before any cause can be claimed.
 
+### Trivial rational weights: `CheckRational` is missing on read
+
+The per-entity pass named above found the cause of the `-16 / -6` and of part of
+the point delta. `B_SPLINE_CURVE_WITH_KNOTS` occurs **21732** times in *both*
+files; only its split between the plain and the
+`BOUNDED_CURVE ... RATIONAL_B_SPLINE_CURVE` complex form differs. The port writes
+16 more complex (rational) curves than OCCT. Per model (written `rt-step`):
+
+| model | source rational | OCCT written | port written |
+|---|---|---|---|
+| `Shape-2` | 50 | 42 | 50 |
+| `bottom` | 327 | 163 | 387 |
+| `top` | 329 | 200 | 388 |
+| `TDB` | - | 1014 | 1052 |
+| `Honda` | - | 2040 | 2056 |
+
+On `Shape-2` the pole sequences of the 8 extra curves are **identical** between
+the two files — the port writes them as rational with the same poles, OCCT writes
+them plain. Six of the eight have all-1 weights; the port reproduces the *source*
+exactly (50 rational, 6 unit-weight, 44 non-trivial), OCCT loses all 8.
+
+Cause: OCCT's `Geom_BSplineCurve` weight constructor runs a "really rational"
+test. `Rational(Weights)` (`Geom_BSplineCurve.cxx:96-108`) scans adjacent weights
+at `gp::Resolution()` (= `REAL_SMALL`, DBL_MIN) and the constructor then replaces
+`myRational` with its result when `CheckRational` is true
+(`cxx:173-232`, default `true` per `Geom_BSplineCurve.hxx`) — on failure it
+stores `BSplCLib::UnitWeights` and `IsRational()` answers false. The surface twin
+is `Rational(Weights, U, V)` (`Geom_BSplineSurface.cxx:110-138`, neighbours
+compared at `Epsilon(|w|)`) called unconditionally from its weight constructor
+(`cxx:272`, grid kept only when a flag is set, `cxx:289`).
+
+`StepToGeom::MakeBSplineCurveCommon` reaches that constructor with the default
+`CheckRational` — `new TBSplineCurve(Poles, aUniqueWeights, aUniqueKnots,
+aUniqueKnotMultiplicities, aDegree, shouldBePeriodic)` (`StepToGeom.cxx:900-912`)
+— so a `RATIONAL_B_SPLINE_CURVE` with a trivial weight array enters the shape as
+a *non-rational* curve. The port's `GeomBSplineCurve` stored whatever
+`weights` the file carried, and its `is_rational()` is `weights.is_some()`
+(`occt-geom/src/bspline_curve/curve.rs:136`), so the writer echoed the file
+instead of the shape.
+
+Fix: `GeomBSplineCurve::rational` now applies `really_rational` (`curve.rs:4-16`,
+the literal `Rational(Weights)` above) and `GeomBSplineSurface::rational` now
+keeps the grid only when `u_rational || v_rational` — both predicates already
+existed in the port and mirror `Geom_BSplineSurface.cxx:110-138`.
+
+Verification (release, 2026-12-02): `Shape-2` `rt-step` rational curves **42/42**
+and rational surfaces **28/28**, and every simple-instance entity type is now
+equal between the two files. Ladder: `l0` 35, `l1` 28, `l2` 42, `iges` 14, `brep`
+84 records all keep their previous 0 STRUCT / 0 REAL and their previous
+THRESH/TINY counts.
+
 ### Honda reader-side: the assembly tree is flattened on written files
 
 `SHARING` is not graded, but its occurrence census exposes a structural read-side

@@ -4,6 +4,19 @@ use occt_core::gp::GpPnt;
 use super::distinct_knots_and_mults_of;
 use occt_core::bspl::knots;
 
+/// `Rational(theWeights)` (`Geom_BSplineCurve.cxx:96-108`): false when every
+/// adjacent pair of weights is within `gp::Resolution()` (= `REAL_SMALL`,
+/// `DBL_MIN`, `gp.hxx:60`), i.e. when the weights are nominally identical and
+/// the rational form is indistinguishable from the plain one.
+fn really_rational(weights: &[f64]) -> bool {
+    for pair in weights.windows(2) {
+        if (pair[0] - pair[1]).abs() > occt_core::precision::REAL_SMALL {
+            return true;
+        }
+    }
+    false
+}
+
 /// Non-rational or rational B-spline curve in 3D.
 ///
 /// The distinct knots and their multiplicities are stored, as OCCT stores them
@@ -67,12 +80,30 @@ impl GeomBSplineCurve {
     }
 
     /// Build a rational B-spline (weights length must equal pole count).
+    ///
+    /// `Geom_BSplineCurve(Poles, Weights, Knots, Mults, Degree, Periodic,
+    /// CheckRational = true)` (`Geom_BSplineCurve.cxx:173-232`): the flag starts
+    /// `true` and is then replaced by the "really rational" test
+    /// (`cxx:205-209`) unless the caller passes `CheckRational = false`. That
+    /// test is `Rational(Weights)` (`cxx:96-108`) — a scan over adjacent weights
+    /// with the tolerance `gp::Resolution()` (= `REAL_SMALL`, DBL_MIN), i.e.
+    /// nominal equality — and when it fails the stored weights become unit
+    /// weights and `IsRational()` answers false (`cxx:215-223`).
+    ///
+    /// This matters for STEP: `StepToGeom::MakeBSplineCurveCommon` builds
+    /// `new TBSplineCurve(Poles, aUniqueWeights, ...)` with the default
+    /// `CheckRational` (`StepToGeom.cxx:900-912`), so a `RATIONAL_B_SPLINE_CURVE`
+    /// whose weights are all equal reaches the shape as a *non-rational* curve.
+    /// Keeping `Some(weights)` here instead made the writer emit
+    /// `RATIONAL_B_SPLINE_CURVE` for those curves (Shape-2: 50 written against
+    /// OCCT's 42; bottom 387 against 163; top 388 against 200).
     pub fn rational(poles: Vec<GpPnt>, weights: Vec<f64>, knots: Vec<f64>, degree: usize) -> Result<Self, &'static str> {
         knots::check_degree(poles.len(), degree, knots.len())?;
         if weights.len() != poles.len() {
             return Err("GeomBSplineCurve: weight count mismatch");
         }
-        Ok(Self::from_parts(poles, Some(weights), knots, degree, false))
+        let weights = if really_rational(&weights) { Some(weights) } else { None };
+        Ok(Self::from_parts(poles, weights, knots, degree, false))
     }
 
     /// Assemble a curve from its flat representation — the single place that

@@ -389,6 +389,21 @@ impl GeomBSplineSurface {
     }
 
     /// Build a rational surface; `weights` must match the pole grid size.
+    ///
+    /// `Geom_BSplineSurface(Poles, Weights, UKnots, VKnots, UMults, VMults,
+    /// UDegree, VDegree, UPeriodic, VPeriodic)` (`Geom_BSplineSurface.cxx:
+    /// 240-300`): the weight-carrying constructor always runs
+    /// `Rational(Weights, myURational, myVRational)` (`cxx:272`) and then stores
+    /// the grid *only* when one of the two flags came out true (`cxx:289`),
+    /// otherwise it stores `BSplSLib::UnitWeights` and both flags stay false.
+    /// `Rational()` compares neighbours at `Epsilon(|w|)` (`cxx:110-138`), i.e.
+    /// nominal equality, so a weight grid that is constant along every row *and*
+    /// every column is indistinguishable from the plain surface.
+    ///
+    /// This matters for STEP: `StepToGeom::MakeBSplineSurfaceCommon` takes the
+    /// same constructor, so a `RATIONAL_B_SPLINE_SURFACE` with a trivial weight
+    /// grid reaches the shape as a non-rational surface. Keeping the grid here
+    /// made the writer emit `RATIONAL_B_SPLINE_SURFACE` for those surfaces.
     pub fn rational(
         poles: Vec<Vec<GpPnt>>,
         weights: Vec<Vec<f64>>,
@@ -401,7 +416,9 @@ impl GeomBSplineSurface {
         if s.poles.len() != weights.len() || s.poles[0].len() != weights[0].len() {
             return Err("GeomBSplineSurface::rational: weight grid mismatch".to_string());
         }
-        s.weights = Some(weights);
+        if u_rational(&weights) || v_rational(&weights) {
+            s.weights = Some(weights);
+        }
         Ok(s)
     }
 
