@@ -26,7 +26,14 @@ Total ~245 markers in `occt-topo` src.
 
 Largest **actionable** residual with a live baseline is **topopebrep/BOP** (G1 + pave_filler) and **brep_offset** (offset_shell gate + Offset* MODELS). brep_fill stays parked (no fixture).
 
-## Record-parity mode matrix (2026-12-01/02, release)
+## Record-parity mode matrix (2026-12-02, release)
+
+Full ladder run of 2026-12-02 18:53-21:26 (release, **OCCT 8.0.0 probe**: the
+installed distribution is `D:\source\occt-8.0.0` and `specs/occt_probe/probe.bat`
+links it; `Standard_Version.hxx` there is `OCC_VERSION_COMPLETE "8.0.0"`. No 8.0.1
+install exists on the machine, so every number below is against 8.0.0. The
+`D:\source\OCCT-src` tree used to read control flow is 8.0.1, which is where the
+few documented source/probe skews come from).
 
 Every rung is run as one matrix over the seven modes the round trip defines:
 
@@ -52,11 +59,9 @@ beside them.
 
 ### Small and medium rungs: zero STRUCT, zero REAL
 
-Re-run 2026-12-02 (release, OCCT 8.0.0 probe) after aligning
-`check_pcurves_xsalgo`'s temporary edges to the single-argument
-`ShapeFix_Edge::FixSameParameter` overload (`XSAlgo_ShapeProcessor.cxx:443,454`;
-an empty face makes the deviation walk every Cos instead of reusing the wire's
-one), which is on the shared reader healing path:
+Re-run 2026-12-02 (release, OCCT 8.0.0 probe), full seven-mode matrix per rung,
+after the `BRepGProp` shared-solid cache and the one-`SHAPE_REPRESENTATION`-per-
+assembly-level writer fixes:
 
 | rung | models | records | STRUCT | REAL | KNIFE / THRESH / TINY |
 |---|---|---|---|---|---|
@@ -66,6 +71,16 @@ one), which is on the shared reader healing path:
 | `iges` | hammer, bearing | 14 | 0 | 0 | 7 THRESH |
 | `brep` | 12 `data/modeling/prim-*` seeds | 84 | 0 | 0 | 4 THRESH |
 | `occ` | a3n00, acs10, ATU01038, bottom, motoc, T0M, TDB, top | 56 | 2 | 0 | `T0M` (39 cells) and `TDB` (9 cells) KNIFE-only; 32 THRESH, 3 TINY; `acs10` carries 5 REAL cells under its STRUCT |
+
+`flex` is the last rung and the only one with `REAL` cells; its per-mode table is
+the next section. Ladder totals: **39 models x 7 modes = 273 records**, which is
+exactly the record count the seven rung runs produced, so no cell is missing from
+the matrix.
+
+| band | cells | meaning |
+|---|---|---|
+| `STRUCT` | 4 | 2 `acs10` (OCCT IGES reader defect, below) + 2 Honda `COUNTS.V` |
+| `REAL` | 4 | all Honda `flex` (table below) |
 
 The two `occ` `STRUCT` records are both `acs10` `rt-iges` / `x-iges`, three fields
 each (`VALID 0/1`, `COUNTS.E 3764/3763`, `FACE[0] edges 5/4`), plus the five cells
@@ -102,8 +117,8 @@ Four families account for all of it: (a) the degenerate-pole pcurve endpoint
 `pole-endpoint-rule` / `pole-window-rule`; measured split and the still-unpinned
 tie-break in the next section);
 (b) writer-side pcurves, which
-only show on files the port wrote (Honda `COUNTS.V`, and the `rt-step`/`x-step`/
-`rt-brep`/`rt-iges` FACE cells);
+only show on files the port wrote (Honda `COUNTS.V`, and the `rt-step`/`x-step`
+FACE area cells);
 (c) the same `BSplCLib::Hunt` pole-range tie on a bbox whose area matches
 exactly, in three measured flavours: `end4-bbox-knot-hunt` (`read`/`rt-brep`
 `FACE[434]`/`[435]`/`[436]`, the trim window's `umax` lands on the knot on one
@@ -114,6 +129,32 @@ side and one ulp above it on the other), and `end4-rtstep-line-tilt` (`rt-step`
 pcurve-check re-projection verdict picks a different pcurve on each side, so
 `umax` is the knot bit for bit on one engine and the knot plus 1.8e-13 on the
 other; section below).
+
+`flex` totals for the 2026-12-02 run: 14 records, 2 `STRUCT`, 4 `REAL`-leading
+records, 5 `KNIFE`-only. `end4` contributes neither a `STRUCT` nor a `REAL`
+record in any of the seven modes — every cell it still shows is registered
+knife. All four remaining `REAL`-leading records are Honda, and every one of them
+is an already-analysed family above whose `read` twin is registered while the
+written-file modes are not:
+
+* `read` 3 area (`FACE[527]`/`[2010]`/`[2250]`, `pole-endpoint-rule`): the same
+  record used to carry 13 `REAL` cells. Its 9 bbox cells are now the registered
+  `uv-clamp-equality` knife family, and `VOLUME` / `CENTROID` became `TINY` after
+  the `BRepGProp` shared-solid cache, so this row is a reduction in failing cells
+  rather than a re-grading of them.
+* `rt-brep` / `rt-iges` bbox cells: the same `uv-clamp-equality`
+  (`BRepTools.cxx:270-280` strict-inequality clamp feeding the
+  `GeomBndLib_BSplineSurface::Box` hull/grid switch) and `BndLib` torus
+  `pi/4`-sampling families the `read` mode already documents cell by cell. They
+  are **reported here, not registered in `knife_edge.txt`**: each written-file
+  mode sees different pcurve text, so their value pairs are new numbers that need
+  their own measured evidence first, and adding entries to turn the gate green
+  would be re-grading a single model.
+* `rt-step`/`x-step` area cells (`FACE[1482]`, `FACE[1722]`/`[1724]`/`[1737]`/
+  `[1739]`/`[1740]`/`[1821]`, `FACE[2312]`, and the pole-row `FACE[2010]`/
+  `[2250]`): writer-side pcurves on the file the port wrote — `x-step` keeps only
+  `FACE[1482]` and `FACE[2312]`, and the rest match exactly when both readers open
+  the port's own text.
 
 ### Honda `COUNTS.V` 14890/14889: one vertex in, two `VERTEX_POINT`s out
 
