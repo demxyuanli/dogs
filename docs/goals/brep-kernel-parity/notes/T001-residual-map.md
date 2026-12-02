@@ -228,14 +228,15 @@ the authoritative oracle. At the port's own `preci` and window
 
 > **Reproducing this oracle.** `specs/occt_probe/.gitignore:74-81` deliberately keeps
 > `zz_*.cpp` / `build_zz_*.bat` as untracked scratch, so `zz_extps.cpp` does not exist
-> for anyone else. To rebuild it, the whole probe is these four calls against the face
+> for anyone else. To rebuild it, the whole probe is the calls below against the face
 > `TopExp` finds by `BRepGProp` area, with `P` the corner point:
 >
 > ```cpp
 > GeomAdaptor_Surface aAdapt; aAdapt.Load(BRep_Tool::Surface(aFace));
 > aAdapt.Bounds(uf, ul, vf, vl);
-> // du/dv = min(0.05, UResolution(preci) / VResolution(preci)); OCCT's own
-> // ShapeAnalysis_Surface::myUDelt can drive them to 0 on a coincident pole pair.
+> // du/dv = min(0.05, UResolution(preci) / VResolution(preci)) by default; the
+> // overrides exist because ShapeAnalysis_Surface::myUDelt can drive them to 0
+> // when the two u boundary pole rows coincide on a collapsed v row.
 > Extrema_ExtPS anExt; anExt.SetFlag(Extrema_ExtFlag_MIN);
 > anExt.Initialize(aAdapt, uf - du, ul + du, vf - dv, vl + dv,
 >                  Precision::PConfusion(), Precision::PConfusion());
