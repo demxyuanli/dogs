@@ -169,7 +169,12 @@ domain.
 
 The source holds no pcurves (`PCURVE` 0, `SURFACE_CURVE` 0, `SEAM_CURVE` 0 against
 21127 `EDGE_CURVE`), so all four boundary pcurves are computed on both sides.
-Per-edge class (`specs/occt_probe/zz_face_pc_compare` vs `record_dump --faceuv`):
+Per-edge class (`specs/occt_probe/zz_face_pc_compare` vs `record_dump --faceuv`).
+`zz_face_pc_compare` is untracked scratch by the same
+`specs/occt_probe/.gitignore:74-81` policy; it selects the face by `BRepGProp` area
+bracket and, per edge of that face, prints `BRepAdaptor_Curve2d`'s
+`GetType()` / `Degree()` / `NbPoles()` plus the `BRep_Tool::Curve` class, which is all
+this table needs:
 
 | edge | OCCT | port |
 |---|---|---|
@@ -220,6 +225,29 @@ runs were not comparable and the `u = 0.4767` figure is **withdrawn**.
 (`argv[8]` / `argv[9]`) and calls `ShapeAnalysis_Surface::ValueOfUV` itself, which is
 the authoritative oracle. At the port's own `preci` and window
 (`preci = 1e-2`, `du = 0`, `dv = 1.326017966e-4`):
+
+> **Reproducing this oracle.** `specs/occt_probe/.gitignore:74-81` deliberately keeps
+> `zz_*.cpp` / `build_zz_*.bat` as untracked scratch, so `zz_extps.cpp` does not exist
+> for anyone else. To rebuild it, the whole probe is these four calls against the face
+> `TopExp` finds by `BRepGProp` area, with `P` the corner point:
+>
+> ```cpp
+> GeomAdaptor_Surface aAdapt; aAdapt.Load(BRep_Tool::Surface(aFace));
+> aAdapt.Bounds(uf, ul, vf, vl);
+> // du/dv = min(0.05, UResolution(preci) / VResolution(preci)); OCCT's own
+> // ShapeAnalysis_Surface::myUDelt can drive them to 0 on a coincident pole pair.
+> Extrema_ExtPS anExt; anExt.SetFlag(Extrema_ExtFlag_MIN);
+> anExt.Initialize(aAdapt, uf - du, ul + du, vf - dv, vl + dv,
+>                  Precision::PConfusion(), Precision::PConfusion());
+> anExt.Perform(P);
+> // per solution s: anExt.Point(s).Parameter(u, v) / anExt.SquareDistance(s)
+> ShapeAnalysis_Surface aSAS(BRep_Tool::Surface(aFace));
+> aSAS.ValueOfUV(P, preci);   // and aSAS.Gap()
+> ```
+>
+> The `preci` argument is the whole point: it feeds `UResolution` / `VResolution` and
+> therefore both the window and the resolution used below. Running the same probe at
+> `1e-7` answers a different question.
 
 ```
 VALUEOFUV preci=0.01 uv=(0.00011363636363721372,0.00027862086290915411) gap=7.5531728873092518e-14
