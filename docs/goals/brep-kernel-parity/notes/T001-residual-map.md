@@ -694,21 +694,28 @@ the `LINE`: it emits a **degree-1, 21-pole** spline (`Nbpt = 21`,
 `Mult(1) = Mult(Nbpt) = 2`, degree 1 - `MakeStepEdge.cxx:288-307`), and that
 bucket is 0 in **both** files, so the branch fires on neither side.
 
-That branch does have a condition divergence worth recording even though it does
-not fire here: OCCT tests the *3D adaptor* type, `BRepAdaptor_Surface SA` vs
-`CA.GetType() == GeomAbs_Line` (`MakeStepEdge.cxx:274-278`), while the port tests
-the *pcurve*, `surf.gp_pln().is_some() && c2d.gp_lin2d().is_some()`
-(`make_step_edge.rs:256`). On this path `CA` was built by
-`BRepAdaptor_Curve(E)`, whose `Initialize` loads `myConSurf` and leaves `myCurve`
-untouched when the edge has no 3D curve
+That branch did carry a condition divergence, now aligned. OCCT tests the *3D
+adaptor* type, `BRepAdaptor_Surface SA` vs `CA.GetType() == GeomAbs_Line`
+(`MakeStepEdge.cxx:274-278`), while the port tested the *pcurve*,
+`surf.gp_pln().is_some() && c2d.gp_lin2d().is_some()`. On this path `CA` was
+built by `BRepAdaptor_Curve(E)`, whose `Initialize` loads `myConSurf` and leaves
+`myCurve` untouched when the edge has no 3D curve
 (`BRepAdaptor_Curve.cxx:Initialize(E)`), and `GetType()` returns the untouched
-`myTypeCurve`, initialised to `GeomAbs_OtherCurve`
-(`GeomAdaptor_Curve.hxx:95`, `:179`). OCCT's plane+line shortcut is therefore
-**unreachable** for an edge without a 3D curve: OCCT always takes the 21-point
-spline, and the port would take the line whenever the pcurve happens to be linear
-on a plane. Left unpatched, because no instance in the ladder fires it (the
-`deg=1 n=21` bucket is empty on every side); it is recorded as a latent condition
-divergence rather than a measured cell.
+`myTypeCurve`, initialised to `GeomAbs_OtherCurve` (`GeomAdaptor_Curve.hxx:95`,
+`:179`). OCCT's plane+line shortcut is therefore **unreachable** for an edge
+without a 3D curve - the arm is only reached at all when `CA.Curve().Curve()` was
+null (`cxx:197`) - so OCCT always takes the 21-point spline there, while the port
+would have taken the line whenever the pcurve happened to be linear on a plane.
+`make_step_edge.rs` now asks the same question OCCT asks (`c2d` is no longer the
+witness; the gate is the edge's 3D curve being a `gp_Lin`), which makes the arm
+equally unreachable in the port.
+
+Measured as a no-op on every instance that reaches it: after the change `T0M` and
+`TDB` are byte-for-byte the counts they were before (`T0M` `LINE` 2D 5279 / 3D
+1510, `TDB` 7456 / 2610, both unchanged, and the `deg=1 n=21` bucket stays 0 on
+both sides, i.e. the arm still never fires). `occ` rung `rt-step` 0 STRUCT /
+0 REAL, `l0` 10 records and `brep` 12 records `read`+`rt-step` 0 STRUCT /
+0 REAL after the change.
 
 ### Honda reader-side: the assembly tree is flattened on written files
 

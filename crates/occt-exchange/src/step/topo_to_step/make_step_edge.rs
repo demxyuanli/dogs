@@ -251,7 +251,20 @@ fn emit_curve_from_pcurve(
     // so the pcurve is evaluated on the placed surface.
     let surf = BRepTool::face_surface_world(face)?;
     let (c2d, u1, u2) = curve_on_surface_oriented(edge, face, false)?;
-    if surf.gp_pln().is_some() && c2d.gp_lin2d().is_some() {
+    // `MakeStepEdge.cxx:274-278` tests the *3D adaptor* type, `SA.GetType() ==
+    // GeomAbs_Plane && CA.GetType() == GeomAbs_Line`, where `CA` is the
+    // `BRepAdaptor_Curve(aEdge)` built at `cxx:194`. It must not be tested on
+    // the pcurve: this arm is only reachable when `C = CA.Curve().Curve()` was
+    // null (`cxx:197`), and `BRepAdaptor_Curve::Initialize(E)` then loads only
+    // `myConSurf`, leaving `myCurve` default-constructed so that `GetType()`
+    // answers the initial `GeomAbs_OtherCurve` (`GeomAdaptor_Curve.hxx:95`,
+    // `:179`). OCCT's plane+line shortcut is therefore unreachable on this
+    // path and always falls through to the 21-point spline below; testing
+    // `c2d` instead would emit a LINE where OCCT emits the spline.
+    let ca_is_line = BRepTool::edge_curve_world(edge)
+        .map(|c| c.gp_line().is_some())
+        .unwrap_or(false);
+    if surf.gp_pln().is_some() && ca_is_line {
         let p1 = {
             let uv = c2d.d0(u1);
             surf.value(uv.x(), uv.y())
