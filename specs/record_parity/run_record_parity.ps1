@@ -40,13 +40,20 @@ param(
     # Cargo profile of the port binary. The pipeline and the record format are
     # the same in either profile; only the wall clock differs, which matters for
     # the flex set (30 MB and 86 MB solids: minutes per mode under `debug`).
-    [string] $Profile = 'debug'
+    [string] $Profile = 'debug',
+    # OCCT ground-truth launcher. The default is the installed 8.0.0 oracle. Pass
+    # `specs\occt_probe\run801.bat` (or similar) to grade the same inputs against
+    # a different OCCT build, which answers "is this cell a port gap or an oracle
+    # version difference?" without touching the port. Grading is unchanged.
+    [string] $ProbeLauncher = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))
 $Work = Join-Path $Repo '.target-gate\record'
-$Probe = Join-Path $Repo 'specs\occt_probe\probe.bat'
+$Probe =
+    if ($ProbeLauncher) { (Resolve-Path $ProbeLauncher).Path }
+    else { Join-Path $Repo 'specs\occt_probe\probe.bat' }
 $Port = Join-Path $Repo "target\$Profile\examples\record_dump.exe"
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 

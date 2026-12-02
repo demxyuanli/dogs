@@ -1572,8 +1572,34 @@ Consequences:
 2. The "the port follows the 8.0.1 `.cxx`, the oracle is superseded" argument must
    not be used again to park a cell. It was only ever an assumption; it is now
    measured and false.
-3. Any future "is it the oracle version?" question is cheap to answer: run the same
-   input through `run801.bat` and compare record text.
+3. Any future "is it the oracle version?" question is cheap to answer: pass
+   `-ProbeLauncher specs\occt_probe\run801.bat` to `run_record_parity.ps1` and the
+   same inputs are graded against the 8.0.1 oracle. The parameter only swaps the
+   launcher; the records, bands and knife lists are unchanged.
+
+The same check was run across the graded ladder in `read` mode, i.e. the mode that
+carries almost every pole-row cell:
+
+| set | 8.0.1 verdicts | versus 8.0.0 |
+|---|---|---|
+| `occ` (8 models) | 0 STRUCT, 0 REAL, `T0M`/`TDB` KNIFE, 3 THRESH, 1 TINY | identical |
+| `flex` (Honda + end4) | Honda 3 REAL + 9 KNIFE; end4 KNIFE-only | identical |
+
+Record text is byte-identical for Honda, end4, `T0M` and their diff reports; the one
+exception found anywhere is `TDB` **mesh** output, which is a THRESH-band field and
+therefore never decides a verdict:
+
+| `TDB` read | 8.0.0 oracle | 8.0.1 oracle | port |
+|---|---|---|---|
+| `MESH.nv` | 72724 | 72712 | 72896 |
+| `MESH.nf` | 84160 | 84121 | 84426 |
+| `MESH.area` | 234991.73178021965 | 234885.34557954915 | 235206.98809056956 |
+
+So the correct statement is narrow: **the two oracle versions agree on every graded
+geometry cell measured here** (face areas, bboxes, counts, volume, centroid, BRep
+validity) and differ only in the mesher's triangle counts on `TDB`. The pole-row
+families are graded geometry, so they are inside the part where the versions agree,
+and version skew cannot explain them.
 
 Where the port actually diverges is now narrowed but not yet found, and the earlier
 notes were partly misleading in that direction:
