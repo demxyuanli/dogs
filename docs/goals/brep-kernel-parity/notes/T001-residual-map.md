@@ -569,6 +569,52 @@ is attributable yet:
   `GeomToStep_MakeConic` (`GeomToStep_MakeConic.cxx:44-78`) dispatches on the
   dynamic type only. The promotion happens elsewhere in OCCT's reader and is not
   named. No port change made, because there is no branch to mirror.
+
+  The cell is now narrowed to a single OCCT branch. The two equal-axis ellipses
+  are the 3D and the 2D halves of ONE `SURFACE_CURVE` (#10962 on a self-closed
+  `EDGE_CURVE` #10961 whose start and end vertex are both #10939):
+
+  | file | equal-axis survivors | the promoted one |
+  |---|---|---|
+  | source `bottom.step` | 3D `#10963` + 2D `#10988` | - |
+  | `bottom.occ.rt-step.step` | 3D `#11061` (`AXIS2_PLACEMENT_3D`) | 2D `#11086 = CIRCLE` (`AXIS2_PLACEMENT_2D`) |
+  | `bottom.port.rt-step.step` | 3D `#11054` + 2D `#11076` | - |
+
+  So the 3D ellipse is untouched on both sides and only the **pcurve** changes,
+  on the surface that is a `PLANE` (`#10982`); the edge's other pcurve sits on a
+  `CONICAL_SURFACE` (`#5773`) and keeps its ellipse in both files. Everything
+  that could promote it inside the STEP path is excluded by source:
+
+  - read, 3D: `StepToGeom::MakeEllipse` always builds a `Geom_Ellipse`.
+  - read, 2D pcurve: `StepToTopoDS_TranslateEdge::MakePCurve`
+    (`StepToTopoDS_TranslateEdge.cxx:557-586`) takes the entity through
+    `StepToGeom::MakeCurve2d` -> `MakeEllipse2d` (`StepToGeom.cxx:1571-1596`),
+    which also always builds a `Geom2d_Ellipse` and has no equal-radii arm.
+  - read, unit conversion: `GeomConvert_Units::DegreeToRadian` on a plane pcurve
+    circle/ellipse only applies `SetScale` and returns the same object
+    (`GeomConvert_Units.cxx:212-223`).
+  - write, pcurve fetch: `TopoDSToStep_MakeStepFace.cxx:345-416` copies
+    `BRep_Tool::CurveOnSurface(E, ForwardFace)` and emits it, so the writer
+    echoes whatever the shape holds and skips the edge when the pcurve is null.
+  - write, conic dispatch: `GeomToStep_MakeCurve.cxx:151-172` sends a
+    `Geom2d_Ellipse` to `GeomToStep_MakeEllipse`, type only.
+
+  The only OCCT branch that turns an equal-radii ellipse into a circle is the
+  projection canonicaliser `ProjLib_ProjectOnPlane.cxx:744-749`
+  (`|Major - Minor| < Precision::Confusion()` -> `GeomAbs_Circle`), reached
+  through `GeomProjLib::Curve2d` -> `ProjLib_ProjectedCurve`
+  (`GeomProjLib.cxx:54-133`). OCCT therefore holds a *reprojected* pcurve on the
+  plane face, and the correlation with "the pcurve that sits on a plane" is
+  exact: the cone pcurve is not reprojected. Which OCCT pass reprojects a plane
+  pcurve that the file already supplies is still unidentified - the obvious
+  candidates do not do it (`ShapeFix_Edge::FixAddPCurve` returns false for a
+  `Geom_Plane` outright, `ShapeFix_Edge.cxx:485-489`).
+
+  The port already carries the canonicaliser
+  (`occt-geom/src/projlib/project_on_plane/load.rs:215-218`), so the residue is
+  not a missing branch: it is a pcurve the port keeps as filed where OCCT
+  replaces it with a geometrically identical circle. Both files grade 0 STRUCT /
+  0 REAL, so nothing is patched.
 - `T0M` / `TDB` share one shape: the port writes one curve as `LINE` where OCCT
   writes `B_SPLINE_CURVE_WITH_KNOTS`, and the `LINE`'s vector brings the extra
   `DIRECTION`. The writer cannot be the cause: `GeomBSplineCurve` does not answer
