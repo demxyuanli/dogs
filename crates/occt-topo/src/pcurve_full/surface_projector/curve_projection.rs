@@ -215,6 +215,22 @@ fn project_curve_on_surface_inner(
             gl.probes2d[2].x(), gl.probes2d[2].y(),
             gl.probes2d[3].x(), gl.probes2d[3].y(),
         );
+        // Cache census at the moment `getLine` ran: `cxx:946-961` only takes the
+        // `NextValueOfUV` arm when one of these `first` points is within `tol2`
+        // of a probe, so the contents decide `from_cache`.
+        let probe0 = pts3d[0];
+        let probe3 = pts3d[pts3d.len() - 1];
+        for j in 0..cache.len() {
+            let c = cache.get(j);
+            eprintln!(
+                "TRACE getLineCache j={} p3d=({:.12},{:.12},{:.12}) uv=({:.12},{:.12}) d0={:.6e} d3={:.6e}",
+                j,
+                c.first.x(), c.first.y(), c.first.z(),
+                c.second.x(), c.second.y(),
+                c.first.distance(&probe0),
+                c.first.distance(&probe3),
+            );
+        }
     }
     if let Some(c2d) = hit {
         let change_cycle = cache.change_cycle(&pts3d[0], &pts3d[pts3d.len() - 1]);

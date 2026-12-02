@@ -269,8 +269,12 @@ pub(crate) fn value_of_uv_reuse<'a>(
     let dbg_vou = crate::debug_flags::zz_vou_hit(p.x(), p.y(), p.z());
     if dbg_vou {
         eprintln!(
-            "ZZ_VOU preci={preci:.3e} du={du:.9e} dv={dv:.9e} p=({:.17},{:.17},{:.17}) win=[{:.17},{:.17}]x[{:.17},{:.17}] ext=({:?},{:?}) d={:.9}",
-            p.x(), p.y(), p.z(), uf, ul, vf, vl, e.u2, e.v2, e.distance
+            "ZZ_VOU preci={preci:.3e} du={du:.9e} dv={dv:.9e} uclos={} delt=({:.9e},{:.9e}) res=({:.9e},{:.9e}) p=({:.17},{:.17},{:.17}) win=[{:.17},{:.17}]x[{:.17},{:.17}] ext=({:?},{:?}) d={:.9}",
+            super::closed_state::geom_u_closed(s) as u8,
+            sa_u_delt(s), sa_v_delt(s),
+            occt_geom::approx_same_parameter::u_resolution(s, preci),
+            occt_geom::approx_same_parameter::v_resolution(s, preci),
+            p.x(), p.y(), p.z(), uf, ul, vf, vl, e.u2, e.v2, e.distance,
         );
     }
     let Some(v_min) = e.v2.filter(|v| e.u2.is_finite() && v.is_finite()) else {

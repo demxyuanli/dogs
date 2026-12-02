@@ -156,6 +156,202 @@ written-file modes are not:
   `FACE[1482]` and `FACE[2312]`, and the rest match exactly when both readers open
   the port's own text.
 
+### Honda `FACE[527]` area 0.369245 vs 0.369086: one boundary-edge pcurve, one bad foot
+
+Untangled 2026-12-03 on the `read` instance (`pole-endpoint-rule` family). First time
+this cell is pinned to one specific edge rather than "pole row" in general.
+
+Pairing is not the issue. On `data/occ/flex/Honda GX390 horizontal shaft.stp` the
+OCCT face carrying the recorded area is `TopExp` index 5064: `BRepGProp` area
+`0.369245284`, `BRepTools::UVBounds` `(0,1) x (-0.0423563357033492,
+0.00027862086290915411)` — exactly the port's `FACEUV idx=8030`. Same face, same
+domain.
+
+The source holds no pcurves (`PCURVE` 0, `SURFACE_CURVE` 0, `SEAM_CURVE` 0 against
+21127 `EDGE_CURVE`), so all four boundary pcurves are computed on both sides.
+Per-edge class (`specs/occt_probe/zz_face_pc_compare` vs `record_dump --faceuv`):
+
+| edge | OCCT | port |
+|---|---|---|
+| `v = vmin`, 3D `Circle`, range `0..1.439006823439` | `Geom2d_BSplineCurve` deg 1 poles 2 | identical (deg 1 poles 2) |
+| `u ~ 1`, 3D `BSpline` deg 3 poles 47 | deg 3 poles 47 | deg 3 poles 47, poles agree to 1e-10 |
+| `v = vmax`, no 3D curve | `Geom2d_Line` | straight UV line at `v = vmax` |
+| `u ~ 0`, 3D `BSpline` deg 3 poles 47 | deg 1 poles 2: `P1 (-6.26e-15, -0.0423563357033492)`, `P2 (1.1363636363721372e-4, 0.00027862086290915411)` | deg 3 poles 47, `u` wanders as far as 0.5814 |
+
+Exactly one of the four differs, and it is the boundary on the strip's degenerate
+`u = 0` row. A 2-point line there versus a 47-pole wander is what moves the UV
+contour enclosure and hence the 4.3e-4 relative area.
+
+The branch is the `getLine` shortcut (`ShapeConstruct_ProjectCurveOnSurface.cxx:1119`),
+and what fails is the port's *probe*, not its line test. `IGES_TRACE=1
+record_dump <src> --faceuv ...` prints one `TRACE getLine` per edge:
+
+```
+u~0 edge: n=45 hit=false  curve=(-197.73453543718202,-59.14612781403599,-49.827525948)-(-197.23772769575197,-58.7091891172497,-49.192525948)
+          probes=(0.0000,-0.0424)(0.0000,0.0000)(0.0000,0.0000)(0.5814,0.0003)
+u~1 edge: n=45 hit=false  probes=(0.5814,0.0003)(0.0000,0.0000)(0.0000,0.0000)(1.0000,-0.0424)
+```
+
+The shared far corner `(-197.23772769575197, -58.7091891172497, -49.192525948)` is
+projected to `u = 0.5814` on *both* edges, so the probes are not collinear, `getLine`
+bails, and both edges drop to the n=45 sampled fit. The twin face the port also
+carries (`v = (-0.042354643321, 0.000280195808)`) takes the same code path and gets
+the right answer:
+
+```
+TRACE getLineOk kind=bspline2 p1=(0.000000000000,-0.042354643321) p2=(0.000113636364,0.000280195808)
+```
+
+which is exactly OCCT's shape. So the machinery is capable of it: the `FACE[527]`
+cell reduces to **one wrong foot at one corner**, `u = 0.5814` where OCCT returns
+`u = 1.1364e-4`.
+
+#### That corner is on a degenerate row, so `u` is not determined by projection
+
+`v = vmax` is a collapsed row: the surface maps `u ∈ [0,1], v = 0.000278620863` to a
+single point, so every `u` on it is an equally valid foot and the winner is decided
+by roundoff. **Corrected 2026-12-03: the first oracle measurement here was wrong.**
+`zz_extps` ran `Extrema_ExtPS` with a hard-coded `preci = 1e-7`, but the port's
+`ValueOfUV` runs at `preci = 1e-2` (that `preci` is printed by `ZZ_VOU`). `preci`
+scales `UResolution` / `VResolution` and therefore the expanded window, so the two
+runs were not comparable and the `u = 0.4767` figure is **withdrawn**.
+
+`zz_extps` now takes `preci` (`argv[7]`) and explicit `du` / `dv` overrides
+(`argv[8]` / `argv[9]`) and calls `ShapeAnalysis_Surface::ValueOfUV` itself, which is
+the authoritative oracle. At the port's own `preci` and window
+(`preci = 1e-2`, `du = 0`, `dv = 1.326017966e-4`):
+
+```
+VALUEOFUV preci=0.01 uv=(0.00011363636363721372,0.00027862086290915411) gap=7.5531728873092518e-14
+performed=1 done=1 nbext=3
+  sol 1 uv=(0.000113636364,0.000278620863) sqdist=5.705042067e-27 dist=7.553172887e-14
+  sol 2 uv=(0.581376849894,0.000278620863) sqdist=8.077935669e-27 dist=8.987733680e-14
+  sol 3 uv=(0.999886363636,0.000278620863) sqdist=8.532319551e-27 dist=9.237055565e-14
+```
+
+So OCCT's `ValueOfUV` returns `u = 1.1363636363721372e-4` — **bit-identical to the
+endpoint it stored in the pcurve**. The earlier claim that `1/8800` "is not a
+`ValueOfUV` answer" and must come from a cache seed is **retracted**; nothing outside
+`ValueOfUV` is needed to explain OCCT's endpoint.
+
+`du = 0` is also not a port defect. `sa_u_delt` returns `0` because the BSpline arm
+reduces `delt` by `0.5 * UResolution(sqrt(distmin))` (`closed_state.rs`, mirroring
+`cxx:785-786`), and `distmin = 0` here because the two `u` boundary pole rows coincide
+at the collapsed `v = vmax` row. `ZZ_VOU` shows `sa_u_delt = 0`, `sa_v_delt =
+2.131747828e-3`, `u_resolution(1e-2) = 7.600747289e-3`, `v_resolution(1e-2) =
+1.326017966e-4`, `u_closed = false` — the resolutions match OCCT's exactly, and
+`du = min(0, 7.6e-3) = 0` is the same formula OCCT uses.
+
+#### The two sides enumerate the same three feet; only `v` and the stored residual differ
+
+Same window, same `preci`, both dumps at 17 digits. `u` is **bit-identical on all
+three feet**; only `v` moves, and with it the evaluated point by about one ulp of the
+`197`-magnitude coordinate (`~2.8e-14`):
+
+| # | `u` (both sides, identical) | `v` OCCT | `v` port | `sqdist` OCCT | `d2` port |
+|---|---|---|---|---|---|
+| 1 | `1.13636363637213719e-4` | `...90933615` | `...909414264` | `5.705042067e-27` | `9.744009901e-27` |
+| 2 | `5.81376849894291725e-1` | `...90774947` | `...907429036` | `8.077935669e-27` | `8.532319551e-27` |
+| 3 | `9.99886363636363629e-1` | `...9064687` | `...904432518` | `8.532319551e-27` | `8.532319551e-27` |
+
+(`v_max = 0.00027862086290625`; every foot sits *above* it by `1e-15 .. 3e-15`, i.e.
+inside the `dv = 1.326e-4` expansion, where the surface is no longer exactly
+collapsed.)
+
+`ValueOfUV` selects with a strict `dist2Min > dist2` scan
+(`ShapeAnalysis_Surface.cxx:1359-1371`), so OCCT's ordering `5.70 < 8.08 < 8.53` keeps
+foot 1 while the port's `9.74` pushes it to the back and foot 2 wins. The selection
+rule on both sides is faithful; the *residual ordering* is what moves, and it moves
+because of a sub-ulp difference in the converged `v`.
+
+The port's `sol3` residual and its evaluated point are already bit-identical to OCCT's
+`sol3`, so the surface evaluation itself is aligned. Confirmed independently: asking
+OCCT to evaluate its own surface at the port's `u` values with `v` pinned to `v_max`
+returns one and the same residual for all three:
+
+```
+EVAL portU[0] u=0.00011363636363721372 q=(-197.23772769575197,-58.709189117249792,-49.192525947999997) sqdist=8.53231955087046369e-27
+EVAL portU[1] u=0.58137684989429173 q=(-197.23772769575197,-58.709189117249792,-49.192525947999997) sqdist=8.53231955087046369e-27
+EVAL portU[2] u=0.99988636363636363 q=(-197.23772769575197,-58.709189117249792,-49.192525947999997) sqdist=8.53231955087046369e-27
+```
+
+i.e. `8.53231955087046369e-27` — exactly the port's `sol2`/`sol3` value. So the
+port's dominant residual is the value the collapsed row really has, and the divergence
+is confined to *how far off the row* each Newton run lands.
+
+#### The `getLine` endpoint cache is real but not the cause
+
+The cache census below is still valid: a hit occurs and `NextValueOfUV` is called with
+a good seed. It is listed only to keep the dead end closed.
+
+`getLine`'s `projectPoint` (`cxx:944-965`) tries `myCache` *before* `ValueOfUV`:
+
+```cpp
+for (int j = 0; j < aNbCache; ++j)
+  if (aCachePnt.first.SquareDistance(thePoint) < aTol2)
+  {
+    theResult = aProjector.NextValueOfUV(aCachePnt.second, thePoint, ...);
+```
+
+A cache hit keeps the *previous* pcurve's `u` on the degenerate row instead of
+re-projecting, so the endpoint is whatever `u` the preceding edge left there.
+
+The port has this branch (`line_pcurve.rs:139-157`, byte-for-byte the same
+`find` / `next_value_of_uv` / `value_of_uv` split) **and the hit does occur**.
+Instrumenting the existing `IGES_TRACE` line with a cache census
+(`TRACE getLineCache`) settles it — the corner is in `myCache` at distance 0:
+
+```
+TRACE getLine kind=Other n=45 cache_n=2 ... probes=(0.0000,-0.0424)(0,0)(0,0)(0.5814,0.0003)
+TRACE getLineCache j=0 p3d=(-197.900234255846,-58.645634823564,-49.827525948000) uv=(1.000000000000,-0.042356335703) d0=5.272090e-1 d3=9.198799e-1
+TRACE getLineCache j=1 p3d=(-197.237727695752,-58.709189117250,-49.192525948000) uv=(0.999983713580,0.000278620863) d0=9.170378e-1 d3=0.000000e+0
+```
+
+So "the port never seeds the cache" is **wrong and retracted**: `j=1` is the corner
+itself with `d3 = 0`, and `NextValueOfUV` was called with
+`prev = (0.999983713580, 0.000278620863)`. The seed is not what decides the answer
+either, because `ShapeAnalysis_Surface::SurfaceNewton` immediately gives up on both
+sides and both fall through to the global `ValueOfUV`:
+
+```
+ZZ_VOU2 in prev=(0.00000000000000000,0.00027862086290625) p=(-197.237727696,-58.709189117,-49.192525948)
+ZZ_NEWT start prev=(0.00000000000000000,0.00027862086290625) win=[-0.00760074728918588,1.00760074728918592]x[-0.04248893749998253,0.00041122265953959] rsfirst2=8.532319551e-27
+ZZ_NEWT it=0 break nrm2=5.888461187e-38
+ZZ_VOU preci=1.000e-2 du=0.000000000e0 dv=1.326017966e-4 uclos=0 delt=(0.000000000e0,2.131747828e-3) res=(7.600747289e-3,1.326017966e-4) p=(-197.23772769575197117,-58.70918911724970002,-49.19252594799999656) win=[0.00000000000000000,1.00000000000000000]x[-0.04235633570334920,0.00027862086290625] ext=(0.5813768498942917,Some(0.00027862086290742904)) d=0.000000000
+ZZ_VOU out=(0.58137684989429173,0.00027862086290743)
+ZZ_VOU2 fallthrough -> (0.58137684989429173,0.00027862086290743)
+```
+
+`SurfaceNewton` breaks on iteration 0 because the normal degenerates
+(`nrm2 = 5.89e-38`). That threshold is **not** the divergence: OCCT's
+`SurfaceNewton` bails on exactly the same test, `nrm2 < 1e-10`
+(`ShapeAnalysis_Surface.cxx:1093-1096`), and `NextValueOfUV` then falls through to
+`ValueOfUV` (`cxx:1240`) on both sides.
+
+`BRep_Tool::Curve` is null for all four edges of OCCT's `FACE 5064`
+(`zz_face_pc_compare` prints `PCURVE_DEV` for 71 of 159 edges of this model, none
+here), so every pcurve here comes from the projection path on both sides.
+
+#### What is actually left: the converged `v` on the row, not `u` and not a branch
+
+Both sides run the same pipeline (`myCache` hit → `NextValueOfUV` → `SurfaceNewton`
+bails on `nrm2 < 1e-10` → `ValueOfUV`), both enumerate the same three feet with
+bit-identical `u` in the same window, both evaluate the surface to the same bits, and
+both apply the same strict-min scan. The single remaining difference is the `v` each
+foot converges to while stepping off the collapsed row — `1e-16` to `2e-15` in `v`,
+worth about one ulp of the point coordinate. Two consequences:
+
+* No OCCT control-flow branch is missing here, and no tolerance or window differs.
+  `getLine`'s collinearity test then sees a `u` that wandered to `0.5814` and
+  correctly rejects the line, so the 47-pole fallback is a *symptom*, not the defect.
+* Matching this cell means reproducing the convergence tail of
+  `math_FunctionSetRoot` (its Newton direction, pivot choice and stopping test) —
+  the same requirement behind `end4` `FACE[275]`/`[276]` and the T0M/TDB pole-row
+  families. One task spanning five registered families, and it is numerical tail
+  alignment rather than a missing `.cxx` branch.
+
+Not patched, not registered.
+
 ### Honda `COUNTS.V` 14890/14889: one vertex in, two `VERTEX_POINT`s out
 
 Measured 2026-12-02 on `.target-gate/record/Honda GX390 horizontal shaft.port.rt-step.step`
