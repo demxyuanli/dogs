@@ -2241,6 +2241,49 @@ of the flip is a `u` jump from `1.1e-4` to `1.0`, which is the whole `3.5e-4` ar
 delta. This is a tie among near-exact minimizers resolved by floating-point noise,
 so it stays parked with `pole-row-u-tie`; do not add a tie-break predicate.
 
+### Measured (`pole-row-u-tie`): `getLine` is decisive, not marginal
+
+With the `Extrema` enumeration pinned, the next candidate for the `T0M` pole-row
+`KNIFE` entries was the `getLine` accept/reject split (`ShapeConstruct_ProjectCurveOnSurface.cxx:1036-1078`),
+because OCCT stores a deg-3/25-pole interpolate where the port stores a 2-pole
+chord. A `TRACE getLineMargin` line (gated by `IGES_TRACE`, inert otherwise) now
+prints the distance of the worst sample to each threshold on the *accepting* side,
+which the existing `TRACE getLineBail` could not show. On `T0M` (same faces as
+above):
+
+| face boundary edge | arm | worst sample vs threshold |
+|---|---|---|
+| `v = 0` row (`u` from `0` to `1`) | normal | `2.289e-5` vs `1.000e-2` (`tol`) |
+| `u = 1` row (`v` from `0` to `-pi/2`) | flat, after the normal check was disabled on the collapsed row | `4.566e-6` vs `1.000e-4` (`tol2`) |
+| `v = 0` row, other side | normal | `3.501e-14` vs `1.000e-2` |
+
+All three accepts sit 14x to 22x inside the threshold, so the verdict is not a
+knife-edge inside `getLine`; the two tests are also a line-for-line transcription of
+`cxx:1036-1078` (same `aNb`-loop bounds, same `|Su x Sv|^2 < SquareConfusion`
+disable, same `aTol2 = max(aTol2, 2*aTol2*aFirstPointDist)` growth, same squared
+`aFirstPointDist`). So `getLine` is excluded as the cause of the family.
+
+What is left is a `1e-14`-scale difference in the extrema *window* and a `2.6e-7`
+difference in the Newton polish of `v` on the collapsed row:
+
+- `GeomAdaptor_Surface::UResolution(Tol)` is linear in `Tol` on both sides
+  (`1.49896 * Tol` for this face; `UResolution(0) = 0` in OCCT). The `ValueOfUV`
+  window is therefore `du ~ 1e-14` on both sides, not the `min(0.05, UResolution)`
+  window a naive probe prints: the port's `myUDelt` reads `9.569e-15` and OCCT's
+  behaves like the neighbouring `1.3e-14`, so both lay their 44 grid nodes at
+  `1.1364e-4` and `1-1/8800` and both seed the *same* last node.
+- The two answers then differ only in `v`: port `-1.5707963267949145` (exactly the
+  collapsed row, residual `0`) versus OCCT `-1.5707965904276309` (residual
+  `6.590e-08`). OCCT's `math_FunctionSetRoot` stalls `2.64e-7` short of the row on
+  a rank-deficient Jacobian; the port's converges onto it. Both are valid
+  near-minimizers of the same valley - the row is a line of exact minimizers - so
+  the `v` that `getLine` receives differs by `2.6e-7`, which is what flips the
+  boundary chord and hence the stored pcurve class.
+
+That is the same conclusion the extrema measurement reached by another route: the
+family is decided by floating-point behaviour on a degenerate row, not by a branch
+the port is missing. Registered as `pole-row-u-tie`, not patched.
+
 ### An OCCT 8.0.1 oracle exists: 8.0.0 and 8.0.1 records are byte-identical
 
 Every parity cell in this document was measured with `specs/occt_probe`, which linked

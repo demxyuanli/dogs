@@ -332,6 +332,13 @@ pub(crate) fn line_pcurve_from_points(
     // `cxx:1036-1058`: on a C1 surface every sample must lie on the normal line
     // of its candidate `(u, v)`.
     let mut is_normal_check = cn1;
+    // `IGES_TRACE` accept-side margin: how close the worst sample came to
+    // `tol_working` (normal arm) or whether the flat arm even ran. The bail
+    // trace above only records rejections, so an accept/reject split with an
+    // identical projection needs the distance to the threshold on the
+    // accepting side too.
+    let mut margin_normal = f64::NEG_INFINITY;
+    let mut margin_flat = f64::NEG_INFINITY;
     if is_normal_check {
         let t_norm = std::time::Instant::now();
         for i in 0..nb {
@@ -347,6 +354,9 @@ pub(crate) fn line_pcurve_from_points(
                 .crossed(&GpVec::from_pnts(&cur_p, &points[i]))
                 .magnitude()
                 / normal_vec.magnitude();
+            if dist > margin_normal {
+                margin_normal = dist;
+            }
             if dist > tol_working {
                 if gl_to {
                     gl_time::add(&gl_time::T_NORMAL, t_norm);
@@ -372,6 +382,10 @@ pub(crate) fn line_pcurve_from_points(
             let cu = candidate(params[i]);
             let cur_p = s.d0(cu.x(), cu.y());
             let dist1 = cur_p.square_distance(&points[i]);
+            let dev = (first_point_dist - dist1).abs();
+            if dev > margin_flat {
+                margin_flat = dev;
+            }
             if (first_point_dist - dist1).abs() > tol2 {
                 if gl_to {
                     gl_time::add(&gl_time::T_FLAT, t_flat);
@@ -393,6 +407,19 @@ pub(crate) fn line_pcurve_from_points(
                 first_point_dist, tol2
             );
         }
+    }
+
+    if gline_trace {
+        eprintln!(
+            "TRACE getLineMargin normal={:.9e} flat={:.9e} tol={:.6e} tol2={:.6e} nb={} cn1={} arm={}",
+            margin_normal,
+            margin_flat,
+            tol_working,
+            tol2,
+            nb,
+            cn1 as u8,
+            if cn1 { if is_normal_check { "normal" } else { "flat-after-normal" } } else { "flat" }
+        );
     }
 
     // `cxx:1079-1086`: an exact `Geom2d_Line` when the 2D chord is unit speed.
