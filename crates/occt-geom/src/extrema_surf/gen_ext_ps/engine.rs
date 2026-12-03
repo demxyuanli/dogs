@@ -14,6 +14,7 @@ mod gen_ps_time {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub(super) static T_GRID: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_GRID: AtomicU64 = AtomicU64::new(0);
     pub(super) static T_SCAN: AtomicU64 = AtomicU64::new(0);
     pub(super) static T_FIND: AtomicU64 = AtomicU64::new(0);
     pub(super) static N_FIND: AtomicU64 = AtomicU64::new(0);
@@ -33,8 +34,9 @@ mod gen_ps_time {
         }
         let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         eprintln!(
-            "STEP_GENPS_TIME grid={:.3}s scan={:.3}s find={:.3}s find_runs={}",
+            "STEP_GENPS_TIME grid={:.3}s builds={} scan={:.3}s find={:.3}s find_runs={}",
             s(&T_GRID),
+            N_GRID.load(Ordering::Relaxed),
             s(&T_SCAN),
             s(&T_FIND),
             N_FIND.load(Ordering::Relaxed)
@@ -355,6 +357,9 @@ impl<'a> ExtremaGenExtPs<'a> {
             None
         };
         if !self.init {
+            if gen_ps_time::on() {
+                gen_ps_time::N_GRID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             // cxx:534: build parametric grid for complex geometry.
             self.grid_points(s);
             let usample = self.usample as usize;

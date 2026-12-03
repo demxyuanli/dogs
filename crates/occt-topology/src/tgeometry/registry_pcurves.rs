@@ -733,4 +733,19 @@ impl GeometryRegistry {
     pub fn shape_key(s: &TopoShape) -> usize {
         key(s)
     }
+
+    /// Diagnostic only (`DOGS_FIX_TIME`): pcurve slots attached to `s` on any
+    /// surface, plus the first slot key, for the `FixAddPCurve` miss census.
+    pub fn edge_pcurve_slot_census(&self, s: &TopoShape, face_key: usize) -> (usize, usize, usize) {
+        let ts = s.tshape.read().unwrap();
+        let repr = self.repr_key(face_key);
+        match ts.edge_pcurves() {
+            Some(g) => (
+                g.curves.len(),
+                g.curves.keys().next().copied().unwrap_or(0),
+                repr,
+            ),
+            None => (0, 0, repr),
+        }
+    }
 }

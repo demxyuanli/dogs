@@ -3,6 +3,20 @@ use super::statics::*;
 use super::fix_tails;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// Diagnostic only (DOGS_FIX_TIME): ShapeFix_Wire first-round stage totals.
+static W1_N: AtomicU64 = AtomicU64::new(0);
+static W1_ORDER: AtomicU64 = AtomicU64::new(0);
+static W1_SMALL: AtomicU64 = AtomicU64::new(0);
+static W1_CONNECTED: AtomicU64 = AtomicU64::new(0);
+static W1_EDGECURVES: AtomicU64 = AtomicU64::new(0);
+static W1_E_REV: AtomicU64 = AtomicU64::new(0);
+static W1_E_ADDPC: AtomicU64 = AtomicU64::new(0);
+static W1_E_ADD3D: AtomicU64 = AtomicU64::new(0);
+static W1_E_SEAM: AtomicU64 = AtomicU64::new(0);
+static W1_SAMEPARAM: AtomicU64 = AtomicU64::new(0);
+static W1_TAIL: AtomicU64 = AtomicU64::new(0);
+static W1_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 // Diagnostic only (DOGS_FIX_TIME): ShapeFix_Wire second-round stage totals.
 static W2_N: AtomicU64 = AtomicU64::new(0);
 static W2_REORDER: AtomicU64 = AtomicU64::new(0);
@@ -89,6 +103,15 @@ pub fn perform_wire_first_round(
     cache: &mut crate::pcurve_full::ProjectorCache,
 ) -> WireFirstRoundStatus {
     let mut status = WireFirstRoundStatus::default();
+    let ft = crate::debug_flags::do_s_fix_time();
+    let t_total = std::time::Instant::now();
+    let mut stage = std::time::Instant::now();
+    let mut d_order = 0.0f64;
+    let mut d_small = 0.0f64;
+    let mut d_connected = 0.0f64;
+    let mut d_edgecurves = 0.0f64;
+    let mut d_sameparam = 0.0f64;
+    let mut d_tail = 0.0f64;
     if crate::debug_flags::iges_trace_wire() {
         trace_wire("enter", wire);
     }
@@ -106,6 +129,8 @@ pub fn perform_wire_first_round(
         trace_wire("after-reorder", wire);
     }
     let reorder_before_small = reorder_ok;
+    d_order += stage.elapsed().as_secs_f64();
+    stage = std::time::Instant::now();
     if need_fix(modes.fix_small_mode, modes.topo_mode)
         && fix_small_all(
             wire,
@@ -128,6 +153,8 @@ pub fn perform_wire_first_round(
     if crate::debug_flags::iges_trace_wire() {
         trace_wire("after-small-reorder", wire);
     }
+    d_small += stage.elapsed().as_secs_f64();
+    stage = std::time::Instant::now();
     if crate::shhealing::wire_fix::fc_trace_on()
         && !need_fix(modes.fix_connected_mode, reorder_ok)
         && crate::shhealing::wire_fix::fc_wire_has_target(wire)
@@ -160,8 +187,18 @@ pub fn perform_wire_first_round(
             trace_wire("after-connected", wire);
         }
     }
+    d_connected += stage.elapsed().as_secs_f64();
+    stage = std::time::Instant::now();
     let mut overdegen: Option<usize> = None;
     let mut edge_curves_changed = false;
+    let mut d_e_rev = 0.0f64;
+    let mut d_e_addpc = 0.0f64;
+    let mut d_e_add3d = 0.0f64;
+    let mut d_e_seam = 0.0f64;
+    let mark = |slot: &mut f64, at: &mut std::time::Instant| {
+        *slot += at.elapsed().as_secs_f64();
+        *at = std::time::Instant::now();
+    };
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:618-633`):
     // `isReady && NeedFix(myFixReversed2dMode)` — default `-1` resolves true.
     if need_fix(modes.fix_edge_curves_mode, true)
@@ -172,6 +209,7 @@ pub fn perform_wire_first_round(
             edge_curves_changed |= sfe.fix_reversed_2d(&edge, &face.0);
         }
     }
+    mark(&mut d_e_rev, &mut stage);
     // `cxx:636-650`: `NeedFix(myFixRemovePCurveMode, false)` — off at `-1`.
     if need_fix(modes.fix_edge_curves_mode, true)
         && need_fix(modes.fix_remove_pcurve_mode, false)
@@ -210,6 +248,7 @@ pub fn perform_wire_first_round(
         super::super::singularity::adjust_overdegen_pcurve(wire, face, k, preci, cache);
         edge_curves_changed = true;
     }
+    mark(&mut d_e_addpc, &mut stage);
     // `cxx:866-880`: `NeedFix(myFixRemoveCurve3dMode, false)` — off at `-1`.
     if need_fix(modes.fix_edge_curves_mode, true)
         && need_fix(modes.fix_remove_curve3d_mode, false)
@@ -228,6 +267,7 @@ pub fn perform_wire_first_round(
     {
         edge_curves_changed |= fix_add_curve3d_or_drop(wire, face, preci, modes.topo_mode);
     }
+    mark(&mut d_e_add3d, &mut stage);
     // `cxx:920-936`: `NeedFix(myFixSeamMode, false)` — off at `-1` unless the
     // mode is explicitly positive; algorithm body is `FixSeam` (`cxx:1615-1637`).
     if need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_seam_mode, false) {
@@ -246,6 +286,7 @@ pub fn perform_wire_first_round(
             edge_curves_changed |= fix_shifted_wire(wire, face);
         }
     }
+    mark(&mut d_e_seam, &mut stage);
     // `ShapeFix_Wire::FixEdgeCurves` (`ShapeFix_Wire.cxx:953-1005`): the gate is
     // `isReady && NeedFix(myFixSameParameterMode)`, and this wire tool's mode is
     // the *separate* key `FixEdgeSameParameterMode`
@@ -264,6 +305,8 @@ pub fn perform_wire_first_round(
     let edges = stored_manifold_edges(wire);
     let seams = seam_flags(&edges);
     let reg = GeometryRegistry::global();
+    d_edgecurves += stage.elapsed().as_secs_f64();
+    stage = std::time::Instant::now();
     let same_parameter_arm =
         need_fix(modes.fix_edge_curves_mode, true) && need_fix(modes.fix_same_parameter_mode, true);
     for (i, edge) in edges.iter().enumerate() {
@@ -293,6 +336,8 @@ pub fn perform_wire_first_round(
         }
     }
     status.fixed |= edge_curves_changed;
+    d_sameparam += stage.elapsed().as_secs_f64();
+    stage = std::time::Instant::now();
     // `ShapeFix_Wire::Perform` (`cxx:386-392`): FixDegenerated.
     if need_fix(modes.fix_degenerated_mode, true) {
         status.fixed |= fix_degenerated_all(wire, face, preci);
@@ -332,6 +377,44 @@ pub fn perform_wire_first_round(
     }
     if crate::debug_flags::iges_trace_wire() {
         trace_wire("end-first", wire);
+    }
+    d_tail += stage.elapsed().as_secs_f64();
+    if ft {
+        let total = t_total.elapsed().as_secs_f64();
+        W1_N.fetch_add(1, Ordering::Relaxed);
+        W1_ORDER.fetch_add((d_order * 1e9) as u64, Ordering::Relaxed);
+        W1_SMALL.fetch_add((d_small * 1e9) as u64, Ordering::Relaxed);
+        W1_CONNECTED.fetch_add((d_connected * 1e9) as u64, Ordering::Relaxed);
+        W1_EDGECURVES.fetch_add((d_edgecurves * 1e9) as u64, Ordering::Relaxed);
+        W1_E_REV.fetch_add((d_e_rev * 1e9) as u64, Ordering::Relaxed);
+        W1_E_ADDPC.fetch_add((d_e_addpc * 1e9) as u64, Ordering::Relaxed);
+        W1_E_ADD3D.fetch_add((d_e_add3d * 1e9) as u64, Ordering::Relaxed);
+        W1_E_SEAM.fetch_add((d_e_seam * 1e9) as u64, Ordering::Relaxed);
+        W1_SAMEPARAM.fetch_add((d_sameparam * 1e9) as u64, Ordering::Relaxed);
+        W1_TAIL.fetch_add((d_tail * 1e9) as u64, Ordering::Relaxed);
+        W1_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
+        let n = W1_N.load(Ordering::Relaxed);
+        let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        if n % 250 == 0 {
+            eprintln!(
+                "DOGS_FIX1 wires={} order={:.2}s small={:.2}s connected={:.2}s edgecurves={:.2}s sameparam={:.2}s tail={:.2}s total={:.2}s",
+                n,
+                secs(&W1_ORDER),
+                secs(&W1_SMALL),
+                secs(&W1_CONNECTED),
+                secs(&W1_EDGECURVES),
+                secs(&W1_SAMEPARAM),
+                secs(&W1_TAIL),
+                secs(&W1_TOTAL)
+            );
+            eprintln!(
+                "DOGS_FIX1e rev={:.2}s addpc={:.2}s add3d={:.2}s seam+shifted={:.2}s",
+                secs(&W1_E_REV),
+                secs(&W1_E_ADDPC),
+                secs(&W1_E_ADD3D),
+                secs(&W1_E_SEAM)
+            );
+        }
     }
     status
 }
@@ -507,7 +590,7 @@ pub fn perform_wire_second_round(
         W2_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
         let n = W2_N.load(Ordering::Relaxed);
         let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
-        if n % 500 == 0 {
+        if n % 250 == 0 {
             eprintln!(
                 "DOGS_FIX2 wires={} reorder={:.2}s notched={:.2}s tails={:.2}s self={:.2}s lacking={:.2}s vtol={:.2}s total={:.2}s",
                 n,

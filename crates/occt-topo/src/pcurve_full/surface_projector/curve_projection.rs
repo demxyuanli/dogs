@@ -1,6 +1,7 @@
 //! `ShapeConstruct_ProjectCurveOnSurface::Perform` (`cxx:707-774` onward) and the iso / analytic p-curve builders and entry points it dispatches to.
 
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 /// `ShapeConstruct_ProjectCurveOnSurface::Perform` (`cxx:707-774`):
 /// `projectAnalytic` first (`cxx:731-736`), then `generateCurvePoints`
@@ -69,14 +70,82 @@ use super::*;
 #[derive(Default)]
 struct ProjTime {
     analytic: f64,
+    analytic_hit: bool,
     invalid: f64,
     projlib: f64,
     projlib_hit: bool,
     prolog: f64,
-    sample_loop: f64,
+    getline: f64,
+    iso_test: f64,
+    sample: f64,
     corr: f64,
     interp: f64,
     n: usize,
+}
+
+// Diagnostic only (DOGS_FIX_TIME): aggregate cost of the whole projection arm,
+// so `FixAddPCurve`'s budget can be attributed to a stage instead of guessed.
+// OCCT's own ordering is `projectAnalytic` (`cxx:731`) -> `isBSplineCurveInvalid`
+// / `PerformByProjLib` (`cxx:740-747`) -> `approxPCurve` sample loop
+// (`cxx:761`) -> `interpolatePCurve` (`cxx:771`).
+static PJ_N: AtomicU64 = AtomicU64::new(0);
+static PJ_ANALYTIC_HIT: AtomicU64 = AtomicU64::new(0);
+static PJ_PROJLIB_HIT: AtomicU64 = AtomicU64::new(0);
+static PJ_SAMPLES: AtomicU64 = AtomicU64::new(0);
+static PJ_TOTAL_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_ANALYTIC_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_INVALID_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_PROJLIB_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_PROLOG_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_GETLINE_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_ISO_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_LOOP_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_CORR_NS: AtomicU64 = AtomicU64::new(0);
+static PJ_INTERP_NS: AtomicU64 = AtomicU64::new(0);
+
+fn pj_report(elapsed: f64, acc: &ProjTime) {
+    let add = |c: &AtomicU64, v: f64| c.fetch_add((v * 1e9) as u64, AtomicOrdering::Relaxed);
+    PJ_N.fetch_add(1, AtomicOrdering::Relaxed);
+    if acc.analytic_hit {
+        PJ_ANALYTIC_HIT.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+    if acc.projlib_hit {
+        PJ_PROJLIB_HIT.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+    PJ_SAMPLES.fetch_add(acc.n as u64, AtomicOrdering::Relaxed);
+    add(&PJ_TOTAL_NS, elapsed);
+    add(&PJ_ANALYTIC_NS, acc.analytic);
+    add(&PJ_INVALID_NS, acc.invalid);
+    add(&PJ_PROJLIB_NS, acc.projlib);
+    add(&PJ_PROLOG_NS, acc.prolog);
+    add(&PJ_GETLINE_NS, acc.getline);
+    add(&PJ_ISO_NS, acc.iso_test);
+    add(&PJ_LOOP_NS, acc.sample);
+    add(&PJ_CORR_NS, acc.corr);
+    add(&PJ_INTERP_NS, acc.interp);
+    let n = PJ_N.load(AtomicOrdering::Relaxed);
+    if n % 250 != 0 {
+        return;
+    }
+    let s = |c: &AtomicU64| c.load(AtomicOrdering::Relaxed) as f64 / 1e9;
+    eprintln!(
+        "DOGS_PROJ n={} samples={} analytic={} projlib={} total={:.2}s analytic_t={:.2}s invalid_t={:.2}s projlib_t={:.2}s prolog={:.2}s getline={:.2}s iso={:.2}s loop={:.2}s corr={:.2}s interp={:.2}s{}",
+        n,
+        PJ_SAMPLES.load(AtomicOrdering::Relaxed),
+        PJ_ANALYTIC_HIT.load(AtomicOrdering::Relaxed),
+        PJ_PROJLIB_HIT.load(AtomicOrdering::Relaxed),
+        s(&PJ_TOTAL_NS),
+        s(&PJ_ANALYTIC_NS),
+        s(&PJ_INVALID_NS),
+        s(&PJ_PROJLIB_NS),
+        s(&PJ_PROLOG_NS),
+        s(&PJ_GETLINE_NS),
+        s(&PJ_ISO_NS),
+        s(&PJ_LOOP_NS),
+        s(&PJ_CORR_NS),
+        s(&PJ_INTERP_NS),
+        crate::pcurve_full::projection_cache::gl_dump(),
+    );
 }
 
 pub fn project_curve_on_surface_perform(
@@ -89,7 +158,7 @@ pub fn project_curve_on_surface_perform(
     tol_last: f64,
     cache: &mut super::super::projection_cache::ProjectorCache,
 ) -> Option<Arc<dyn Curve2d>> {
-    let to = std::env::var_os("DOGS_PCCHECK_TIME").is_some();
+    let to = std::env::var_os("DOGS_PCCHECK_TIME").is_some() || crate::debug_flags::do_s_fix_time();
     let t_all = std::time::Instant::now();
     let mut acc = ProjTime::default();
     let out = project_curve_on_surface_inner(
@@ -104,13 +173,16 @@ pub fn project_curve_on_surface_perform(
         to,
         &mut acc,
     );
+    if to {
+        pj_report(t_all.elapsed().as_secs_f64(), &acc);
+    }
     if to && t_all.elapsed().as_secs_f64() > 0.02 {
         eprintln!(
             "PCCHK-PROJ {:.3}s n={} prelog={:.3}s loop={:.3}s corr={:.3}s interp={:.3}s analytic={:.3}s invalid={:.3}s projlib={:.3}s hit={}",
             t_all.elapsed().as_secs_f64(),
             acc.n,
             acc.prolog,
-            acc.sample_loop,
+            acc.sample,
             acc.corr,
             acc.interp,
             acc.analytic,
@@ -146,6 +218,7 @@ fn project_curve_on_surface_inner(
         acc.analytic = ta.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
     }
     if let Some(c2d) = ana {
+        acc.analytic_hit = true;
         return Some(c2d);
     }
     // `Perform:cxx:738-748`: `isBSplineCurveInvalid` then `PerformByProjLib`.
@@ -195,6 +268,9 @@ fn project_curve_on_surface_inner(
         acc.prolog = t_start.elapsed().as_secs_f64();
     }
     let hit = super::super::projection_cache::line_pcurve_from_points(surf, &pts3d, &t_vals, preci, cache, &mut gl);
+    if to {
+        acc.getline = t_start.elapsed().as_secs_f64() - acc.prolog;
+    }
     if trace_gl {
         let a = &pts3d[0];
         let b = &pts3d[pts3d.len() - 1];
@@ -251,7 +327,11 @@ fn project_curve_on_surface_inner(
     let (uf, ul) = surf.u_range();
     let (vf, vl) = surf.v_range();
     let mut iso_out = IsoParamOut::new(n);
+    let t_iso = std::time::Instant::now();
     let iso_param = is_an_isoparametric(surf, &pts3d, &t_vals, &mut iso_out);
+    if to {
+        acc.iso_test = t_iso.elapsed().as_secs_f64();
+    }
     let mut iso_value = 0.0f64;
     let mut iso_par1 = 0.0f64;
     let mut iso_par2 = 0.0f64;
@@ -381,6 +461,7 @@ fn project_curve_on_surface_inner(
     // bound isos and their boxes that `UVFromIso` rebuilds per sample
     // otherwise (`cxx:1542`).
     let mut state = ProjectorReuse::default();
+    let t_loop = std::time::Instant::now();
     for ii in 1..=n {
         // `cxx:1313`: the sample order may be reversed.
         let pnt_index = if change_cycle_val { n - ii + 1 } else { ii };
@@ -533,7 +614,7 @@ fn project_curve_on_surface_inner(
         }
     }
     if to {
-        acc.sample_loop = acc.prolog + t_start.elapsed().as_secs_f64();
+        acc.sample = t_loop.elapsed().as_secs_f64();
     }
     let t_corr0 = std::time::Instant::now();
     // `approxPCurve` (`cxx:1466-1470`): the singularities of the surface

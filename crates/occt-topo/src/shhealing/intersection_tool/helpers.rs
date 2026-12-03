@@ -25,15 +25,61 @@ pub(super) fn update_vertex_tolerance(v: &Vertex, tol: f64) {
     v.set_tolerance(BRepTool::vertex_tolerance(v).max(tol));
 }
 
+/// `sewd->NbEdges()` (`ShapeExtend_WireData.cxx`): edge count of the wire.
+///
+/// Counting the stored children in place is the same number as
+/// `edges_of_wire(wire).len()`: the `TopoDS_Iterator` view composes the wire's
+/// orientation and location onto each child, which never changes a child's
+/// shape type. The pair loops of `FixSelfIntersectWire` /
+/// `FixIntersectingWires` read this on every index step, so it must not build
+/// the edge list.
 pub(super) fn wire_len(wire: &Wire) -> i64 {
-    edges_of_wire(wire).len() as i64
+    wire.0
+        .tshape
+        .read()
+        .expect("poisoned TShape lock")
+        .children
+        .iter()
+        .filter(|c| c.shape_type() == ShapeType::Edge)
+        .count() as i64
 }
 
+/// `sewd->Edge(num)` (`ShapeExtend_WireData.cxx:363-378`), 1-based, through the
+/// composed `TopoDS_Iterator` view: only the requested child is cloned and
+/// composed instead of materialising the whole edge list on every access.
 pub(super) fn wire_edge_at(wire: &Wire, num: i64) -> Option<Edge> {
     if num < 1 {
         return None;
     }
-    edges_of_wire(wire).get((num - 1) as usize).cloned()
+    let mut skip = (num - 1) as usize;
+    let mut child = {
+        let children = &wire.0.tshape.read().expect("poisoned TShape lock").children;
+        let mut found = None;
+        for c in children.iter() {
+            if c.shape_type() != ShapeType::Edge {
+                continue;
+            }
+            if skip == 0 {
+                found = Some(c.clone());
+                break;
+            }
+            skip -= 1;
+        }
+        found?
+    };
+    // `TopoDS_Iterator` composition (`TopoDS_Iterator.cxx:40-52`), identical to
+    // `cumulated_children`, applied to the one edge.
+    if !(wire.0.orientation().is_forward() && wire.0.location().is_identity()) {
+        child.set_orientation(Orientation::compose(
+            wire.0.orientation(),
+            child.orientation(),
+        ));
+        let loc = wire.0.location().clone();
+        if !loc.is_identity() {
+            child.move_location(&loc);
+        }
+    }
+    Edge::wrap(child)
 }
 
 /// `sewd->Add(edge)` / `sewd->Add(edge, at)` (`ShapeExtend_WireData.cxx:400-424`)

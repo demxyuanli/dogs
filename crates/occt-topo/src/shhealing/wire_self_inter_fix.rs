@@ -546,7 +546,7 @@ pub fn fix_self_intersection(
         SI_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
         let n = SI_N.load(Ordering::Relaxed);
         let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
-        if n % 500 == 0 {
+        if n % 250 == 0 {
             eprintln!(
                 "DOGS_FIX3 wires={} edge={:.2}s adj={:.2}s tail={:.2}s total={:.2}s",
                 n,

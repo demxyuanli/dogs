@@ -1,6 +1,41 @@
 use super::*;
 use crate::pcurve_full::trimmed_reparam_bspline;
 
+// Diagnostic only (DOGS_FIX_TIME): `FixAddPCurve` early-exit census, the cost of
+// the `HasPCurve` lookup, and the time the projection arm consumes.
+static AP_LOOKUP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_PLANE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_NO3D: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_PROJ_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_PROJ_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_MISS_EMPTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AP_MISS_OTHER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn ap_census(proj: Option<f64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = AP_HIT.load(Relaxed)
+        + AP_PLANE.load(Relaxed)
+        + AP_NO3D.load(Relaxed)
+        + AP_PROJ_N.load(Relaxed);
+    if n % 250 != 0 {
+        return;
+    }
+    eprintln!(
+        "DOGS_ADDPC n={} lookup={:.2}s hit={} plane={} no3d={} proj={} proj_time={:.2}s miss_empty={} miss_other={}{}",
+        n,
+        AP_LOOKUP_NS.load(Relaxed) as f64 / 1e9,
+        AP_HIT.load(Relaxed),
+        AP_PLANE.load(Relaxed),
+        AP_NO3D.load(Relaxed),
+        AP_PROJ_N.load(Relaxed),
+        (AP_PROJ_NS.load(Relaxed) as f64 / 1e9) + proj.unwrap_or(0.0),
+        AP_MISS_EMPTY.load(Relaxed),
+        AP_MISS_OTHER.load(Relaxed),
+        if proj.is_some() { "" } else { " (pre-proj)" },
+    );
+}
+
 /// `IsKind(STANDARD_TYPE(Geom2d_Line))` (`GeomLib.cxx:864`) as the port can
 /// still test it: an exact `Geom2d_Line` is unbounded on both sides with a
 /// vanishing second derivative, and the narrower test deliberately excludes the
@@ -209,8 +244,20 @@ pub(in crate::shhealing) fn fix_add_pcurve(
     // `ShapeFix_Edge.cxx:475-485`: nothing to do when the edge already carries
     // the pcurve (`ShapeAnalysis_Edge::HasPCurve`) or both seam pcurves
     // (`ShapeAnalysis_Edge::IsSeam`).
+    let ft = crate::debug_flags::do_s_fix_time();
+    let t_lookup = ft.then(std::time::Instant::now);
     let existing = GeometryRegistry::global().edge_pcurves(&edge.0, face_key);
+    if let Some(t) = t_lookup {
+        AP_LOOKUP_NS.fetch_add(
+            (t.elapsed().as_secs_f64() * 1e9) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     if (!is_seam && !existing.is_empty()) || (is_seam && existing.len() >= 2) {
+        if ft {
+            AP_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ap_census(None);
+        }
         return false;
     }
     let Some(surf) = BRepTool::face_surface(face) else {
@@ -222,9 +269,17 @@ pub(in crate::shhealing) fn fix_add_pcurve(
     // goes to the projector below (`ShapeConstruct_ProjectCurveOnSurface`,
     // whose `projectAnalytic` resolves the wrapper's basis plane).
     if surf.gp_pln().is_some() {
+        if ft {
+            AP_PLANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ap_census(None);
+        }
         return false;
     }
     let Some(c3d) = GeometryRegistry::global().edge_curve(&edge.0) else {
+        if ft {
+            AP_NO3D.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ap_census(None);
+        }
         return false;
     };
     let (first, last) = GeometryRegistry::global().edge_parameters(&edge.0);
@@ -238,6 +293,22 @@ pub(in crate::shhealing) fn fix_add_pcurve(
     // the edge's end vertices, `-1` when a vertex is null.
     let tol_first = first_vertex(edge).map_or(-1.0, |v| BRepTool::vertex_tolerance(&v));
     let tol_last = last_vertex(edge).map_or(-1.0, |v| BRepTool::vertex_tolerance(&v));
+    let t_proj = ft.then(std::time::Instant::now);
+    if ft {
+        let (slots, first_key, repr) =
+            GeometryRegistry::global().edge_pcurve_slot_census(&edge.0, face_key);
+        if slots == 0 {
+            AP_MISS_EMPTY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            if AP_MISS_OTHER.load(std::sync::atomic::Ordering::Relaxed) < 3 {
+                eprintln!(
+                    "DOGS_ADDPC_MISS slots={} slot_key={} face_repr={}",
+                    slots, first_key, repr
+                );
+            }
+            AP_MISS_OTHER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let Some(c2d) = project_curve_on_surface_perform(
         c3d.as_ref(),
         surf.as_ref(),
@@ -250,6 +321,14 @@ pub(in crate::shhealing) fn fix_add_pcurve(
     ) else {
         return false;
     };
+    if ft {
+        AP_PROJ_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        AP_PROJ_NS.fetch_add(
+            (t_proj.map_or(0.0, |t| t.elapsed().as_secs_f64()) * 1e9) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        ap_census(None);
+    }
     if !is_seam {
         GeometryRegistry::global().set_edge_pcurve(&edge.0, face_key, c2d);
         return true;

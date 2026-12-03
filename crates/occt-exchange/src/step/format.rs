@@ -251,6 +251,11 @@ fn step_break_at(bytes: &[u8], start: usize, max: usize) -> usize {
 pub struct StepWriter {
     pub(super) next_id: usize,
     pub(super) lines: Vec<String>,
+    /// Entity id -> `lines` index for single-line records, so [`Self::rewrite`]
+    /// is O(1). `MakeStepFace` rewrites every `SURFACE_CURVE` after its edges
+    /// are emitted (`cxx:329-460`), and a scan per rewrite is quadratic in the
+    /// physical file (a 39k-face STEP is 1.4M lines / ~95k rewrites).
+    pub(super) line_index: HashMap<usize, usize>,
     pub(super) header: StepHeader,
     /// `thecurr` / `thelevel` / `theindent` / `theindval` for `AddString`.
     pub(super) curr: String,
@@ -264,6 +269,7 @@ impl StepWriter {
         Self {
             next_id: 1,
             lines: Vec::new(),
+            line_index: HashMap::new(),
             header: StepHeader::default(),
             curr: String::new(),
             level: 0,
@@ -366,6 +372,7 @@ impl StepWriter {
         self.next_id += 1;
         let record = format!("#{id}={entity};");
         if record.len() <= STEP_LONG {
+            self.line_index.insert(id, self.lines.len());
             self.lines.push(record);
         } else {
             // Flush any pending current line, then chunk the record.
@@ -386,6 +393,16 @@ impl StepWriter {
     pub fn rewrite(&mut self, id: usize, entity: String) {
         let prefix = format!("#{id}=");
         let record = format!("#{id}={entity};");
+        if let Some(&idx) = self.line_index.get(&id) {
+            if let Some(line) = self.lines.get_mut(idx) {
+                if line.starts_with(&prefix) && !line.starts_with("/*") {
+                    *line = record;
+                    return;
+                }
+            }
+        }
+        // Records that `add_string` chunks across physical lines are not in the
+        // index; keep the scan so their first line still resolves as before.
         if let Some(line) = self
             .lines
             .iter_mut()

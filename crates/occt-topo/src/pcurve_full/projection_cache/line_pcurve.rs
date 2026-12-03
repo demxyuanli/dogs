@@ -3,6 +3,53 @@
 use super::super::prelude::*;
 use super::*;
 
+// Diagnostic only (`DOGS_FIX_TIME`): the `getLine` arm is the single most
+// expensive branch of the projection (`cxx:902-1102`), so its cost is split
+// into the per-call `SurfaceProjectorWithCache` construction (`cxx:941`), the
+// 2-4 probe projections (`cxx:944-965`), the per-sample normal / flat-distance
+// verification (`cxx:1036-1076`) and the remainder.
+mod gl_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static HIT: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PROJ_N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_NEW: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_PROJ: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_NORMAL: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_FLAT: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::debug_flags::do_s_fix_time())
+    }
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn dump() -> String {
+        if !on() {
+            return String::new();
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        format!(
+            " getline_n={} getline_hit={} gl_proj_n={} gl_new={:.2}s gl_proj={:.2}s gl_norm={:.2}s gl_flat={:.2}s",
+            N.load(Ordering::Relaxed),
+            HIT.load(Ordering::Relaxed),
+            PROJ_N.load(Ordering::Relaxed),
+            s(&T_NEW),
+            s(&T_PROJ),
+            s(&T_NORMAL),
+            s(&T_FLAT)
+        )
+    }
+}
+
+pub(crate) fn gl_dump() -> String {
+    gl_time::dump()
+}
+
 /// `MaxKnotMult(internal mults)` over the flat knot vector: the multiplicity of
 /// the most repeated *interior* knot (`BSplCLib::MaxKnotMult`,
 /// `Geom_BSplineCurve_1.cxx:54-55`).
@@ -127,12 +174,21 @@ pub(crate) fn line_pcurve_from_points(
     let mut p2d = [GpPnt2d::zero(); 4];
 
     // `cxx:941`: `SurfaceProjectorWithCache aProjector(mySurf)`.
+    let gl_to = gl_time::on();
+    if gl_to {
+        gl_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let t_new = std::time::Instant::now();
     let projector = SurfaceProjectorWithCache::new(s);
+    if gl_to {
+        gl_time::add(&gl_time::T_NEW, t_new);
+    }
 
     // `cxx:944-965` `projectPoint`: an existing endpoint cache hit first
     // (`cxx:946-961`), then the full projection (`cxx:964`).
     let mut saved_point_num: i32 = -1;
     let mut saved_point = GpPnt2d::zero();
+    let t_proj = std::time::Instant::now();
     for i in [0usize, 3] {
         let hit = (0..cache.len()).find(|&j| cache.get(j).first.square_distance(&p[i]) < tol2);
         let gap;
@@ -176,11 +232,16 @@ pub(crate) fn line_pcurve_from_points(
             tol2 = cur_dist;
         }
     }
+    if gl_to {
+        gl_time::add(&gl_time::T_PROJ, t_proj);
+        gl_time::PROJ_N.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+    }
     // `cxx:982-1013`: on a periodic surface the second and last-but-one points
     // seed the period-jump fix, which is anchored on the cached point when the
     // first probe came from a cache (`cxx:957-961`).
     let mut is_recompute = false;
     if is_periodic_u || is_periodic_v {
+        let t_proj2 = std::time::Instant::now();
         for i in [1usize, 2] {
             let hit =
                 (0..cache.len()).find(|&j| cache.get(j).first.square_distance(&p[i]) < tol2);
@@ -213,6 +274,10 @@ pub(crate) fn line_pcurve_from_points(
             if tol2 < cur_dist {
                 tol2 = cur_dist;
             }
+        }
+        if gl_to {
+            gl_time::add(&gl_time::T_PROJ, t_proj2);
+            gl_time::PROJ_N.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
         }
         // `cxx:996` / `cxx:1007`: both calls ASSIGN `theIsRecompute`, so on a
         // doubly periodic surface (torus, closed B-spline) the U verdict is
@@ -268,6 +333,7 @@ pub(crate) fn line_pcurve_from_points(
     // of its candidate `(u, v)`.
     let mut is_normal_check = cn1;
     if is_normal_check {
+        let t_norm = std::time::Instant::now();
         for i in 0..nb {
             let cu = candidate(params[i]);
             let (cur_p, du, dv) = s.d1(cu.x(), cu.y());
@@ -282,15 +348,22 @@ pub(crate) fn line_pcurve_from_points(
                 .magnitude()
                 / normal_vec.magnitude();
             if dist > tol_working {
+                if gl_to {
+                    gl_time::add(&gl_time::T_NORMAL, t_norm);
+                }
                 let extra = format!("i={} dist={:.6e} uv=({:.12},{:.12}) t={:.12}", i, dist, cu.x(), cu.y(), params[i]);
                 tag("normal", &extra);
                 return None;
             }
         }
+        if gl_to {
+            gl_time::add(&gl_time::T_NORMAL, t_norm);
+        }
     }
 
     // `cxx:1060-1076`: otherwise the surface distance must stay constant.
     if !is_normal_check {
+        let t_flat = std::time::Instant::now();
         let first_point_dist = s
             .value(p2d[0].x(), p2d[0].y())
             .square_distance(&points[0]);
@@ -300,6 +373,9 @@ pub(crate) fn line_pcurve_from_points(
             let cur_p = s.d0(cu.x(), cu.y());
             let dist1 = cur_p.square_distance(&points[i]);
             if (first_point_dist - dist1).abs() > tol2 {
+                if gl_to {
+                    gl_time::add(&gl_time::T_FLAT, t_flat);
+                }
                 let extra = format!(
                     "i={} first={:.6e} dist1={:.6e} tol2={:.6e} uv=({:.12},{:.12})",
                     i, first_point_dist, dist1, tol2, cu.x(), cu.y()
@@ -307,6 +383,9 @@ pub(crate) fn line_pcurve_from_points(
                 tag("flatdist", &extra);
                 return None;
             }
+        }
+        if gl_to {
+            gl_time::add(&gl_time::T_FLAT, t_flat);
         }
         if gline_trace {
             eprintln!(
@@ -325,6 +404,9 @@ pub(crate) fn line_pcurve_from_points(
             p2d[0].x() - params[0] * dir_l.x(),
             p2d[0].y() - params[0] * dir_l.y(),
         );
+        if gl_to {
+            gl_time::HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         return Some(Arc::new(Geom2dLine::new(GpAx2d::new(loc, dir2d))));
     }
 
@@ -338,6 +420,9 @@ pub(crate) fn line_pcurve_from_points(
             p2d[3].x(),
             p2d[3].y()
         );
+    }
+    if gl_to {
+        gl_time::HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     Some(Arc::new(bs))
 }

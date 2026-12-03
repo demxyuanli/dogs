@@ -453,7 +453,7 @@ impl ShapeFixFace {
             FIX_TOTAL.fetch_add((total * 1e9) as u64, Ordering::Relaxed);
             let n = FIX_N.load(Ordering::Relaxed);
             let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
-            if n % 500 == 0 {
+            if n % 250 == 0 {
                 eprintln!(
                     "DOGS_FIX faces={} init={:.2}s first={:.2}s periodic={:.2}s seam={:.2}s second={:.2}s tail={:.2}s total={:.2}s",
                     n,
