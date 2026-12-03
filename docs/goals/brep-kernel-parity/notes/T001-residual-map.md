@@ -2284,6 +2284,57 @@ That is the same conclusion the extrema measurement reached by another route: th
 family is decided by floating-point behaviour on a degenerate row, not by a branch
 the port is missing. Registered as `pole-row-u-tie`, not patched.
 
+### Measured (`T0M` `FACE[180]`): the tie is in the residual of two exact preimages
+
+`FACE[180]` (OCCT face 490, area `3.0745853597`, `degU=3 degV=3`, `nbU=4 nbV=6`,
+`uKnots 0(x4) 1(x4)` - a patch closed in `u`: `u = 0` and `u = 1` are the same seam
+but the surface reports `IsUPeriodic() == false`, so no period fold applies) stores
+a 2-pole chord in OCCT and a deg-3/25-pole interpolate in the port. The difference
+is one `ValueOfUV` answer at the shared corner `P = (11.729983198, -121.708291,
+-189.840531)`: OCCT answers `u = 1.1363636363649e-4`, the port answers
+`u = 9.9988636363637e-1`, i.e. the *other end of the closed seam* - the same 3D
+point, so the 2D chord becomes the full patch diagonal, `getLine`'s normal test then
+fails (`TRACE getLineBail reason=normal i=1 dist=8.673e-2`), and `Perform`'s tail
+stores the interpolant (`cxx:769-771`).
+
+Both sides enumerate exactly the same two feet and both apply OCCT's rule
+(`ShapeAnalysis_Surface.cxx:1359-1371`, `dist2Min > dist2`, so the first foot wins a
+tie). The winner flips because the two residuals are ordered oppositely:
+
+| foot | OCCT 8.0.1 `sqdist` | port `d2` |
+|---|---|---|
+| 1: `u = 1.1364e-4` | `2.342547880e-20` | `2.839899259e-29` |
+| 2: `u = 1 - 1.1364e-4` | `4.557889072e-20` | `0.0` (exact) |
+| winner | 1 (strictly closer) | 2 (strictly closer) |
+
+Reproduce: `zz_extps801.exe data/occ/T0M.stp 3.0745 3.0746 11.729983198 -121.708291
+-189.840531 0.01 0 1.350142562e-4` versus
+`record_dump.exe data/occ/T0M.stp --faceuv -0.1500001 -228.7840474 18.0258778 ... --ptuv 11.729983198 -121.708291 -189.840531 0.01 0 1.350142562e-4`.
+
+`P` is a corner pole, so `S(u, vmin) == P` exactly for the whole row: the system
+`grad = 0` is rank deficient and the entire line `v = vmin` is a continuum of exact
+roots with distance `0`. Both solvers are therefore legal; they simply stop at
+different points of that valley, `1.2e-10` from it (OCCT) and `5e-15` from it (port).
+Whether that matters is decided only by the sub-`1e-14` residue of the *other* foot
+(`3.2e-15` vs `8.2e-17` off the row). The port shows the same arbitrariness directly:
+the same 3D point, projected twice by the same surface, answers `0.99988636363636374`
+when the seed residual is exactly `0` and `0.00011363636363649` when it is
+`1.197553963e-25` (`ZZ_VOU`) - a `1e-25` change flipping the answer between the two
+ends of the seam.
+
+A `preci` sweep on the twinned `T0M` face makes the same point from the OCCT side:
+one fixed 3D point on the collapsed row answers `u = 0.999886` at `preci = 1e-2`,
+`u = 0.476714` at `1e-5`, and `u = 1.0000001` at `1e-7`, because `preci` moves
+`UResolution` and hence the window and its 44 grid nodes. Every one of those is an
+exact preimage, so this function has no stable answer on a degenerate row.
+
+Consequence for the family: closing these cells requires reproducing
+`math_FunctionSetRoot`'s iteration-for-iteration stop on a *singular* Jacobian
+(`SearchDirection` takes `math_Gauss(DF, 1e-9)` then `math_SVD(..., 1e-6)`, both of
+which the port mirrors, so the divergence is one step further down, in the
+rank-deficient iterate path), not a missing projection branch. It stays parked as
+`pole-row-u-tie`; no predicate is added.
+
 ### An OCCT 8.0.1 oracle exists: 8.0.0 and 8.0.1 records are byte-identical
 
 Every parity cell in this document was measured with `specs/occt_probe`, which linked
