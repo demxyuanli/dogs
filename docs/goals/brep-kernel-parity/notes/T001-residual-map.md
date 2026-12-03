@@ -210,9 +210,9 @@ Re-verified 2026-12-04 on a fresh `release` build of HEAD `ab53e1ae`
 cells listed above plus the four strip areas) with `FACE[224]` and `FACE[1760]`
 KNIFE, and `TDB` is the two bbox cells with four TINY areas. So the bbox family is
 **12 cells** (`T0M` 10 + `TDB` 2) plus the KNIFE twin `[224]`, not the nine `T0M`
-cells an earlier note listed: `FACE[64]` is REAL, and it is the one member of the
-family whose window differs by `4e-3` rather than by the last bits (below). They
-are **not** part of the four-cell strip family recorded below.
+cells an earlier note listed: `FACE[64]` is REAL (all twelve are measured below
+and every one is the same straddle flip). They are **not** part of the four-cell
+strip family recorded below.
 
 #### The `BndLib` window `bbox` cells: an arm flip, not a missing branch
 
@@ -271,36 +271,58 @@ OCCT samples (y min `14.80638467`) and the port hulls (y min `14.55694477`,
 i.e. the loose control-net value). `TDB` `FACE[325]` is the mirror: OCCT
 `UMax = 1.0` (hull) against the port's `1.0000006835371722` (grid).
 
-Five of the twelve cells were traced arm for arm (`T0M` `[68]` `[143]` `[148]`,
-`TDB` `[214]` `[325]`) and their window difference is `8.9e-14 .. 6.8e-7`, i.e. the
-last bits of one pcurve endpoint - the same round-off family as the pole-row cells
-recorded above. On `T0M` 584 faces have a finite surface range and OCCT puts 38 of
-them on the grid arm, so the arm itself is normal; only the flips are graded.
+All twelve cells were then traced arm for arm: `T0M` `[68]` `[143]` `[148]`,
+`TDB` `[214]` `[325]` earlier, and on 2026-12-04 the six that had never been
+measured (`T0M` `[18]` `[60]` `[75]` `[114]` `[247]` `[265]`, `probe --facepc` for
+`UVBOUNDS` plus `record_dump --faceuv` for the port window):
 
-`T0M` `FACE[64]` (port `FACEUV` idx 177) is the exception and must not be folded
-into that family: the port's window is
-`U=[-0.00393553857376185, 1.00000000000000266] V=[0, 0.15997508200018101]` against
-OCCT's `U=[0,1] V=[-5.3112427900683944e-14, 0.15997508200018101]`, so the `UMin`
-gap is `3.9e-3`, seven orders of magnitude above the ties. The `UVEDGE` trace names
-the edge that carries it - after clamping its box is
-`(-0.00393553857376185, 3.5e-16, -7.36e-14, 0.05374548842047827)`, i.e. the whole
-pcurve sits at `u < -7e-14`. `BRepTools`' straddle test `(aXmin < aUmin) &&
-(aUmin < aXmax)` therefore cannot fire (`0 < -7e-14` is false) and the port keeps
-`UMin = -0.00394`, while OCCT's twin carries a pcurve box that crosses `u = 0`, is
-clamped, and leaves the `U` window at exactly `[0,1]` (hull arm). The surface here
-is a 16x4-pole `deg=(3,3)` strip whose `u=0` side is the degenerate row, so this is
-one computed pcurve that bows `3.9e-3` off the patch along that row - a projection
-foot, not a clamp-rule difference. It is left open as `t0m-face64-pcurve`: the next
-measurement is the port's own `u~0` pcurve poles against OCCT's on this face.
+| face | OCCT window | port window | arm |
+|---|---|---|---|
+| `T0M[18]` | `U=[0,1]` (hull out) | `UMin=-2.3668e-4` | OCCT hull, port grid |
+| `T0M[60]` | `UMin=-3.6479e-3` | `U=[0,1.00000000000000111]` | OCCT grid, port hull |
+| `T0M[68]` | `UMax` outside | `UMax` clamped | OCCT grid, port hull |
+| `T0M[75]` | `UMin=-5.9561e-4` | `U=[0,1.00000000000000089]` | OCCT grid, port hull |
+| `T0M[114]` | `U=[0,1.0000000000000704]` | `UMin=-3.1771e-5` | OCCT hull, port grid |
+| `T0M[143]` | `UMax=1.000000016155` | `UMax=1.0` | OCCT grid, port hull |
+| `T0M[148]` | `VMin=0` | `VMin=-2.7044e-8` | OCCT hull, port grid |
+| `T0M[247]` | `U=[0,1]` (hull out) | `UMin=-4.1042e-5` | OCCT hull, port grid |
+| `T0M[265]` | `U=[0,1]` (`VMin=-2.3e-15`) | `UMin=-1.4740e-4` | OCCT hull, port grid |
+| `TDB[214]` | `VMin=-2.7044e-8` | `VMin=0` | OCCT grid, port hull |
+| `TDB[325]` | `UMax=1.0` | `UMax=1.0000006835371722` | OCCT hull, port grid |
 
-So for eleven of the twelve cells there is no missing `.cxx` branch and no predicate
-or epsilon to add; `FACE[64]` is the one member still open, and it is parked here
-without a patch because closing it means fixing the projection foot, not the box.
+Five windows sit exactly on the surface range and seven carry an overshoot between
+`2.3e-15` and `3.6e-3`, and the arms split 7/5 in both directions. On `T0M` 584
+faces have a finite surface range and OCCT puts 38 of them on the grid arm, so the
+arm itself is normal; only these twelve flips are graded.
+
+`T0M` `FACE[64]` first looked like an exception - the port's window is
+`U=[-0.00393553857376185, 1.00000000000000266]` against OCCT's `[0,1]`, a `3.9e-3`
+gap, four orders above the other ties - and measurement refutes that: the `3.9e-3`
+is the **shared** bow of the pcurve, not a port error. Both sides build the same
+2-pole `u~0` pcurve and its far endpoint agrees to the last bit:
+
+| side | pcurve | near endpoint | far endpoint |
+|---|---|---|---|
+| OCCT | `Geom2d_BSplineCurve deg=1 npoles=2` | `(2.7097886444628942e-14, -5.4590954464662707e-15)` | `(-0.0039355385737618528, 0.053745488420478271)` |
+| port | `npoles=2` (`c3d=Ellipse`) | `(-7.362e-14, 3.5e-16)` | `(-0.00393553857376185, 0.05374548842047827)` |
+
+Only the **near** endpoint's sign differs, by `1.0e-13`. OCCT's box therefore
+straddles `u = 0` (`xmax = +2.7e-14`), the clamp fires and the window becomes
+`[0,1]`; the port's stops `7.4e-14` short of the bound, the straddle test cannot
+fire, and `UMin = -0.00394` survives into the gate. `UVEDGE` prints the port's
+clamped box verbatim:
+`(-0.00393553857376185, 3.5e-16, -7.36e-14, 0.05374548842047827)`.
+
+Every one of the twelve rows is therefore the same statement: one 2-pole pcurve
+whose corner endpoint lands within `1e-13` of a surface bound, one side's straddle
+test firing and the other's not, and the hull/grid arm following. There is no
+missing `.cxx` branch, no predicate and no epsilon to add; the whole family is the
+round-off class and is parked. `t0m-face64-pcurve` is closed as a misreading.
 
 | band | cells | meaning |
 |---|---|---|
 | `STRUCT` | 4 | 2 `acs10` (OCCT IGES reader defect, below) + 2 Honda `COUNTS.V` |
-| `REAL` | 16 in `occ` `read` (14 `T0M` + 2 `TDB`; see the correction above) | the 12 `BndLib` window bbox cells (11 round-off arm flips + `t0m-face64-pcurve`) and the four `T0M` strip areas (one contour sliver) |
+| `REAL` | 16 in `occ` `read` (14 `T0M` + 2 `TDB`; see the correction above) | the 12 `BndLib` window bbox cells (all twelve round-off straddle flips) and the four `T0M` strip areas (one contour sliver) |
 
 The two `occ` `STRUCT` records are both `acs10` `rt-iges` / `x-iges`, three fields
 each (`VALID 0/1`, `COUNTS.E 3764/3763`, `FACE[0] edges 5/4`), plus the five cells
