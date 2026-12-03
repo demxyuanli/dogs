@@ -758,6 +758,28 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                         }
                         println!("  PTUV vrow gap max={dmax:.17e} min={dmin:.17e}");
                     }
+                    // Per-row degeneracy: is the row `j` itself a single 3D point?
+                    // A collapsed pole row must evaluate to one point for every
+                    // `u`, so any spread here is what makes the row's evaluation
+                    // depend on `u` at the last-bit level.
+                    for &j in &[0usize, nv - 1] {
+                        let mut row_max: f64 = 0.0;
+                        for i in 1..nu {
+                            row_max = row_max.max(poles[i][j].square_distance(&poles[0][j]).sqrt());
+                        }
+                        println!("  PTUV row j={j} pole_spread={row_max:.17e}");
+                        if j == 0 {
+                            for i in 0..nu {
+                                let q = &poles[i][j];
+                                println!(
+                                    "  PTUV pole u{i} v0=({:.17},{:.17},{:.17})",
+                                    q.x(),
+                                    q.y(),
+                                    q.z()
+                                );
+                            }
+                        }
+                    }
                 }
             }
             // `ShapeAnalysis_Surface.cxx:1350`: `myExtPS.SetFlag(Extrema_ExtFlag_MIN)`
@@ -804,12 +826,20 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                 // `SquareDistance(n)` (`Extrema_FuncPSNorm::GetStateNumber`,
                 // `Extrema_FuncPSNorm.cxx:139-165`), which is the distance at the
                 // last UV the solver *visited*, not at the converged UV. Print
-                // both: on a collapsed row the feet tie at the 1e-28 level, so
-                // this column is what decides the winner.
+                // both (`q` is the stored point, `d0` the evaluation at the
+                // converged UV): on a collapsed row the feet tie at the 1e-28
+                // level, so these columns are what decide the winner.
+                let at_uv = s.d0(u, v);
                 println!(
-                    "  PTUV sol[{i}] uv=({u:.17},{v:.17}) d={:.17e} sq={:.17e}",
+                    "  PTUV sol[{i}] uv=({u:.17},{v:.17}) d={:.17e} sq={:.17e} q=({:.17},{:.17},{:.17}) d0=({:.17},{:.17},{:.17})",
                     q.distance(&p),
-                    ex.square_distance(i)
+                    ex.square_distance(i),
+                    q.x(),
+                    q.y(),
+                    q.z(),
+                    at_uv.x(),
+                    at_uv.y(),
+                    at_uv.z()
                 );
             }
             if std::env::var("PORT_UV").is_ok() {

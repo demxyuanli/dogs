@@ -2714,6 +2714,69 @@ iso_deg = (false, false)` while OCCT's `Extrema_ExtPS::Initialize` takes the
 sample difference does not change the foot list on this face, so it is recorded as
 an unverified deviation, not as a cause.
 
+### Root cause found: the port has no `BSplSLib_Cache` in the evaluator Extrema uses
+
+The same-UV comparison above leaves one candidate, and the measurement settles it:
+OCCT's `Extrema_ExtPS` does **not** evaluate a B-spline through `BSplSLib::D0/D1/D2`
+directly. It goes through `GeomAdaptor_Surface::EvalD0/EvalD1/EvalD2`
+(`GeomAdaptor_Surface.cxx:1026`, `:1122`, `:1266`), and those dispatch a B-spline
+without an `EvalRepresentation` to `BSplSLib_Cache`:
+
+| arm | dispatch |
+|---|---|
+| `EvalD0` | `case GeomAbs_BSplineSurface` (`cxx:1062-1073`): `hasEvalRep` -> `mySurface->EvalD0` (`cxx:1065`), else `aCache->D0(U, V, P)` (`cxx:1072`) |
+| `EvalD1` | `cxx:1186-1204`: `LocalD1` (`cxx:1195`) only when `(USide || VSide) && IfUVBound`, else `aBSplData.Cache->D1` (`cxx:1203`) |
+| `EvalD2` | `cxx:1361-1391`: `LocalD2` (`cxx:1370`) under the same side condition, else `aBSplData.Cache->D2` (`cxx:1389`) |
+
+`BSplSLib_Cache` is a different arithmetic: it precomputes the value and the
+derivative poles at a cache origin and blends a *local* B-spline on a shifted knot
+window (`BSplSLib_Cache::D0Local/D1Local/D2Local`), extrapolating inside the window.
+So it and `BSplSLib::D0` agree mathematically and differ in the last ulps - which
+is invisible everywhere except on a collapsed row, where it is the whole answer.
+
+Measured on `T0M` `FACE 467` at the face's own window, printing both OCCT paths
+from `zz_extps801` (the `rawEvalD0` column is `Geom_BSplineSurface::EvalD0`, i.e.
+raw `BSplSLib::D0`; `d0` is `GeomAdaptor_Surface::D2`, i.e. the cache):
+
+| uv | adaptor `D2` (cache) | raw `EvalD0` | port `d0` |
+|---|---|---|---|
+| `(0.25586945031712471, -0.00240891583846039)` | `(14.999379343116898, -120.56323380316499, -157.85691167514003)` | `(14.999379343116894, -120.56323380316501, -157.85691167514)` | `(14.99937934311689958, -120.56323380316500504, -157.85691167514008271)` |
+| `(0.07488636363515459, -0.00240891583845848)` | `(...116901, -120.56323380316501, -157.85691167514)` | `(...1169, -120.56323380316501, -157.85691167514)` | `(...11689958, -120.56323380316500504, -157.85691167513999744)` |
+| `(0.5, -0.0024089158384594371)` | `(...1169, -120.56323380316499, -157.85691167514)` | `(...116901, -120.56323380316501, -157.85691167514003)` | - |
+
+The pole itself is `(14.99937934311689958, -120.56323380316500504,
+-157.85691167513999744)` and the two OCCT paths already disagree by up to 3 ulp on
+it, so no single "right" answer exists at the pole - the tie the pole row produces
+is decided by which arithmetic ran. The port's `Surface::d0/d1/d2` - the one
+evaluator behind `Extrema`, `SurfaceNewton` and `getLine` - is the raw `BSplSLib`
+form, i.e. the wrong one of the two.
+
+Where the port does have the cache: `occt-gp/src/bspl/surface_cache.rs` exists and
+is wired into `geom_bnd_lib/surface3d.rs:348-403` only (the bbox grid). It is not
+reachable from the surface evaluator, so `BSplSLib_Cache` never runs under
+`Extrema`/`Newton`/`getLine`. `geom_bnd_lib/surface3d.rs:250-254` already records
+that reproducing the cache branch is what keeps the bbox aligned, which is the same
+lesson one layer up.
+
+This supersedes the "irreducible sub-`1e-13` rounding" conclusion in the section
+above: the rounding is not irreducible, the port is evaluating on a path OCCT does
+not use.
+
+Two follow-ups it names, neither done here:
+
+1. Add the `GeomAdaptor_Surface::EvalD0/D1/D2` BSpline dispatch (cache arm plus the
+   `(USide || VSide) && IfUVBound` -> `LocalD0/D1/D2` exception) to whatever stands
+   in for the adaptor on the projection path. Note `myTolU`/`myTolV` are `0.` for a
+   bare `Load(theSurf)` (`GeomAdaptor_Surface.hxx:148-159`, `cxx:402-411`), so the
+   side snap only fires on an exact bound match - not the cause here, but it is part
+   of the same dispatch.
+2. The port's raw evaluation still does not match OCCT's raw `EvalD0` bit for bit
+   (`x` differs by ~3 ulp in the table above) even though the poles, knots, degrees
+   and weights were verified identical at 17 digits for this face. That is a
+   separate `PrepareEval`/`BSplCLib::Eval` ordering question and is **not** explained
+   by the cache.
+
+
 
 ### Solver stack fully audited: `SearchDirection`, `Bounds`, `Perform` and `math_FunctionRoot` are faithful
 
