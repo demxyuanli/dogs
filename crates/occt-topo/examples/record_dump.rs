@@ -911,6 +911,33 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                             q.y(),
                             q.z()
                         );
+                        // `Extrema_FuncPSNorm::Values` uses `mySurf.D1`, and
+                        // `ShapeAnalysis_Surface::SurfaceNewton` uses `D2`, so the
+                        // adaptor's `D1`/`D2` point is the one to compare against the
+                        // probe's `adaptor D2` column - comparing the `D0` point
+                        // against OCCT's `D2` point is not the same call and differs
+                        // by an ulp even when both dispatch faithfully.
+                        let (q1, _d1u, _d1v) = adapt.d1(u, v);
+                        let (q2, _d2u, _d2v, _d2uu, _d2vv, _d2uv) = adapt.d2(u, v);
+                        let raw = s.d0(u, v);
+                        println!(
+                            "  PTUV UVATD1 uv=({u:.17},{v:.17}) q1=({:.17},{:.17},{:.17})",
+                            q1.x(),
+                            q1.y(),
+                            q1.z()
+                        );
+                        println!(
+                            "  PTUV UVATD2 uv=({u:.17},{v:.17}) q2=({:.17},{:.17},{:.17})",
+                            q2.x(),
+                            q2.y(),
+                            q2.z()
+                        );
+                        println!(
+                            "  PTUV UVATRAW uv=({u:.17},{v:.17}) q=({:.17},{:.17},{:.17})",
+                            raw.x(),
+                            raw.y(),
+                            raw.z()
+                        );
                     }
                 }
             }

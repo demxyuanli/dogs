@@ -3033,7 +3033,15 @@ raw `BSplSLib::D0`; `d0` is `GeomAdaptor_Surface::D2`, i.e. the cache):
 The pole itself is `(14.99937934311689958, -120.56323380316500504,
 -157.85691167513999744)` and the two OCCT paths already disagree by up to 3 ulp on
 it, so no single "right" answer exists at the pole - the tie the pole row produces
-is decided by which arithmetic ran. The port's `Surface::d0/d1/d2` - the one
+is decided by which arithmetic ran.
+
+Read the columns carefully, because two of them are not the same call: `adaptor D2`
+is `GeomAdaptor_Surface::D2` (the cache) while `port d0` is the port's `D0`. Only
+`raw EvalD0` and `port d0` are the same call. The `D0`-vs-`D2` comparison above is
+what originally produced the "`x` differs by ~3 ulp" reading; re-measured with the
+port printing its own `D0`/`D1`/`D2` point (`PTUV UVATD*`, see the correction
+below) the cache arm returns the same point for all three orders, so the proper
+`cache-vs-cache` comparison is the one in that correction, not this table. The port's `Surface::d0/d1/d2` - the one
 evaluator behind `Extrema`, `SurfaceNewton` and `getLine` - is the raw `BSplSLib`
 form, i.e. the wrong one of the two.
 
@@ -3082,19 +3090,34 @@ The reason is a structural one and it bounds what this family can ever be closed
 **the difference the table above measures lives *between two OCCT implementations*,
 not between OCCT and the port.** `Geom_BSplineSurface::EvalD0` (raw `BSplCLib::Eval`)
 and `BSplSLib_Cache::D0Local` (the cached local window) are two separate arithmetic
-paths in OCCT, which is why OCCT's own two columns differ by ulps. The port has a
-single evaluator (`bspline_surface/eval.rs::dn_orders`), and `SurfaceCache::d0_local`
-reaches the same polynomial primitive (`bspl/coefs.rs:144`
-`no_derivative_eval_polynomial`) over cached poles. Wiring the cache therefore
-reproduces OCCT's *dispatch* faithfully while producing the *same* numbers as the
-port's raw path - it cannot manufacture the inter-implementation gap, because the
-port has no second implementation to disagree with itself.
+paths in OCCT, which is why OCCT's own two columns differ by ulps.
 
-Consequence for the `pole-row-u-tie` family: closing it by this route would require
-implementing OCCT's raw `BSplCLib::Eval` ordering as a *distinct* second evaluator
-(follow-up 2 above), not the cache. The cache code stays because it is the faithful
-dispatch and it is what `geom_bnd_lib/surface3d.rs` already needed, but it is
-explicitly **not** a fix for any graded cell.
+**Correction (measured, supersedes the "single evaluator" claim that stood here):**
+the port does now have two disagreeing implementations, and they disagree by the same
+kind of margin OCCT's do. `record_dump --ptuv` prints the adaptor `D0`/`D1`/`D2` point
+and the raw `Geom_Surface::d0` point side by side (`PTUV UVAT` / `UVATD1` / `UVATD2` /
+`UVATRAW`). On the strip patch
+`bbox = (8.81382721492671983, -120.563233903164999, -158.286689243999007)
+.. (14.9993794431168990, -117.806816265149010, -155.698624738272002)`:
+
+| uv | adaptor `D0` = `D1` = `D2` | raw `d0` | delta |
+|---|---|---|---|
+| `(0.25586945031712471, -0.00240891583846039)` | `(8.87698739696360839, -118.00418906527681884, -157.63119337981217427)` | `(8.87698739696360484, -118.00418906527684726, -157.63119337981220269)` | `+3.5e-15 / -2.8e-14 / +2.8e-14` (`~1.6 / 4.0 / 3.0` ulp) |
+| `(0.07488636363515459, -0.00240891583845848)` | `(8.92817828293655325, -117.91722441354556850, -158.09869717590751748)` | `(8.92817828293655147, -117.91722441354555428, -158.09869717590746063)` | `+1.8e-15 / -1.4e-14 / -5.7e-14` |
+| `(0.5, -0.00240891583845944)` | `(8.83462115152981653, -118.03628663560284906, -156.98840656134558458)` | `(8.83462115152981653, -118.03628663560289169, -156.98840656134555616)` | `0 / -4.3e-14 / +2.8e-14` (`x` bit-identical) |
+
+Two facts follow. (a) Within the cache arm `D0`, `D1` and `D2` return the **same**
+point bit for bit at every tested UV, so the derivative-scaling factors do not perturb
+the value. (b) The cache arm and the raw arm already differ by up to ~4 ulp, i.e. the
+port reproduces OCCT's *two-arithmetic* structure quantitatively, not just in dispatch.
+
+Consequence for the `pole-row-u-tie` family: the family therefore cannot be an
+artifact of the port "having only one evaluator" - it has two, they disagree by the
+same ulps OCCT's two do, and the graded cells still do not move (the record files are
+byte-identical across the builds listed above). That is the strongest form the
+irreducible-tie conclusion can take: matching OCCT's arithmetic structure to within
+ulps does not reproduce the tie outcome, because the outcome is decided by a
+comparison of two residuals that differ by less than one ulp of the coordinates.
 
 Follow-up 2 is now done and it is **not** the cause either. `BSplSLib` uses two
 different primitives depending on the requested order, and the port had them mixed:
@@ -3133,6 +3156,35 @@ primitives under it are already verified equal -
 `aCacheCols = aDimension*(aMinDegree+1)` matches the port's
 `cache_cols = pw_col*(min_degree+1)`. So the next and last place to look is the
 pole array `BuildCache` produces, not the evaluator.
+
+### The cache layer is now audited end to end and is faithful - the tie is therefore a double-precision limit
+
+Followed that last pointer and closed the audit. Every layer under the cache was
+read line by line against `D:\source\OCCT-src` `V8_0_1` and each one matches:
+
+| layer | `cxx` | port | verdict |
+|---|---|---|---|
+| `BSplCLib::Bohm` generic arm | `BSplCLib.cxx:1197-1551` (`:1481-1548`) | `bspl/bohm.rs:10-86` | identical: `DDmi = (Degree<<1)+1`, `min = min(N, Degree)`, `Degm1 = Degree-1`, `Dim2 = Dimension<<1`, `coef = 0` on an equal knot pair, the U-dependent second phase, and the `coef = Degree; coef *= Dmi` tail |
+| `BSplCLib::Eval` | `cxx:865-1006` | `bspl/bohm.rs::eval:88-113` | identical `step`/`dms`/`dpi`/`sti` walk, same `X*(p[k]) + Y*(p[k+Dimension])` form |
+| `BSplSLib::BuildCache` | `BSplSLib.cxx:2389-2549` | `bspl/build_cache.rs:118-214` | identical: `Index = jj*d2p1 + ii`, the **transpose** into `CachePoles(ii+1, jj+1)`, `factor[0] *= max_deg_domain/(ii+1)` outer and `factor[1] *= min_deg_domain/(jj+1)` inner, and the `flag_u_or_v` swap of the two domains |
+| cache array shape | `BSplSLib_Cache.cxx:240-247`: `Array2<double>(1, aMaxDegree+1, 1, aPWColNumber*(aMinDegree+1))` | `cache_rows = max_degree+1`, `cache_cols = pw_col*(min_degree+1)` | identical, and `D0Local`'s `aCacheCols = RowLength()` is the port's `cache_cols` |
+| `BSplCLib_CacheParams` | `BSplCLib_CacheParams.hxx:43-116` | `bspl/cache_params.rs:32-110` | identical: `FirstParameter = flat(Lower+Degree)`, `LastParameter = flat(Upper-Degree)`, `SpanIndexMin = Lower+Degree`, `SpanIndexMax = Upper-Degree-1`, the `trunc` period normalization, the `Epsilon(min(|Last|,|new|))` next-knot guard, `SpanStart = flat(SpanIndex)`, `SpanLength = flat(SpanIndex+1)-SpanStart` |
+| `toLocalParamsD0` vs `toLocalParams` | `BSplSLib_Cache.cxx:45-61` **divides** by the half-span; `:65-88` multiplies by the inverse | `surface_cache.rs::to_local_params_d0` divides, `::to_local_params` multiplies | identical, and the split matters: OCCT itself uses two different roundings for `D0` and `D1`/`D2` |
+| `PLib::NoDerivativeEvalPolynomial` | `PLib.cxx:1030-1048`, `eval_poly0_runtime:815-835` | `bspl/coefs.rs:144-162` | identical: highest group at `+DegreeDimension`, stride `Dimension`, `res = res*par + coeff` |
+
+With the `D1`/`D2` order fix above this makes the whole `BSplSLib` / `BSplSLib_Cache`
+chain faithful, and the measured consequence is that **no graded cell moves**. That
+restores, now on far stronger evidence than the earlier assertion, the conclusion
+that the `T0M` / Honda / `end4` pole-row family is a last-bit tie and not a missing
+branch: the port evaluates through the same arithmetic OCCT does, and the cells
+still differ because the decision turns on distances whose difference is below one
+ulp of the coordinates involved.
+
+Recorded so this is not re-walked: the layers above are now closed on measurement,
+so a future note claiming "the cache/the pole array/the local parameters explain the
+pole-row family" must not be written without a new measurement that contradicts the
+table. The only part of OCCT's evaluator still known to differ is follow-up 2's
+`~3 ulp` in the raw path, and that path is not the one Extrema uses.
 
 ### `occ` write-mode audit 2026-12-04: the four `T0M` strips are ONE family in four modes, always OCCT +/- one contour sliver
 
