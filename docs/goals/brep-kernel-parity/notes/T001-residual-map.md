@@ -1373,6 +1373,34 @@ both sides, i.e. the arm still never fires). `occ` rung `rt-step` 0 STRUCT /
 0 REAL, `l0` 10 records and `brep` 12 records `read`+`rt-step` 0 STRUCT /
 0 REAL after the change.
 
+### `T0M` sliver faces: both engines produce them, to 1e-13 relative
+
+A carried-over pending item claimed OCCT's `ShapeFix_ComposeShell` /
+`SplitByGrid` produces two `5.86e-4` sliver `Torus` faces on `T0M` and that the
+port "has neither them nor an equivalent piece". Re-measured on the
+2026-12-03 `read` records, that premise is **false**: the port has both, at the
+same face positions, and they agree to ~1e-13 relative.
+
+Locating them by smallest per-face area in each record (neither file is
+`--facemesh`; the areas come from the `FACE type=... area=...` lines):
+
+| | OCCT | port |
+|---|---|---|
+| smallest | `F[301]` `BSpline` `9.6631865393887983e-05` | `F[302]` `BSpline` `9.66318653923193996e-05` |
+| sliver 1 | `F[1694]` `Torus` `0.00058576351251329764` | `F[1762]` `Torus` `5.85763512513433815e-4` |
+| sliver 2 | `F[1695]` `Torus` `0.00058576351251504765` | `F[1763]` `Torus` `5.85763512515095680e-4` |
+
+`COUNTS V=2717 E=4424 W=1921 F=1778 SH=7 SO=1 CS=0 C=0` is identical on both
+sides, so the face population is the same and no pair is missing on either
+side. The deltas are `1.4e-16` and `4.8e-17` absolute (`2.3e-13` and `8e-14`
+relative), i.e. the same sliver, not an equivalent piece.
+
+Consequences: `t0m-sliver-faces` is closed and must not be re-opened. Nothing
+in `ShapeFix_ComposeShell` / `SplitByGrid` is missing for this model, and there
+is no face-count residual to chase. The only `T0M` residue is the already
+registered `pole-row-u-tie` / `uv-clamp-equality` KNIFE families, which is the
+area tie-break documented above, not a missing grid split.
+
 ### Honda reader-side: the assembly tree is flattened on written files
 
 `SHARING` is not graded, but its occurrence census exposes a structural read-side
