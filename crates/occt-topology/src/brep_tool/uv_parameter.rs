@@ -72,11 +72,21 @@ impl BRepTool {
                 } else {
                     loc.transformation().inverted().ok()
                 };
-                // `cxx:1059-1061`: `Vf.Move(L.Inverted())`.
+                // `cxx:1096-1101`: `Vf.Move(L.Inverted())` then
+                // `BRep_Tool::Pnt(Vf)`. `BRep_Tool::Pnt` is the vertex's
+                // `myPoint` transformed by `V.Location()` (`BRep_Tool.cxx:1041`),
+                // so the placed point is what gets projected - `V.Location()`
+                // carries the edge's own translation when the edge reuses a
+                // generating curve (`BRepSweep` `myCopy == false`). Using the
+                // local point instead drops that translation, which is what
+                // `data/modeling/prim-prism.brep` exposes: its top edges reuse
+                // the base 3D curves plus one `(0,0,4)` location and their
+                // `UVPoints` must land at `v = -4`, not `v = 0`.
                 let project = |v: &Vertex| -> GpPnt2d {
+                    let world = Self::vertex_point_world(v);
                     let p = match &invert {
-                        Some(t) => Self::vertex_point_world(v).transformed(t),
-                        None => Self::vertex_point(v),
+                        Some(t) => world.transformed(t),
+                        None => world,
                     };
                     let (u, vv) = occt_core::elib::slib::plane_parameters(&pos, &p);
                     GpPnt2d::new(u, vv)

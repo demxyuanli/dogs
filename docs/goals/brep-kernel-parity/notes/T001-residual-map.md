@@ -18,38 +18,46 @@ vertex coordinates; dump the pair with `DUMP_OBJ=1`.
 
 Localisation, all measured:
 
-* It is **not** the sweep. Meshing OCCT's own seed reproduces it -
-  `record_dump data/modeling/prim-prism.brep <out> --facemesh --defl 0.1` prints the
-  four lateral faces as `z 0..8` and the two caps at `z=4` and `z=8`, while the same
-  run's `FACE` lines (which come from the shape, not the mesh) all stay inside
-  `z 0..4`. So the failure is on the BREP-read / pcurve / mesh path, and
-  `sweep_make_prism` is exonerated.
-* The seed's own format explains the mechanism: it carries `Curve2ds 0` (**no
-  pcurves**, so the port computes them on read) and exactly `Locations 1` - a single
-  translation `(0, 0, 4)`. The file lists only `8` curves: the 4 vertical lines plus
-  the 4 **base** horizontal lines. The top edges therefore reuse the base 3D curves
-  and are placed purely by that location, which is the normal `BRepSweep` sharing
-  (`myCopy == false`) that `BRepSweep_Translation.cxx:152-162` implements by copying
-  the curve and applying `myLocation` only for `aDirV.Index() == 2`.
-* On the `y = 0` lateral face the fourth (top) edge is the one that disagrees:
-  `--faceuv 0 0 0 2 1e-6 4` prints `pcurve line p=(0,-4) d=(1,0)`, `pcb=[0,-4,2,-4]`
-  (correct for a plane whose `V` range is `[-4, 0]`, `z = -v`), but
-  `PCURVE_DEV max=4.00000000000000000e0` and `UVPTS (0,0)-(2,0)` - i.e. the pcurve sits
-  at `v = -4` while `BRep_Tool::UVPoints` evaluates to `v = 0`. `4.0` is exactly
-  `|vec|`, so the edge's 3D placement carries the `(0,0,4)` location and the pcurve
-  derived from it does not (or vice versa), and the mesher follows the pcurve.
+* It is **not** the read path either. `record_parity -Set brep -Modes read,rt-brep`
+  is `24 / 24 OK` (no `STRUCT`, no `REAL`), so every *recorded* field on the prism
+  agrees; only the deflection-0.1 mesh diverges.
+* The seed's own format explains the mechanism: `data/modeling/prim-prism.brep`
+  carries `Curve2ds 0` (**no pcurves**, so they are computed on read) and exactly
+  `Locations 1` - a single translation `(0, 0, 4)`. The file lists only `8` curves:
+  the 4 vertical lines plus the 4 **base** horizontal lines. The top edges therefore
+  reuse the base 3D curves and are placed purely by that location, which is the
+  normal `BRepSweep` sharing (`myCopy == false`, `BRepSweep_Translation.cxx:152-162`
+  copies the curve and applies `myLocation` only for `aDirV.Index() == 2`).
+* **Fixed on the read side.** `BRep_Tool::UVPoints`'s planar fallback
+  (`BRep_Tool.cxx:1096-1109`) does `Vf.Move(L.Inverted())` and then
+  `BRep_Tool::Pnt(Vf)`, i.e. it projects the **placed** vertex. The port's
+  `brep_tool/uv_parameter.rs::uv_points` dropped `V.Location()` whenever the *face*
+  location was identity, so on this seed every edge reported `v = 0`:
 
-Not patched in this pass: the fix has to decide which of the two sides loses the
-location, and per the port gates that decision must be taken from the `.cxx` branch
-(`BinTools_ShapeSet::ReadGeometry`'s face arm at `cxx:1166-1170` stores the location
-in `BRep_TFace::Location()`, while `BinTools_ShapeSet::Read` places the shape - so
-`BRep_Tool::Surface(F, L)` composes `F.Location() * TF->Location()` exactly once),
-not from the numeric symptom.
+  | edge | before (`UVPTS`) | after | OCCT branch |
+  |---|---|---|---|
+  | u=0 vertical | `(0,0)-(0,0)` | `(0,0)-(0,-4)` | `BRep_Tool::Pnt` of the placed vertex |
+  | u=2 vertical | `(2,0)-(2,0)` | `(2,0)-(2,-4)` | same |
+  | v=0 (bottom) | `(0,0)-(2,0)` | unchanged | same |
+  | v=-4 (top) | `(0,0)-(2,0)` | `(0,-4)-(2,-4)` | same |
+
+  Regression checked after the change: `l0` `read`+`rt-brep` `10 / 10 OK`, `brep`
+  `read`+`rt-brep` `24 / 24 OK`, `occ` `read` unchanged at `0 STRUCT / 1 REAL`
+  (`T0M` `FACE[44]`/`[46]`/`[47]`/`[53]` area, the registered strip family), and
+  `cargo test --manifest-path crates/occt-topology/Cargo.toml` `42 passed`.
+* **Still red**, and this is the remaining piece: the gate does not read that BREP,
+  it calls `brep_sweep::sweep_make_prism` from `tests/common/modeling.rs`, and the
+  constructed shape reproduces the same doubled offset (`DUMP_OBJ=1` gives the
+  identical `v ... z=8` vertices before and after the fix). So the sweep's own
+  location structure - which face/edge/vertex ends up carrying `myLocation` - is the
+  second, independent instance of the same family, and it is *not* yet pinned to a
+  `.cxx` branch. Follow it from `BRepSweep_Translation::Shape()` / the builder's
+  location application, not from the numeric symptom.
 
 The `modeling_probe.cpp` header claims the deflection-0.1 mesh "matches exactly" for
-this model, so treat the current state as a **regression** in the read/pcurve path
-rather than an always-open gap; the header's other prism claim is already stale in
-the opposite direction (it recorded volume `16` vs `24`, which now passes).
+this model, so treat the current state as a **regression** rather than an always-open
+gap; the header's other prism claim is already stale in the opposite direction (it
+recorded volume `16` vs `24`, which now passes).
 
 ## Counts (`crates/occt-topo/src`, literal `UNPORTED`)
 
