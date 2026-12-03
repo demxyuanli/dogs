@@ -782,6 +782,27 @@ A second sweep over the same class found five more, each pinned to a `.cxx` line
 `edge_curve` use is `curve_length_range`, and arc length is invariant under a rigid
 motion, so pairing it with a world vertex distance is consistent.
 
+Re-measured 2026-12-03 on the current tree (fresh `release` build), Honda source
+read with `SHARING_CENSUS=1`:
+
+```text
+  CENSUS Vertex   occ=94288 pairs=14868 tshapes=13631
+  CENSUS Edge     occ=47144 pairs=23575 tshapes=21613
+  CENSUS Face     occ=9119  pairs=9119  tshapes=8244
+  CENSUS Shell    occ=196   pairs=196   tshapes=167
+  CENSUS Solid    occ=180   pairs=180   tshapes=151
+  CENSUS Compound occ=7     pairs=1     tshapes=7
+```
+
+`Solid occ=180 tshapes=151` is the read-side proof that the assembly placement is
+a `TopLoc_Location` and not baked into geometry: 151 distinct solid `TShape`s
+across 180 occurrences is exactly the `ADVANCED_BREP_SHAPE_REPRESENTATION` count
+both writers emit. So this item is closed on evidence, not on inspection alone,
+and the old `location-aware-geometry` / `honda-writer-dedup` pending framing
+("the reader bakes the transforms") must not be re-opened. The only part left
+unported is `GeomAdaptor_TransformedSurface::EvalD0`'s lazy-then-transform
+ordering, recorded above as deliberately not patched.
+
 ### `BRepAdaptor_*` replicas must compose `TF->Location()`
 
 Three sites replicate a `BRepAdaptor_Surface`/`BRepAdaptor_Curve(E, F)` lazy
