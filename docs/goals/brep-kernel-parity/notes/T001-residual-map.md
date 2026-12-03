@@ -208,9 +208,73 @@ records: 8  structural: 0  real: 2  knife-only: 0  threshold-only: 3  tiny-only:
 `T0M` `FACE[64]`/`[224]` are KNIFE here, i.e. the `GeomAdaptorSurface` routing
 committed at `2a3b8265` did fix the two cells it targeted; the other nine `T0M`
 bbox cells (`[18] [60] [68] [75] [114] [143] [148] [247] [265]`) and the two
-`TDB` cells (`[214] [325]`) are the same `BndLib` window family and have never
-been measured individually. They are **not** part of the four-cell strip family
-recorded below.
+`TDB` cells (`[214] [325]`) are the same `BndLib` window family. They are **not**
+part of the four-cell strip family recorded below. Measured individually
+2026-12-04: **all 11 are one mechanism, and it is not a port branch gap** (below).
+
+#### The 11 `BndLib` window `bbox` cells: one arm flip, no predicate to add
+
+The cell is `BRepBndLib::Add(face, box, false)` (`BRepBndLib.cxx:81-138`) ->
+`BndLib_AddSurface::Add(BRepAdaptor_Surface(face), tol, box)`
+(`BndLib_AddSurface.cxx:24-32`; `Initialize(F)` defaults `Restriction = true`, so
+the window is `BRepTools::UVBounds`) -> `GeomBndLib_BSplineSurface::Box(uv, tol)`
+(`GeomBndLib_BSplineSurface.cxx:71-182`). That last function has exactly two arms
+with a hard `1e-9` gate between them: the **control-point hull** of the selected
+pole range (`:88-151`) when every window bound is within
+`aPTol = Precision::Parametric(Confusion()) = 1e-9` of the surface's own range
+(`:85-86`), otherwise a `GeomGridEval_Surface` **sample grid** over the window
+(`:153-181`). The port carries both arms and the same
+`PARAMETRIC_CONFUSION = CONFUSION * 0.01` (`geom_bnd_lib/surface3d.rs:43`,
+`:435-523`: gate `:442-445`, hull `:447-508`, grid `:510-523`).
+
+Evidence that OCCT's value is the hull arm and exact: `T0M` `FACE[148]` is surface
+`#190` of `data/occ/T0M.stp` (4x5 poles, U knots `(0,1)` mult `(4,4)`, V knots
+`(0,0.25872656356107,0.60369531497583)` mult `(4,1,4)`). Its 20 control points
+`#48028..#48047` hull to `x[10.7768086833997,16.8228980699472]`
+`y[-116.066556677879,-114.107953473341] z[-216.915207917512,-211.457079317419]`,
+and OCCT's box is that hull enlarged by exactly the face tolerance `1e-7` on all
+six sides (`zz_facebox_dbg` / `--facepc` / port `FACEBOX` all agree on the face
+identity: OCCT index 484, port index 485, same knots and pole counts). The port's
+box for the same face is **not** that hull: its y range
+`[-115.9296625,-114.1331423]` is strictly inside it (a sampled grid cannot reach
+the control net), while x max / z min overshoot the hull by `1.5e-7` / `2.1e-7`
+because the port's window `VMin = -2.704354448e-8` is below the surface start, so
+the grid evaluates the first span outside its domain. Both sides run the arm their
+own window selects; nothing in the branch or the hull is wrong.
+
+Why the windows differ: `BRepTools::AddUVBounds` (`BRepTools.cxx:126-158`) unions
+the per-edge pcurve boxes, and the per-edge box (`:172-367`) clamps a bound to the
+surface range only when the box **straddles** it
+(`(aXmin < aUmax) && (aUmax < aXmax)`, `:276-279`). Both sides build the same 2-pole degree-1
+line pcurve for the same edge, but the near UV endpoint differs in the last bits,
+so one box straddles the exact surface bound and one does not. Measured on `T0M`
+`FACE[143]` edge 4: port box `(0.99999999999994427 .. 1.000000016155139)`, OCCT
+box `(1.0000000000000331 .. 1.0000000161551399)` - `8.9e-14` apart, one just below
+and one just above `u = 1`. OCCT therefore keeps `UMax = 1.000000016155` (outside
+by `1.6e-8 > 1e-9` -> grid arm), the port clamps to `1.0` (inside -> hull arm).
+The port's `ZZ_UVB` trace prints the same decision:
+`verified=false ... box=(0.99999999999994427,...,1.00000000000000000,...)`.
+
+The arms therefore swap **per face and in both directions** - neither side is
+uniformly the port's error:
+
+| side | faces | arm |
+|---|---|---|
+| OCCT window outside, port window inside | `T0M` `[68]` `[143]`, `TDB` `[214]` | OCCT grid, port hull |
+| port window outside, OCCT window inside | `T0M` `[148]`, `TDB` `[325]` | port grid, OCCT hull |
+
+`TDB` `FACE[214]` is the cleanest pair: `BRepTools::UVBounds` `VMin` is
+`-2.7044e-8` on the OCCT side and `0.0` on the port side for the same surface, so
+OCCT samples (y min `14.80638467`) and the port hulls (y min `14.55694477`,
+i.e. the loose control-net value). `TDB` `FACE[325]` is the mirror: OCCT
+`UMax = 1.0` (hull) against the port's `1.0000006835371722` (grid).
+
+So there is no missing `.cxx` branch here and no predicate or epsilon to add: the
+gate and both arms are byte-faithful, the hull is exact, and the input that
+crosses the gate is a `1e-13..1e-6` pcurve UV endpoint - the same round-off family
+as the pole-row cells recorded above. For scale, on `T0M` 584 faces have a finite
+surface range and OCCT puts 38 of them on the grid arm, so the arm itself is
+normal; only the flips are graded. Parked, not patched.
 
 | band | cells | meaning |
 |---|---|---|
