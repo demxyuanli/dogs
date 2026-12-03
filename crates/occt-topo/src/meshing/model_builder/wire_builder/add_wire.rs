@@ -14,7 +14,7 @@ pub(super) fn add_wire(
     model: &mut MeshModel,
     face_index: usize,
     wire: &Wire,
-    edge_index: &mut HashMap<usize, usize>,
+    edge_index: &mut HashMap<crate::topo_tools::ShapeMapKey, usize>,
 ) -> bool {
     let face = match model.face(face_index) {
         Ok(f) => f.face().clone(),
@@ -204,7 +204,11 @@ pub(super) fn add_wire(
                 orientation = orientation.reversed();
             }
         }
-        let key = Arc::as_ptr(&e.0.tshape) as usize;
+        // `TopTools_DataMapOfShapeInteger` key: `TShape` + `Location`. The same
+        // profile edge reached under a second location (a `myCopy == false`
+        // sweep) is a distinct mesh edge whose 3D curve is
+        // `BRep_Tool::Curve(E, L)` at *that* location.
+        let key = crate::topo_tools::shape_map_key(&e.0);
         let eidx = match edge_index.get(&key) {
             Some(&i) => i,
             None => {

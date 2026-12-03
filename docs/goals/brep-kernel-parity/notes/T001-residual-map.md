@@ -1,63 +1,76 @@
 # T001 Scout — BRep residual map (2026-11-17)
 
-## OPEN: G0 `modeling_gates` is red on `prim-prism` (mesh only) — measured 2026-12-04
+## CLOSED: G0 `modeling_gates` was red on `prim-prism` (mesh only) — 2026-12-04
 
-A cell outside the record-parity ladder and therefore not in the rung table below:
-`cargo test --offline --test modeling_gates` reports
+`cargo test --offline --test modeling_gates` used to report
 
 ```text
 mesh gate:
 prim-prism: bbox max[2] ours 8 occt 4 (tol 0.000001)
 ```
 
-`modeling_topology_matches_occt` and `modeling_gprop_matches_occt` both pass on the
-same model, so the **shape** is right (volume `24`, area `52`, centroid exact) and
-only the **tessellation** is wrong. The mesh has the same face/triangle census as
-OCCT (`6` faces, `24` nodes, `12` triangles, identical `f` lines) and differs only in
-vertex coordinates; dump the pair with `DUMP_OBJ=1`.
+`modeling_topology_matches_occt` and `modeling_gprop_matches_occt` always passed on
+the same model, so the **shape** was right (volume `24`, area `52`, centroid exact)
+and only the **tessellation** was wrong: all `6` faces / `24` nodes / `12`
+triangles were present, everything was simply translated `+4` in `z`, with the far
+corner of every lateral face at `z=8` instead of `z=4`.
 
-Localisation, all measured:
+Two independent defects, both in the mesh pipeline, neither in the sweep builder and
+neither in the reader (so the earlier "the sweep applies `myLocation` twice" reading
+was wrong):
 
-* It is **not** the read path either. `record_parity -Set brep -Modes read,rt-brep`
-  is `24 / 24 OK` (no `STRUCT`, no `REAL`), so every *recorded* field on the prism
-  agrees; only the deflection-0.1 mesh diverges.
-* The seed's own format explains the mechanism: `data/modeling/prim-prism.brep`
-  carries `Curve2ds 0` (**no pcurves**, so they are computed on read) and exactly
-  `Locations 1` - a single translation `(0, 0, 4)`. The file lists only `8` curves:
-  the 4 vertical lines plus the 4 **base** horizontal lines. The top edges therefore
-  reuse the base 3D curves and are placed purely by that location, which is the
-  normal `BRepSweep` sharing (`myCopy == false`, `BRepSweep_Translation.cxx:152-162`
-  copies the curve and applies `myLocation` only for `aDirV.Index() == 2`).
-* **Fixed on the read side.** `BRep_Tool::UVPoints`'s planar fallback
-  (`BRep_Tool.cxx:1096-1109`) does `Vf.Move(L.Inverted())` and then
-  `BRep_Tool::Pnt(Vf)`, i.e. it projects the **placed** vertex. The port's
-  `brep_tool/uv_parameter.rs::uv_points` dropped `V.Location()` whenever the *face*
-  location was identity, so on this seed every edge reported `v = 0`:
+1. **`BRep_Tool::UVPoints`'s planar fallback** (`BRep_Tool.cxx:1096-1109`) projects
+   `BRep_Tool::Pnt` of the **placed** vertex (`Vf.Move(L.Inverted())` first). The
+   port's `brep_tool/uv_parameter.rs::uv_points` dropped `V.Location()` whenever the
+   *face* location was identity, so on this seed every edge reported `v = 0`:
 
-  | edge | before (`UVPTS`) | after | OCCT branch |
-  |---|---|---|---|
-  | u=0 vertical | `(0,0)-(0,0)` | `(0,0)-(0,-4)` | `BRep_Tool::Pnt` of the placed vertex |
-  | u=2 vertical | `(2,0)-(2,0)` | `(2,0)-(2,-4)` | same |
-  | v=0 (bottom) | `(0,0)-(2,0)` | unchanged | same |
-  | v=-4 (top) | `(0,0)-(2,0)` | `(0,-4)-(2,-4)` | same |
+   | edge | before (`UVPTS`) | after | OCCT branch |
+   |---|---|---|---|
+   | u=0 vertical | `(0,0)-(0,0)` | `(0,0)-(0,-4)` | `BRep_Tool::Pnt` of the placed vertex |
+   | u=2 vertical | `(2,0)-(2,0)` | `(2,0)-(2,-4)` | same |
+   | v=0 (bottom) | `(0,0)-(2,0)` | unchanged | same |
+   | v=-4 (top) | `(0,0)-(2,0)` | `(0,-4)-(2,-4)` | same |
 
-  Regression checked after the change: `l0` `read`+`rt-brep` `10 / 10 OK`, `brep`
-  `read`+`rt-brep` `24 / 24 OK`, `occ` `read` unchanged at `0 STRUCT / 1 REAL`
-  (`T0M` `FACE[44]`/`[46]`/`[47]`/`[53]` area, the registered strip family), and
-  `cargo test --manifest-path crates/occt-topology/Cargo.toml` `42 passed`.
-* **Still red**, and this is the remaining piece: the gate does not read that BREP,
-  it calls `brep_sweep::sweep_make_prism` from `tests/common/modeling.rs`, and the
-  constructed shape reproduces the same doubled offset (`DUMP_OBJ=1` gives the
-  identical `v ... z=8` vertices before and after the fix). So the sweep's own
-  location structure - which face/edge/vertex ends up carrying `myLocation` - is the
-  second, independent instance of the same family, and it is *not* yet pinned to a
-  `.cxx` branch. Follow it from `BRepSweep_Translation::Shape()` / the builder's
-  location application, not from the numeric symptom.
+2. **Frontier nodes applied the wire-edge location to an already-world polyline.**
+   `discretize_pcurves` fills the `MeshEdge` polyline as `Tessellate3d` does
+   (`BRepMesh_EdgeDiscret.cxx:250-270`): the ends are `BRep_Tool::Pnt` of the edge
+   vertices (world) and the interiors are `BRepAdaptor_Curve` samples at
+   `BRep_Tool::Curve(E, L)`'s `L` (world). `collect_boundary_uv` then multiplied the
+   point by the pcurve occurrence's `TopoDS` location a second time. On this seed the
+   top edges are the profile's `TShape` under one `(0, 0, 4)` instance, so their
+   polyline already read `z = 4` and the extra transform produced `z = 8`
+   (`BPUV` showed `p3d=[..,4]` with `occ_z=4` on the same edge). Both registration
+   loops now take the polyline verbatim, which is what
+   `BRepMesh_NodeInsertionMeshAlgo` does with `ICurve::GetPoint`.
+   Related and needed for the same reason: the model builder's edge map was keyed by
+   the `TShape` address alone; `BRepMesh_ModelBuilder` uses
+   `TopTools_DataMapOfShapeInteger`, i.e. `TopTools_ShapeMapHasher` = `TShape` +
+   `Location`, so one profile edge reused under a second location is **two** mesh
+   edges each with its own `BRep_Tool::Curve(E, L)`. The key is now
+   `topo_tools::shape_map_key`.
+
+The seed's format is what exposes all of this: `data/modeling/prim-prism.brep` carries
+`Curve2ds 0` (**no pcurves**, so they are computed on read) and exactly `Locations 1` —
+a single translation `(0, 0, 4)`. The file lists only `8` curves: the 4 vertical lines
+plus the 4 **base** horizontal lines, so the top edges reuse the base 3D curves and are
+placed purely by that location (`BRepSweep_Translation` `myCopy == false`,
+`BRepSweep_Translation.cxx:152-162` copies and translates only for
+`aDirV.Index() == 2`).
+
+Verification after both fixes:
+
+| gate | result |
+|---|---|
+| `--test modeling_gates` | `3 passed` (was 1 failing) |
+| `--test step_obj_gates` | `4 passed` |
+| `record_parity -Set l0 -Modes read,rt-brep` | `10 / 10 OK` |
+| `record_parity -Set brep -Modes read,rt-brep` | `24 / 24 OK` |
+| `record_parity -Set occ -Modes read` | `0 STRUCT / 1 REAL` (`T0M` strip family, unchanged) |
+| `--lib` | `966 passed, 6 failed`, all 6 pre-existing in `bopds` / `pave_blocks` (they fail identically with the meshing change stashed) |
 
 The `modeling_probe.cpp` header claims the deflection-0.1 mesh "matches exactly" for
-this model, so treat the current state as a **regression** rather than an always-open
-gap; the header's other prism claim is already stale in the opposite direction (it
-recorded volume `16` vs `24`, which now passes).
+this model; it is now true again. The header's other prism claim is stale in the
+opposite direction (it recorded volume `16` vs `24`, which passes).
 
 ## Counts (`crates/occt-topo/src`, literal `UNPORTED`)
 
@@ -102,8 +115,8 @@ comments are stale: `on/wes2.rs` states "nothing left in the `yapXX` chain" whil
 for `cxx:2074-3123`. So `topopebrep` is effectively ported and the ~103 figure is a
 trace/dead-code census, not a backlog.
 
-The one genuinely red gate found while sampling is the `prim-prism` mesh cell
-recorded at the top of this file.
+The one genuinely red gate found while sampling was the `prim-prism` mesh cell
+recorded at the top of this file, now closed.
 
 ## Record-parity mode matrix (2026-12-02, release)
 

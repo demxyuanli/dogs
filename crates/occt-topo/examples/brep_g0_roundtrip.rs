@@ -78,6 +78,17 @@ fn main() {
         let o = load_oracle(&modeling.join(format!("{name}.txt")), name);
         let built = build(name);
 
+        // Diagnostic only (stdout, not graded): dump the ASCII BREP of the shape
+        // this example built, so `record_dump <file> --faceuv` can inspect its
+        // pcurves. The same `DUMP_BREP` style as `DUMP_OBJ` in `modeling_gates`.
+        if std::env::var_os("DUMP_BREP").is_some() {
+            let path = PathBuf::from("target").join(format!("{name}-built.brep"));
+            if let Some(dir) = path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::write(&path, write_shape_to_string(&built));
+        }
+
         // ASCII roundtrip
         let text = write_shape_to_string(&built);
         match read_shape_from_string(&text) {

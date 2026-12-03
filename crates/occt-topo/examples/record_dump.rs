@@ -1323,8 +1323,27 @@ fn edge_rep_census(shape: &TopoShape) {
         let e = occt_topo::shape::Edge(s);
         let geom = reg.edge_geom(&e);
         let (f, l) = reg.edge_parameters(&e.0);
+        // The 3D curve in world coordinates (`BRep_Tool::Curve(E, L)` composed
+        // with `E.Location()`), plus the curve's own stored location, so a shape
+        // that carries the sweep translation twice (registry + instance) shows
+        // as a `w0/w1` pair twice the local one while `cloc` stays identity.
+        let (w0, w1) = match (
+            BRepTool::edge_curve_world(&e),
+            BRepTool::edge_curve_with_location(&e),
+        ) {
+            (Some(c), Some((_, cloc))) => {
+                let a = c.d0(f);
+                let b = c.d0(l);
+                let t = cloc.transformation();
+                (
+                    format!("({:.6},{:.6},{:.6})-({:.6},{:.6},{:.6})", a.x(), a.y(), a.z(), b.x(), b.y(), b.z()),
+                    format!("({:.6},{:.6},{:.6})", t.value(1, 4), t.value(2, 4), t.value(3, 4)),
+                )
+            }
+            _ => ("none".to_string(), "none".to_string()),
+        };
         println!(
-            "EDGEREP n={} deg={} spar={} srange={} c3drep={} c3dnull={} cos={} range=[{f:.6},{l:.6}]",
+            "EDGEREP n={} deg={} spar={} srange={} c3drep={} c3dnull={} cos={} range=[{f:.6},{l:.6}] w={w0} cloc={w1}",
             n,
             reg.is_degenerated_edge(&e) as u8,
             reg.same_parameter(&e) as u8,

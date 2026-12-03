@@ -15,19 +15,21 @@ use super::*;
 use super::parametric::uv_bounds;
 use crate::shape::Edge;
 
-/// Map a local `MeshEdge` polyline point into `occurrence`'s world frame.
+/// The 3D polyline of a `MeshEdge` is already in **world** coordinates, so a
+/// frontier node takes it verbatim — no per-occurrence transform.
 ///
-/// The discrete edge stores the registry curve without the first-seen
-/// occurrence's location (`MeshEdge::new`); each pcurve keeps the wire-edge
-/// TopoDS location. World = `T_occ * P_local` (`BRepAdaptor_Curve::D0`).
-fn occurrence_world_point(_mesh_edge: &Edge, occurrence: &Edge, p: &GpPnt) -> GpPnt {
-    let occ_loc = occurrence.0.location();
-    if occ_loc.is_identity() {
-        return *p;
-    }
-    p.transformed(&occ_loc.transformation())
-}
-
+/// `BRepMesh_EdgeDiscret::process` fills `Tessellate3d(theUpdateEnds=true)`
+/// (`BRepMesh_EdgeDiscret.cxx:250-270`): the two ends are `BRep_Tool::Pnt` of
+/// the edge's vertices (`BRep_Tool::Pnt` applies `V.Location()`) and the
+/// interior samples come from the `BRepAdaptor_Curve`, whose `myTrsf` is
+/// `BRep_Tool::Curve(E, L)`'s `L`. Both are world, and
+/// `BRepMesh_NodeInsertionMeshAlgo` registers `ICurve::GetPoint` as-is.
+///
+/// Applying the pcurve's wire-edge location on top doubled the sweep
+/// translation: on `data/modeling/prim-prism.brep` the top edges are one
+/// `TShape` under a `(0,0,4)` instance, so their world polyline already reads
+/// `z=4` and the extra transform made the far corner `z=8`. Recorded on
+/// `collect_boundary_uv`, which is where the nodes are registered.
 
 impl DelaunayNodeInsertionMeshAlgo {
     /// Performs node insertion for a model face: extracts the boundary UV points
@@ -254,17 +256,27 @@ impl DelaunayNodeInsertionMeshAlgo {
                 }
                 if crate::debug_flags::bpuv() {
                     let (mut minv, mut maxv) = (f64::INFINITY, f64::NEG_INFINITY);
-                    let (mut minu, mut maxu) = (f64::INFINITY, f64::NEG_INFINITY);
+                    let mut minu = f64::INFINITY;
+                    let mut maxu = f64::NEG_INFINITY;
                     for p in pts {
                         minv = minv.min(p.y());
                         maxv = maxv.max(p.y());
                         minu = minu.min(p.x());
                         maxu = maxu.max(p.x());
                     }
+                    let occ = pcurve.occurrence().0.location().transformation();
+                    let (a3, b3) = match (pts3d.first(), pts3d.last()) {
+                        (Some(a), Some(b)) => (
+                            format!("({:.6},{:.6},{:.6})", a.x(), a.y(), a.z()),
+                            format!("({:.6},{:.6},{:.6})", b.x(), b.y(), b.z()),
+                        ),
+                        _ => ("none".to_string(), "none".to_string()),
+                    };
                     eprintln!(
                         "BPUV face={face_index} wire={wire_it} edge={edge_index} n={n} \
 first=({:.17e},{:.17e}) last=({:.17e},{:.17e}) \
-u=[{:.17e},{:.17e}] v=[{:.17e},{:.17e}]",
+u=[{:.17e},{:.17e}] v=[{:.17e},{:.17e}] \
+occ_z={:.6} p3d=[{a3}..{b3}] np3d={}",
                         pts[0].x(),
                         pts[0].y(),
                         pts[n - 1].x(),
@@ -272,7 +284,9 @@ u=[{:.17e},{:.17e}] v=[{:.17e},{:.17e}]",
                         minu,
                         maxu,
                         minv,
-                        maxv
+                        maxv,
+                        occ.value(3, 4),
+                        pts3d.len()
                     );
                 }
                 // Frontier links: every sample in the same traversal order as
@@ -402,8 +416,17 @@ u=[{:.17e},{:.17e}] v=[{:.17e},{:.17e}]",
                     let mut prev = -1i32;
                     let mut pc_nodes: Vec<i32> = Vec::with_capacity(pts.len());
                     for (i, &uv) in pts.iter().enumerate() {
-                        let p3d_raw = pts3d.get(i).copied().unwrap_or_else(GpPnt::zero);
-                        let p3d = occurrence_world_point(edge.edge(), pc.occurrence(), &p3d_raw);
+                        // The 3D polyline is already world
+                        // (`BRepMesh_EdgeDiscret::process` -> `Tessellate3d`,
+                        // `cxx:250-270`: ends are `BRep_Tool::Pnt`, interiors are
+                        // `BRepAdaptor_Curve` at `BRep_Tool::Curve(E, L)`'s `L`),
+                        // and `BRepMesh_NodeInsertionMeshAlgo` registers
+                        // `ICurve::GetPoint` verbatim. Multiplying by the
+                        // wire-edge location again doubled the sweep
+                        // translation: `data/modeling/prim-prism.brep` reused the
+                        // profile edges under `(0,0,4)` and its far corner came
+                        // out at `z=8` instead of `z=4`.
+                        let p3d = pts3d.get(i).copied().unwrap_or_else(GpPnt::zero);
                         let node = self.register_node(p3d, uv, VertexState::Frontier, false);
                         pc_nodes.push(node);
                         if prev != -1 && prev != node {
@@ -428,8 +451,8 @@ u=[{:.17e},{:.17e}] v=[{:.17e},{:.17e}]",
                     let pts = pc.points();
                     let mut pc_nodes: Vec<i32> = Vec::with_capacity(pts.len());
                     for (i, &uv) in pts.iter().enumerate() {
-                        let p3d_raw = pts3d.get(i).copied().unwrap_or_else(GpPnt::zero);
-                        let p3d = occurrence_world_point(edge.edge(), pc.occurrence(), &p3d_raw);
+                        // World polyline, as above.
+                        let p3d = pts3d.get(i).copied().unwrap_or_else(GpPnt::zero);
                         let node = self.register_node(p3d, uv, VertexState::Frontier, false);
                         pc_nodes.push(node);
                     }

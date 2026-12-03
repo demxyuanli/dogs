@@ -39,7 +39,18 @@ impl ModelBuilder {
         // face would Compose hole wires to FORWARD and fill the hole.
         // Outer wire first; a failure on the outer wire fails the face, a
         // failure on an inner wire only marks it unoriented.
-        let mut edge_index: HashMap<usize, usize> = HashMap::new();
+        // `BRepMesh_ModelBuilder` keys its edge map with
+        // `TopTools_DataMapOfShapeInteger` (`BRepMesh_ModelBuilder.cxx:59-68`),
+        // i.e. `TopTools_ShapeMapHasher` = `TShape` + `Location`, so one `TShape`
+        // reached under two locations is **two** mesh edges. This matters for a
+        // `myCopy == false` sweep (`BRepSweep_Translation` `Process`
+        // `BRepSweep_Trsf.cxx:82-89`): the profile's edges are reused for the
+        // top cap under one translation location, and their 3D curve is
+        // `BRep_Tool::Curve(E, L)` at that location. Keying by the `TShape`
+        // address alone merged the two occurrences, so the located one was
+        // meshed with the identity polyline (or vice versa) and
+        // `data/modeling/prim-prism.brep` spanned z 0..8 instead of 0..4.
+        let mut edge_index: HashMap<crate::topo_tools::ShapeMapKey, usize> = HashMap::new();
         for f in faces_of(shape) {
             if crate::debug_flags::sweep_dbg() {
                 let s = BRepTool::face_surface(&f);
@@ -101,7 +112,7 @@ impl ModelBuilder {
 
         // Free edges that do not bound any face.
         for e in edges_of(shape) {
-            let key = Arc::as_ptr(&e.0.tshape) as usize;
+            let key = crate::topo_tools::shape_map_key(&e.0);
             if !edge_index.contains_key(&key) {
                 model.add_edge(e.clone());
             }
