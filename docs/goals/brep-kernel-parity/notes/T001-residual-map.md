@@ -68,6 +68,15 @@ Verification after both fixes:
 | `record_parity -Set occ -Modes read` | `0 STRUCT / 1 REAL` (`T0M` strip family, unchanged) |
 | `--lib` | `966 passed, 6 failed`, all 6 pre-existing in `bopds` / `pave_blocks` (they fail identically with the meshing change stashed) |
 
+A third, latent instance of the same frame confusion was closed with them: the
+interior samples of the polyline were taken from `MeshEdge::curve` (the registry curve,
+no instance location) while the ends came from `BRep_Tool::Pnt` (world). No seed
+exercises it — the prism's located edges are lines, so the polyline is `n = 2` — but a
+located *curved* generating curve would have put its interiors back at the origin.
+`discretize_pcurves` now samples the composed curve, keeping the same `Arc` when the
+location is identity (`modeling_gates` `3 passed`, `step_obj_gates` `4 passed`, `l0`
+`10 / 10`, `brep` `24 / 24` re-run).
+
 The `modeling_probe.cpp` header claims the deflection-0.1 mesh "matches exactly" for
 this model; it is now true again. The header's other prism claim is stale in the
 opposite direction (it recorded volume `16` vs `24`, which passes).
