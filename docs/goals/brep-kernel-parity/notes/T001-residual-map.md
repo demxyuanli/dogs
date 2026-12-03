@@ -2407,6 +2407,38 @@ point and are corrected in place below. Not registered here: the pairs are new
 numbers on new face indices, and the honest state is "four unregistered `REAL`
 cells at HEAD", which is what a re-run must be graded against.
 
+**Process hazard (the actual lesson).** Pruning an entry from `knife_edge.txt` is a
+*grading* change, not a bookkeeping one: if the recorded pair still reproduces, the
+cell does not disappear - it silently becomes `REAL`, and the rung summary line
+then reads "0 REAL" from the pruned file while the record it was written from
+still fails. That is exactly how the four cells above went missing. So:
+
+* never prune an entry on the strength of a single mode; re-run that rung in that
+  mode first, and
+* when a prune is real, the cell must leave `.target-gate/record/<stem>.read.diff.txt`
+  entirely, not change band.
+
+Verified 2026-12-03 that no *other* rung carries the same damage: `l0` (5), `l1`
+(4), `l2` (6), `iges` (2) and `brep` (12) `read` were all re-run on this tree and
+each reports `0 STRUCT / 0 REAL / 0 knife-only`, so over-pruning is confined to the
+`occ` `read` row corrected here.
+
+**Process hazard (the actual lesson).** Pruning an entry from `knife_edge.txt` is a
+*grading* change, not a bookkeeping one: if the recorded pair still reproduces, the
+cell does not disappear - it silently becomes `REAL`, and the rung summary line
+then reads "0 REAL" from the pruned file while the record it was written from
+still fails. That is exactly how the four cells above went missing. So:
+
+* never prune an entry on the strength of a single mode; re-run that rung in that
+  mode first, and
+* when a prune is real, the cell must leave `.target-gate/record/<stem>.read.diff.txt`
+  entirely, not change band.
+
+Verified 2026-12-03 that no *other* rung carries the same damage: `l0` (5), `l1`
+(4), `l2` (6), `iges` (2) and `brep` (12) `read` were all re-run on this tree and
+each reports `0 STRUCT / 0 REAL / 0 knife-only`, so over-pruning is confined to the
+`occ` `read` row corrected here.
+
 The same-face entries for `rt-step` / `rt-brep` / `rt-iges` are NOT touched yet:
 each mode has to be re-measured before its pair is known to be obsolete.
 
@@ -2970,7 +3002,6 @@ sample difference does not change the foot list on this face, so it is recorded 
 an unverified deviation, not as a cause.
 
 ### Root cause found: the port has no `BSplSLib_Cache` in the evaluator Extrema uses
-
 The same-UV comparison above leaves one candidate, and the measurement settles it:
 OCCT's `Extrema_ExtPS` does **not** evaluate a B-spline through `BSplSLib::D0/D1/D2`
 directly. It goes through `GeomAdaptor_Surface::EvalD0/EvalD1/EvalD2`
@@ -3017,24 +3048,55 @@ This supersedes the "irreducible sub-`1e-13` rounding" conclusion in the section
 above: the rounding is not irreducible, the port is evaluating on a path OCCT does
 not use.
 
-Two follow-ups it names, neither done here:
+Three follow-ups it names, two done below:
 
 1. Add the `GeomAdaptor_Surface::EvalD0/D1/D2` BSpline dispatch (cache arm plus the
    `(USide || VSide) && IfUVBound` -> `LocalD0/D1/D2` exception) to whatever stands
    in for the adaptor on the projection path. Note `myTolU`/`myTolV` are `0.` for a
    bare `Load(theSurf)` (`GeomAdaptor_Surface.hxx:148-159`, `cxx:402-411`), so the
    side snap only fires on an exact bound match - not the cause here, but it is part
-   of the same dispatch.
+   of the same dispatch. **Done**: `occt-geom/src/geom_adaptor_surface.rs`, wired
+   into `Extrema_FuncPSNorm` (`set_adaptor`) and `SurfaceNewton`.
 2. The port's raw evaluation still does not match OCCT's raw `EvalD0` bit for bit
    (`x` differs by ~3 ulp in the table above) even though the poles, knots, degrees
    and weights were verified identical at 17 digits for this face. That is a
    separate `PrepareEval`/`BSplCLib::Eval` ordering question and is **not** explained
-   by the cache.
+   by the cache. Still open.
 
 
+
+### The adaptor dispatch is wired but moves no cell: the port has one polynomial evaluator, OCCT has two
+
+Implemented (`2a3b8265`): `GeomAdaptorSurface` with the `BSplSLib_Cache` arm
+(`value`/`d1`/`d2`), `SurfaceCache::EvaluatePolynomials` + `D1Local`/`D2Local`
+(~236 lines), and the wiring into `Extrema_FuncPSNorm` and `SurfaceNewton`.
+
+Measured effect on the graded cells: **none**. `T0M.port.read.txt` and
+`TDB.port.read.txt` are byte-identical across three builds - HEAD, HEAD + the whole
+change, HEAD + the change with the `SurfaceNewton` wiring reverted - and `l0` (5),
+`l1` (4), `l2` (6), `iges` (2), `brep` (12) and `occ` (8) `read` all reproduce
+their baselines. So `T0M FACE[255]` keeps its `2.019483917e-28`-vs-`2.05103835357e-28`
+residual tie.
+
+The reason is a structural one and it bounds what this family can ever be closed by:
+**the difference the table above measures lives *between two OCCT implementations*,
+not between OCCT and the port.** `Geom_BSplineSurface::EvalD0` (raw `BSplCLib::Eval`)
+and `BSplSLib_Cache::D0Local` (the cached local window) are two separate arithmetic
+paths in OCCT, which is why OCCT's own two columns differ by ulps. The port has a
+single evaluator (`bspline_surface/eval.rs::dn_orders`), and `SurfaceCache::d0_local`
+reaches the same polynomial primitive (`bspl/coefs.rs:144`
+`no_derivative_eval_polynomial`) over cached poles. Wiring the cache therefore
+reproduces OCCT's *dispatch* faithfully while producing the *same* numbers as the
+port's raw path - it cannot manufacture the inter-implementation gap, because the
+port has no second implementation to disagree with itself.
+
+Consequence for the `pole-row-u-tie` family: closing it by this route would require
+implementing OCCT's raw `BSplCLib::Eval` ordering as a *distinct* second evaluator
+(follow-up 2 above), not the cache. The cache code stays because it is the faithful
+dispatch and it is what `geom_bnd_lib/surface3d.rs` already needed, but it is
+explicitly **not** a fix for any graded cell.
 
 ### Solver stack fully audited: `SearchDirection`, `Bounds`, `Perform` and `math_FunctionRoot` are faithful
-
 Finished the audit of what the table above left open, against `D:\source\OCCT-src`
 `V8_0_1`:
 
