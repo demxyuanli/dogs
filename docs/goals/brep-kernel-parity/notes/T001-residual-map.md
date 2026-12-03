@@ -2241,7 +2241,7 @@ of the flip is a `u` jump from `1.1e-4` to `1.0`, which is the whole `3.5e-4` ar
 delta. This is a tie among near-exact minimizers resolved by floating-point noise,
 so it stays parked with `pole-row-u-tie`; do not add a tie-break predicate.
 
-### Measured (`pole-row-u-tie`): `getLine` is decisive, not marginal
+### Measured (`pole-row-u-tie`): `getLine`'s verdict is decisive given its input; the input is the tie
 
 With the `Extrema` enumeration pinned, the next candidate for the `T0M` pole-row
 `KNIFE` entries was the `getLine` accept/reject split (`ShapeConstruct_ProjectCurveOnSurface.cxx:1036-1078`),
@@ -2263,22 +2263,60 @@ knife-edge inside `getLine`; the two tests are also a line-for-line transcriptio
 disable, same `aTol2 = max(aTol2, 2*aTol2*aFirstPointDist)` growth, same squared
 `aFirstPointDist`). So `getLine` is excluded as the cause of the family.
 
-What is left is a `1e-14`-scale difference in the extrema *window* and a `2.6e-7`
-difference in the Newton polish of `v` on the collapsed row:
+What is left is where the two `ValueOfUV` answers come from at all. They are not a
+window difference and not a Newton-polish divergence in magnitude; they are a
+last-bit ordering of two exact preimages on one collapsed row:
 
-- `GeomAdaptor_Surface::UResolution(Tol)` is linear in `Tol` on both sides
-  (`1.49896 * Tol` for this face; `UResolution(0) = 0` in OCCT). The `ValueOfUV`
-  window is therefore `du ~ 1e-14` on both sides, not the `min(0.05, UResolution)`
-  window a naive probe prints: the port's `myUDelt` reads `9.569e-15` and OCCT's
-  behaves like the neighbouring `1.3e-14`, so both lay their 44 grid nodes at
-  `1.1364e-4` and `1-1/8800` and both seed the *same* last node.
-- The two answers then differ only in `v`: port `-1.5707963267949145` (exactly the
-  collapsed row, residual `0`) versus OCCT `-1.5707965904276309` (residual
-  `6.590e-08`). OCCT's `math_FunctionSetRoot` stalls `2.64e-7` short of the row on
-  a rank-deficient Jacobian; the port's converges onto it. Both are valid
-  near-minimizers of the same valley - the row is a line of exact minimizers - so
-  the `v` that `getLine` receives differs by `2.6e-7`, which is what flips the
-  boundary chord and hence the stored pcurve class.
+- The `ValueOfUV` window is **`du = 0`, `dv = VResolution(preci)`** on this face, not
+  the `min(0.05, UResolution)` window a naive probe prints. `myUDelt` collapses to
+  `0` because `u = 0` and `u = 1` are the same seam (`ZZ_VOU` prints
+  `du=0.000000000e0 dv=4.220946622e-3 res=(1.398561143e-2,4.220946622e-3)`), and
+  `dv` is `GeomAdaptor_Surface::VResolution(0.01) = 4.2209466216659719e-3`
+  bit-for-bit on both sides. Both therefore lay the same `44` grid nodes at
+  `1/8800` and `1 - 1/8800` and enumerate the **same two feet with bit-identical
+  `u`**, so the window and the grid are not the difference (an earlier note here
+  claimed `myUDelt = 9.569e-15`; that was a stale hand-copied `dv` from another
+  face and is retracted).
+- The two answers then differ only in `v`, and only in the last bits. Measured on
+  the read-time projection point `P = (1.016183e-11, -199.55844027296703302,
+  29.11104536008985733)` at the same `preci = 0.01` and the same
+  `du = 0 / dv = 4.2209466216659719e-3`:
+
+| foot | OCCT 8.0.1 `u` | OCCT `v` | OCCT `sqdist` | port `u` | port `v` | port `d2` |
+|---|---|---|---|---|---|---|
+| 1 | `0.00011363636365769405` | `-1.5707963267949294` | `5.717440866e-27` | `0.00011363636365769` | `-1.57079632679493519` | `5.750519811e-27` |
+| 2 | `0.99988636363634253` | `-1.5707963267949474` | `6.427259518e-27` | `0.99988636363634253` | `-1.57079632679493852` | `5.438759248e-27` |
+| winner | | | 1 | | | 2 |
+
+  The feet sit `1.3e-14` to `1.4e-14` from the collapsed row `v = -pi/2` on both
+  sides - i.e. **1 to 4 ulps of the coordinate magnitude** (`ulp(-199.558440272967)
+  = 2.8e-14`), not `2.6e-7`. The residuals are therefore ordered by evaluation
+  noise: the port's two `q` values differ from OCCT's by `2.8e-14` in `y` and
+  `6.8e-14` in `z`, which is one to two ulps. Both `dist2Min > dist2` scans are
+  implemented identically (`ShapeAnalysis_Surface.cxx:1359-1371`), so the flip is
+  the same `pole-row-u-tie` as `T0M` `FACE[180]`: an exact tie between two
+  preimages, broken by rounding.
+
+  This is directly demonstrable inside the port alone. Two read-time projection
+  points `2.7e-13` apart on this same face, same `preci`, same window:
+
+  | point `x` | port foot 1 `d2` | port foot 2 `d2` | port `ValueOfUV` |
+  |---|---|---|---|
+  | `1.016183e-11` | `5.750519811e-27` | `5.438759248e-27` | `u = 0.99988636363634253` |
+  | `1.013445e-11` | `5.420953328e-27` | `5.703502587e-27` | `u = 0.00011363636365769` |
+
+  A `2.7e-13` nudge flips the answer between the two ends of the seam. An earlier
+  note in this document attributed the split to "OCCT's `math_FunctionSetRoot`
+  stalls `2.64e-7` short of the row while the port converges onto it" (OCCT
+  `v = -1.5707965904276309`, residual `6.590e-08`); that number is not reproducible
+  with the exact point and window - neither side has a solution at `-1.5707965904`
+  in any window measured here - and is retracted with the rest of the
+  truncated-input measurements above.
+
+  The `v` that `getLine` receives therefore differs by `1e-14`, not `2.6e-7`. What
+  flips the stored pcurve class is the `u` jump from `1.1e-4` to `1.0` (the two ends
+  of one closed seam), which is a `pole-row-u-tie` consequence, not a `getLine`
+  tolerance effect.
 
 That is the same conclusion the extrema measurement reached by another route: the
 family is decided by floating-point behaviour on a degenerate row, not by a branch
