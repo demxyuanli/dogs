@@ -910,6 +910,41 @@ reproducing the two-phase handle:
 Verified: Honda `rt-step`/`x-step` keep the identical REAL cell set (no
 regression), `l0` 15/15, `brep` 36/36, `occ` 24 records with 0 STRUCT / 0 REAL.
 
+### The assembly writer is exact on every model in the ladder, not just Honda
+
+Re-measured 2026-12-04 on the current tree, because two queue items
+(`writer-parent-pd`, `writer-parent-sr`) were still listed as open. Both are stale:
+they describe the *before* column of the censuses above and were fixed by
+`9f7f7ddb` (one `SHAPE_REPRESENTATION` per assembly level, not per component) and
+`3ff9a411` (the `NAUO` / Placement-`PDS` `OwnParams` `MakeRelationship` specifies).
+
+The new information is the breadth of the check. Counting the entity *instances*
+(`^#\d+\s*=\s*<TYPE>(`, so a reference inside a string cannot match — the mistake
+recorded in the earlier `#N` census) on every OCCT-written vs port-written
+`rt-step` pair in the ladder:
+
+| model | `PD` | `NAUO` | `SDR` | `CDSR` | `PDS` | `SR` | `PRODUCT` | `ABSR` |
+|---|---|---|---|---|---|---|---|---|
+| `bearing` | 214 / 214 | 213 / 213 | 214 / 214 | 213 / 213 | 427 / 427 | - | 214 / 214 | 0 / 0 |
+| `hammer` | 46 / 46 | 45 / 45 | 46 / 46 | 45 / 45 | 91 / 91 | - | 46 / 46 | 0 / 0 |
+| `motoc` | 18 / 18 | 17 / 17 | 18 / 18 | 17 / 17 | 35 / 35 | - | 18 / 18 | 17 / 17 |
+| `a3n00` | 3 / 3 | 2 / 2 | 3 / 3 | 2 / 2 | 5 / 5 | - | 3 / 3 | 2 / 2 |
+| `ATU01038` `bottom` `linkrods` `top` `T0M` `TDB` `Shape-2` `screw` | 1 / 1 | 0 / 0 | 1 / 1 | 0 / 0 | 1 / 1 | - | 1 / 1 | 1 / 1 |
+| Honda (86 MB) | 158 / 158 | 186 / 186 | 158 / 158 | 186 / 186 | 344 / 344 | 7 / 7 | 158 / 158 | 151 / 151 |
+
+(OCCT / port, identical on every row and every column.) Two assemblies with genuine
+multi-component structure are in that set — `bearing` at 213 `NAUO` and `hammer` at
+45 — so this is not a degenerate single-solid sample. Honda adds the checks
+`SHAPE_REPRESENTATION` 7 / 7 and `PRODUCT_DEFINITION('design','',$,$)` **0 / 0**, i.e.
+no synthesised draft survives anywhere.
+
+Consequence: the STEP assembly writer (`STEPConstruct_Assembly` / `TransferCompound`
+structure) has no residual on any graded model. A future note that attributes a
+`PD` / `SR` / `NAUO` count difference to a missing writer branch must first show the
+count in this table disagreeing. Note the one cosmetic difference that is *not* a
+defect: OCCT prints `#4 = TYPE(...)` with spaces around `=`, the port prints
+`#4=TYPE(...)` — both are legal ISO 10303-21 and no graded field reads them.
+
 ### NAUO / PDS OwnParams: three attributes, not entity counts
 
 Re-measured on the current tree because an older note claimed the port
