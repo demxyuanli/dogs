@@ -761,6 +761,63 @@ reproducing the two-phase handle:
 Verified: Honda `rt-step`/`x-step` keep the identical REAL cell set (no
 regression), `l0` 15/15, `brep` 36/36, `occ` 24 records with 0 STRUCT / 0 REAL.
 
+### NAUO / PDS OwnParams: three attributes, not entity counts
+
+Re-measured on the current tree because an older note claimed the port
+"synthesises 186 `PRODUCT_DEFINITION('design','',$,$)` drafts (373 PD vs OCCT's
+158)". **That premise is dead** — the census above already shows `PRODUCT`,
+`PRODUCT_DEFINITION_FORMATION`, `PRODUCT_DEFINITION` and
+`SHAPE_DEFINITION_REPRESENTATION` at 158 each on both sides, so the
+`transfer_compound.rs` `PRODUCT_DEFINITION` fallbacks (the only places that can
+emit the `$,$` form) are never reached on Honda. Do not re-open the entity-count
+framing of this residual.
+
+What did differ was the OwnParams inside `STEPConstruct_Assembly::
+MakeRelationship` (`STEPConstruct_Assembly.cxx:85-143`):
+
+| field | OCCT | port before | port after |
+|---|---|---|---|
+| `NAUO.id` | `++id` from `static int id` (`cxx:96-97`) | the product name | 1..186 |
+| `NAUO.name` | `""` (`cxx:98`) | the product name | `""` |
+| `NAUO.description` | `""` (`cxx:99`) | `""` | `""` |
+| carrying `PRODUCT_DEFINITION_SHAPE.name` | `"Placement"` (`cxx:107`) | `""` | `"Placement"` |
+| carrying `PRODUCT_DEFINITION_SHAPE.description` | `"Placement of an item"` (`cxx:108`) | `""` | `"Placement of an item"` |
+
+Measured on the OCCT-written Honda file: 186 `PRODUCT_DEFINITION_SHAPE` records
+matching `'Placement','Placement of an item'`, and `NEXT_ASSEMBLY_USAGE_OCCURRENCE
+('1',...)` … `('186',...)`. The port had 0 `Placement` records and repeated
+`'Open CASCADE STEP translator'` as both id and name on every link.
+
+`NAUO.name` is *not* always empty in OCCT: `STEPCAFControl_Writer::WriteNames`
+overwrites it with the component's label name (`STEPCAFControl_Writer.cxx:1731`
+`aNAUO->SetName(aHName)`). So the emitter takes an `Option<&str>` fed only by
+`AssemblyOccurrence::instance_name` (set by the XCAF writer,
+`step_caf_control/writer/transfer.rs:409`), never by the product name.
+
+The id counter is a function-local `static` in OCCT, so it runs on across every
+assembly one process writes. The requirement stated at `cxx:96` (`TR10: writing
+unique names for NAUOs`) is uniqueness inside the file, and each file has its own
+entity space, so the port scopes the counter to the writer (`WriteCtx::nauo_id`
+and `ContextTool::nauo_id`) — a second write in one process starts again at 1
+instead of continuing, which keeps the output reproducible.
+
+Both emitters were wrong and both are fixed: `WriteCtx::
+emit_assembly_placement_link_ids` (the `StepAssembly` API) and
+`actor_write/helpers.rs::make_assembly_cdsr_ownparams` (the path
+`transfer_compound.rs` actually takes for a multi-solid shape, i.e. Honda's).
+
+The ids are assigned in transfer order, which is not file order on the port side:
+the first `NAUO` record in the Honda file carries id 112 and the rest follow
+1..111, 113..186. The set is a permutation of 1..186 on both sides and nothing
+reads the attribute (`read_geometry/assembly.rs:179` stores the *record* id in
+`source_id`), so this is cosmetic.
+
+Graded effect: zero. The Honda `rt-step` record re-read from the corrected file
+is **byte-identical** to the baseline (`1840263` bytes both), and the harness
+verdicts are the recorded baseline exactly — `rt-step` STRUCT:COUNTS.V with the
+same 14 REAL cells, `x-step` STRUCT:COUNTS.V with the same 5. `l0` 10 records
+0 STRUCT / 0 REAL, `occ` 16 records with only the parked `acs10 rt-iges` STRUCT.
+
 ### Honda written-file unit / representation-context graph
 
 A second census pass over the same two `rt-step` files (2026-12-02, after the

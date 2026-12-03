@@ -81,9 +81,12 @@ pub(crate) fn write_assembly_inner_with_occurrences_and_items(
                 .ok_or_else(|| {
                     format!("write_step_assembly: missing ShapeRep for '{}'", kid.name)
                 })?;
+            // `STEPConstruct_Assembly::MakeRelationship` leaves the NAUO name
+            // empty; only `STEPCAFControl_Writer::WriteNames` replaces it with
+            // the component's label name (`STEPCAFControl_Writer.cxx:1731`), so
+            // a caller-set `instance_name` is the only thing that may leak in.
             let (nauo, _) = ctx.emit_assembly_placement_link_ids(
-                kid.instance_name.as_deref().unwrap_or(&kid.name),
-                &kid.name,
+                kid.instance_name.as_deref(),
                 pdef,
                 kdef,
                 parent_rep,

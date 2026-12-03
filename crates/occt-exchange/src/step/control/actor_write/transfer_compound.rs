@@ -445,9 +445,14 @@ pub(crate) fn transfer_sub_shape(
                 "$".into(),
             ]))
         });
-    let child_name = actor.context.read().unwrap().get_product_name();
+    // `STEPConstruct_Assembly.cxx:96-97`: `static int id = 0; ... (++id)`.
+    let nauo_id = {
+        let mut ctx = actor.context.write().unwrap();
+        ctx.nauo_id += 1;
+        ctx.nauo_id
+    };
     let cdsr = make_assembly_cdsr_ownparams(
-        &child_name,
+        nauo_id,
         child_sr,
         parent_sr,
         transform,

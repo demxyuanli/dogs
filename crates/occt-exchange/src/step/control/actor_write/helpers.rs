@@ -967,19 +967,22 @@ pub fn make_item_defined_transform(
 ///
 /// CDSR → complex SRRWT → (child SR, parent SR, IDT|CTO) and PDS → NAUO →
 /// (relating PD, related PD). `AddWithRefs` / WriteFile emit the full chain.
+///
+/// `nauo_id` is `++id` from the writer's counter (`cxx:96-97`); the name and
+/// description stay empty (`cxx:98-99`) and the carrying PDS is the literal
+/// `"Placement"` / `"Placement of an item"` pair (`cxx:104-110`).
 pub fn make_assembly_cdsr_ownparams(
-    child_name: &str,
+    nauo_id: usize,
     child_sr: Arc<StepGeomItem>,
     parent_sr: Arc<StepGeomItem>,
     transform: Arc<StepGeomItem>,
     relating_pd: Arc<StepGeomItem>,
     related_pd: Arc<StepGeomItem>,
 ) -> Arc<StepGeomItem> {
-    let kn = child_name.replace('\'', "''");
     let mut nauo = StepGeomItem::new("NEXT_ASSEMBLY_USAGE_OCCURRENCE");
     nauo.args = vec![
-        format!("'{kn}'"),
-        format!("'{kn}'"),
+        format!("'{nauo_id}'"),
+        "''".into(),
         "''".into(),
         "#1".into(),
         "#2".into(),
@@ -989,7 +992,11 @@ pub fn make_assembly_cdsr_ownparams(
     let nauo = Arc::new(nauo);
 
     let mut pds = StepGeomItem::new("PRODUCT_DEFINITION_SHAPE");
-    pds.args = vec!["''".into(), "''".into(), "#1".into()];
+    pds.args = vec![
+        "'Placement'".into(),
+        "'Placement of an item'".into(),
+        "#1".into(),
+    ];
     pds.refs = vec![nauo];
     let pds = Arc::new(pds);
 

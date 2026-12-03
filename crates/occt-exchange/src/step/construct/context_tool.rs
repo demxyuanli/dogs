@@ -28,6 +28,15 @@ pub struct ContextTool {
     pub ap203: Ap203Context,
     pub default_axis_draft: Option<usize>,
     pub pending: Vec<(String, Vec<String>)>,
+    /// `STEPConstruct_Assembly::MakeRelationship` NAUO id counter
+    /// (`STEPConstruct_Assembly.cxx:96-97`: `static int id = 0; ... (++id)`).
+    ///
+    /// OCCT keeps it in a function-local `static`, so the numbering runs on
+    /// across every assembly one process writes. The requirement stated at that
+    /// line ("TR10: writing unique names for NAUOs") is uniqueness inside the
+    /// file, and each file has its own entity space, so the port scopes the
+    /// counter to the writer and a second write does not inherit ids.
+    pub nauo_id: usize,
 }
 
 impl ContextTool {

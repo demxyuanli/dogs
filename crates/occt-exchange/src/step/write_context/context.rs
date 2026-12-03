@@ -87,6 +87,17 @@ pub(crate) struct WriteCtx {
     pub(crate) pcurve_mode: i32,
     /// Face being written (`MakeStepFace` sets CurrentFace before wires/edges).
     pub(crate) current_face: Option<Face>,
+    /// `STEPConstruct_Assembly::MakeRelationship` NAUO id counter
+    /// (`STEPConstruct_Assembly.cxx:96-97`: `static int id = 0; ...
+    /// new TCollection_HAsciiString(++id)`).
+    ///
+    /// OCCT keeps this in a function-local `static`, so the numbering runs on
+    /// across every assembly written by one process. The stated requirement in
+    /// that code ("TR10: writing unique names for NAUOs") is uniqueness inside
+    /// the file, and each file has its own entity space, so the port scopes the
+    /// counter to the writer: a second write in the same process does not
+    /// inherit ids, which keeps the output reproducible.
+    pub(crate) nauo_id: usize,
 }
 
 /// Mutable `SURFACE_CURVE` / `SEAM_CURVE` OwnParams filled by `MakeStepFace`.
@@ -146,6 +157,7 @@ impl WriteCtx {
             write_scaling_trsf: params.write_scaling_trsf,
             pcurve_mode: 1,
             current_face: None,
+            nauo_id: 0,
         }
     }
 
@@ -1127,34 +1139,48 @@ fn attach_pcurves(&mut self, forward_face: &Face, surface_id: usize) {
     /// → IDT(Ax0, AxLoc); else → CTO.
     pub(crate) fn emit_assembly_placement_link(
         &mut self,
-        child_name: &str,
+        nauo_name: Option<&str>,
         relating_pd: usize,
         related_pd: usize,
         parent_rep: usize,
         child_rep: usize,
         placement: Option<&occt_core::gp::GpTrsf>,
     ) -> usize {
-        self.emit_assembly_placement_link_ids(child_name, child_name, relating_pd, related_pd, parent_rep, child_rep, placement).1
+        self.emit_assembly_placement_link_ids(nauo_name, relating_pd, related_pd, parent_rep, child_rep, placement).1
     }
 
     pub(crate) fn emit_assembly_placement_link_ids(
         &mut self,
-        occurrence_name: &str,
-        child_name: &str,
+        nauo_name: Option<&str>,
         relating_pd: usize,
         related_pd: usize,
         parent_rep: usize,
         child_rep: usize,
         placement: Option<&occt_core::gp::GpTrsf>,
     ) -> (usize, usize) {
-        let kn = esc_str(occurrence_name);
+        // `STEPConstruct_Assembly.cxx:96-100`:
+        //   static int id = 0;
+        //   ocid   = new TCollection_HAsciiString(++id);
+        //   ocname = new TCollection_HAsciiString("");
+        //   ocdesc = new TCollection_HAsciiString("");
+        //   NAUO->Init(ocid, ocname, true, ocdesc, PDING, PDED, false, refdes);
+        // The id is a running counter, not the occurrence or product name, and
+        // the name/description default to empty. `STEPCAFControl_Writer::
+        // WriteNames` is the only place that replaces the name, with the label
+        // name of the component (`STEPCAFControl_Writer.cxx:1731`
+        // `aNAUO->SetName(aHName)`), so `nauo_name` carries exactly that.
+        self.nauo_id += 1;
+        let ocid = self.nauo_id;
+        let ocname = nauo_name.map(esc_str).unwrap_or_default();
         let nauo = self.w.emit(format!(
-            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{kn}','{kn}','',#{relating_pd},#{related_pd},$)"
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{ocid}','{ocname}','',#{relating_pd},#{related_pd},$)"
         ));
-        // PDS characterizes the NAUO (`read_assembly::nauo_target` / cxx:871-886).
+        // `cxx:104-110`: the PDS carrying the NAUO is named
+        //   pdsname = "Placement", pdsdesc = "Placement of an item"
+        //   PDS->Init(pdsname, true, pdsdesc, CD)
         let pds = self
             .w
-            .emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
+            .emit(format!("PRODUCT_DEFINITION_SHAPE('Placement','Placement of an item',#{nauo})"));
         let ax0 = self.emit_default_axis();
         let transform = match placement {
             Some(t)
