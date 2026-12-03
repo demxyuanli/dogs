@@ -69,7 +69,12 @@ pub(super) fn build_pcurves(e: &Edge, f: &Face) -> Result<(), String> {
         .ok_or_else(|| "BRepOffset_Tool::BuildPCurves: edge without a 3D curve".to_string())?;
 
     // `cxx:343-349`: `Geom_OffsetSurface` is unwrapped before the type test.
-    let the_surf = BRepTool::face_surface(f)
+    // `theSurf = BRep_Tool::Surface(F)` (`cxx:343`) is the **world** overload
+    // (`BRep_Tool.cxx:123-141`), and `fpoint`/`lpoint` below come from
+    // `BRepAdaptor_Curve AC(E)` (`cxx:340`), which applies `myTrsf = L`
+    // (`BRepAdaptor_Curve.cxx:112`). The face built from it must be world or
+    // `Extrema_ExtPC` measures across two frames.
+    let the_surf = BRepTool::face_surface_world(f)
         .ok_or_else(|| "BRepOffset_Tool::BuildPCurves: face without a surface".to_string())?;
     let basis_of_offset = the_surf.offset_basis_surface();
     let typ_s: &dyn Surface = basis_of_offset.as_deref().unwrap_or(the_surf.as_ref());

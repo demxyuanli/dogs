@@ -47,8 +47,10 @@ impl BRepOffsetTool {
         l_int2.clear();
 
         // Port guard: `IsOnSurface(C, Bouchon, ...)` dereferences the surface
-        // handle built at `cxx:1961`.
-        let Some(bouchon) = BRepTool::face_surface(f1) else {
+        // handle built at `cxx:1961`, which is `BRep_Tool::Surface(F1)` -- the
+        // **world** overload (`BRep_Tool.cxx:123-141`). `curve` below is world
+        // too (`cxx:1979-1982` transforms by `L`), so both sides must be world.
+        let Some(bouchon) = BRepTool::face_surface_world(f1) else {
             return false;
         };
         let mut ok = true;

@@ -123,21 +123,20 @@ fn internal_update_tolerances(
                     continue;
                 }
                 let par = BRepTool::parameter_of_vertex(parent, &vertex);
-                // `L = Eloc * cr->Location()` (`cxx:1888-1892`). The registry
-                // stores no per-representation location (see
-                // `brep_lib_inner_tolerances`), so the edge location is the
-                // whole of `L` for every representation.
-                let l = parent.location().transformation();
-                if let Some(curve) = reg.edge_curve(parent) {
+                // `cxx:1894`: `L = Eloc * cr->Location()`, per representation.
+                // The 3D curve carries its own `BRep_Curve3D::Location()`, so
+                // `Eloc` alone is only correct when that location is identity.
+                if let Some((curve, c_loc)) = reg.edge_curve_with_location(parent) {
                     // `cxx:1896-1906`: the non-degenerated 3D curve.
-                    let p3d = curve.value(par).transformed(&l);
+                    let p3d = curve.value(par).transformed(&c_loc.transformation());
                     max_dist_sq = max_dist_sq.max(p3d.square_distance(&point));
                 }
                 // `cxx:1908-1937`: every CurveOnSurface representation, both
                 // pcurves of a closed surface included.
-                for (surface, pcurve, _, _) in reg.edge_pcurve_reps(parent) {
+                for (surface, pcurve, _, _, gc_loc) in reg.edge_pcurve_reps_with_location(parent) {
                     let p2d = pcurve.value(par);
-                    let p3d = surface.value(p2d.x(), p2d.y()).transformed(&l);
+                    let l = parent.location().multiplied(&gc_loc);
+                    let p3d = surface.value(p2d.x(), p2d.y()).transformed(&l.transformation());
                     max_dist_sq = max_dist_sq.max(p3d.square_distance(&point));
                 }
             }

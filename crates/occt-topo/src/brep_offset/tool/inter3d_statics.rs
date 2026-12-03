@@ -149,7 +149,11 @@ impl BRepOffsetTool {
     /// would dereference (it raises in OCCT); the port skips that evaluation.
     pub fn update_vertex_tolerances(face: &Face) {
         let edges = crate::topo_tools::edges_of(&face.0);
-        let surface = BRepTool::face_surface(face);
+        // `cxx:4646-4647`: `BRepAdaptor_Curve(anEdge, theFace)` loads
+        // `BRep_Tool::Surface(F, L)` and sets `myTrsf = L`, so `Value()` answers
+        // the **world** point. It is compared against `PntVtx =
+        // BRep_Tool::Pnt(aVertex)` (`cxx:4624`), also world.
+        let surface = BRepTool::face_surface_world(face);
         for v in crate::topo_tools::vertices_of(&face.0) {
             let pnt_vtx = BRepTool::vertex_point_world(&v);
             for e in &edges {

@@ -296,7 +296,13 @@ fn project_or_reparameterize(
     requested_first: f64,
     requested_last: f64,
 ) -> Result<Arc<dyn Curve2d>, String> {
-    let curve3d = BRepTool::edge_curve(edge).ok_or("UnionPCurves: merged edge has no 3D curve")?;
+    // `cxx:1212`: `BRep_Tool::Curve(anEdge, fpar, lpar)` is the **world** curve
+    // (`BRep_Tool.cxx:239-253` transforms by `L`), projected onto
+    // `RefSurf = BRep_Tool::Surface(theRefFace)` (`cxx:1075`), also world. Both
+    // sides must be in the same frame or the projection solves the wrong
+    // minimisation whenever the face carries a location.
+    let curve3d =
+        BRepTool::edge_curve_world(edge).ok_or("UnionPCurves: merged edge has no 3D curve")?;
     let surface = BRepTool::face_surface_world(face).ok_or("UnionPCurves: face has no surface")?;
     if let Some(projected) = BRepOffsetTool::geom_projlib_curve2d(
         &curve3d,

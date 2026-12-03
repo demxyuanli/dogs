@@ -638,12 +638,55 @@ the edge location (`cxx:107-114`), `checkAll` lifts by
 against a world curve, so a located edge would have compared two different frames.
 The stale comment "`face_surface` is already world-located" is gone with it.
 
+A second sweep over the same class found five more, each pinned to a `.cxx` line:
+
+| site | OCCT | port before |
+|---|---|---|
+| `shape_upgrade_unify_same_domain/union_pcurves.rs:299` | `BRep_Tool::Curve(anEdge, …)` (world, `BRep_Tool.cxx:239-253`) projected on `RefSurf = BRep_Tool::Surface(theRefFace)` (`UnifySameDomain.cxx:1075`, `:1212-1216`) | `edge_curve` (local) on a world surface |
+| `brep_offset/tool/inter3d_statics.rs:152` | `PntVtx = BRep_Tool::Pnt` vs `BRepAdaptor_Curve(anEdge, theFace)` (`BRepOffset_Tool.cxx:4624`, `:4646-4658`) | `vertex_point_world` vs a local `face_surface` |
+| `topopebrep/tool/c2d.rs:248` | `C2 = C1->Transformed(eloc)` then `MakePCurveOnFace`, whose `BRepAdaptor_Surface` carries `myTrsf` (`TopOpeBRepTool_2d.cxx:290-302`, `TopOpeBRepTool_CurveTool.cxx:1056`) | `edge_curve_world` on a local `face_surface` |
+| `brep_offset/tool/mod.rs:145` | `S1/S2 = BRep_Tool::Surface(F1/F2)` world, vs a world `T1` (`BRepOffset_Tool.cxx:495-516`) | local surfaces, so `Prod` was a different scalar |
+| `topopebrep/build/wire_edge_set.rs:347` | `S = BRep_Tool::Surface(F)` world with a world `d3dE` (`WireEdgeSet.cxx:421-434`) | world `d3d` dotted with local `d1u/d1v` |
+| `brep_offset/tool/try_project.rs:51` | `Bouchon = BRep_Tool::Surface(F1)` world vs a world `C` (`BRepOffset_Tool.cxx:1961`, `:1979-1985`) | local `Bouchon` |
+| `brep_offset/tool/pcurve_builder.rs:73` | `theSurf = BRep_Tool::Surface(F)` world, `BRepLib_MakeFace` of it, `Extrema_ExtPC` against world `fpoint` (`BRepOffset_Tool.cxx:343-354`) | local `theSurf` |
+
+`brep_builder_api_sewing/closed_surface.rs:55` is **not** one of them: its only
+`edge_curve` use is `curve_length_range`, and arc length is invariant under a rigid
+motion, so pairing it with a world vertex distance is consistent.
+
+### `BRepAdaptor_*` replicas must compose `TF->Location()`
+
+Three sites replicate a `BRepAdaptor_Surface`/`BRepAdaptor_Curve(E, F)` lazy
+transform by hand as "local surface + `face.location()`". OCCT's `myTrsf` is the
+full `L` from `BRep_Tool::Surface(F, L)`, which is
+`F.Location() * TF->Location()` (`BRep_Tool.cxx:110-115`). The two differ whenever
+`TF->Location()` is not identity, and the ASCII BREP reader sets it straight from
+its location table (`brep_tools_shape_set/read_geometry.rs:435` calls
+`update_face_surface_at`, which stores `loc.predivided(F.Location())`), so this is
+reachable on `data/modeling/*.brep` rather than hypothetical.
+
+`BRepTool::face_absolute_location` (`brep_tool/world.rs`) now exposes that `L`, and
+`face_surface_world` is defined in terms of it so the two cannot drift. Used by
+`tshape_continuity.rs` (the `(surface, location)` Continuity key),
+`brep_lib_inner_tolerances.rs` (both `BRepAdaptor_Curve` replicas). The two pcurve
+representations that were reading `edge.location()` alone now use
+`edge_curve_with_location` / `edge_pcurve_reps_with_location`, which carry
+`cr->Location()` (`BRepLib.cxx:1894`: `L = Eloc * cr->Location()`, per
+representation), in `brep_lib_inner_tolerances.rs::center_curve` and
+`brep_lib_update_tolerances.rs`.
+
+Not fixed, deliberately: `GeomAdaptor_TransformedSurface::EvalD0`'s lazy-evaluate-
+then-transform ordering (`cxx:237-244`) has no port counterpart because the port's
+`face_surface_world` eagerly re-derives the primitive. Both orderings live inside
+the same OCCT class, so neither is the spec; only multiply-add order differs.
+
 Verified a no-op on the measured geometry, which is expected: the healing path is
 reached with identity locations on both flex models. Honda `read` and end4 `read`
 records are **byte-identical** to the pre-fix baseline
 (`Honda GX390 horizontal shaft.port.read.txt`, `end4.port.read.txt`), and the `l0`
-(10 records, 0 STRUCT / 0 REAL) and `occ` (16 records, 1 STRUCT = the parked
-`acs10 rt-iges`, 0 REAL) rungs are unchanged.
+(10 records, 0 STRUCT / 0 REAL), `l1` (8, 0/0), `l2` (12, 0/0), `brep` (24, 0/0)
+and `occ` (16 records, 1 STRUCT = the parked `acs10 rt-iges`, 0 REAL) rungs are
+unchanged.
 
 `BRepAdaptor_Surface` itself changed shape in 8.0: it now derives
 `GeomAdaptor_TransformedSurface` (`BRepAdaptor_Surface.hxx:49`) instead of depending

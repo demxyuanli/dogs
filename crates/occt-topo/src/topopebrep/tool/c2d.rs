@@ -244,8 +244,14 @@ fn fc2d_make2d(e: &TopoShape, f: &TopoShape, trim3d: bool) -> Option<C2dF> {
     let (f3d, l3d) = BRepTool::edge_parameters(&edge);
     let face = Face(f.clone());
     if let Some(c3d) = BRepTool::edge_curve_world(&edge) {
-        // `cxx:282-305`
-        let Some(surface) = BRepTool::face_surface(&face) else {
+        // `cxx:282-305`: `C1 = BRep_Tool::Curve(E, eloc, f3d, l3d)` then
+        // `C2 = C1->Transformed(eloc)` (`cxx:284-295`), i.e. the **world**
+        // curve, handed to `MakePCurveOnFace(F, C2, ...)`. That helper builds
+        // `BRepAdaptor_Surface BAS(F, false)` (`TopOpeBRepTool_CurveTool.cxx:1056`),
+        // whose `myTrsf` is `L` from `BRep_Tool::Surface(F, L)`
+        // (`BRepAdaptor_Surface.cxx:77-80`), so `ProjLib_ProjectedCurve` sees a
+        // **world** surface. Both sides must be world.
+        let Some(surface) = BRepTool::face_surface_world(&face) else {
             return None;
         };
         let bounds = BRepTool::uv_bounds(&face);

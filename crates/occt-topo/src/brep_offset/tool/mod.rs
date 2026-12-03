@@ -142,8 +142,12 @@ impl BRepOffsetTool {
         f1: &Face,
         f2: &Face,
     ) -> Option<(Orientation, Orientation)> {
-        let s1 = BRepTool::face_surface(f1)?;
-        let s2 = BRepTool::face_surface(f2)?;
+        // `cxx:495-496`: `S1 = BRep_Tool::Surface(F1)`, `S2 = ... (F2)`. Both are
+        // the **world** overload (`BRep_Tool.cxx:123-141`, `S->Transformed`),
+        // and `T1` below is world too (`cxx:516`), so the normals must be world
+        // or `Prod` below evaluates a different scalar.
+        let s1 = BRepTool::face_surface_world(f1)?;
+        let s2 = BRepTool::face_surface_world(f2)?;
         let (c1, _f1, _l1) = boptools_2d::curve_on_surface_range(e, f1)?;
         let (c2, _f2, _l2) = boptools_2d::curve_on_surface_range(e, f2)?;
         // `BRep_Tool::Curve(E, L, f, l)` with `L` applied: `:516` transforms

@@ -53,13 +53,21 @@ impl BRepTool {
         Some(Arc::from(geom.curve.transformed(&loc.transformation())))
     }
 
+    /// `BRep_Tool::Surface(F, L)`'s `L` (`BRep_Tool.cxx:113`):
+    /// `F.Location() * TF->Location()`. This is the `myTrsf` a
+    /// `BRepAdaptor_Surface(F)` carries, so a site that replicates the
+    /// adaptor's lazy transform must compose both parts; `f.0.location()` alone
+    /// omits `TF->Location()`, which the ASCII BREP reader sets from its
+    /// location table (`brep_tools_shape_set/read_geometry.rs:435`).
+    pub fn face_absolute_location(f: &Face) -> TopLocLocation {
+        f.0.location()
+            .multiplied(&GeometryRegistry::global().face_surface_location(&f.0))
+    }
+
     /// World-coordinate face surface: local surface transformed by
     /// `F.Location() * TF->Location()` (`BRep_Tool.cxx:123-133`).
     pub fn face_surface_world(f: &Face) -> Option<Arc<dyn Surface>> {
-        let abs = f
-            .0
-            .location()
-            .multiplied(&GeometryRegistry::global().face_surface_location(&f.0));
+        let abs = Self::face_absolute_location(f);
         let t = abs.transformation();
         Self::face_surface(f).map(|s| {
             if abs.is_identity() {

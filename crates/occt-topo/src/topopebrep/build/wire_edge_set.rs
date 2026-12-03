@@ -344,7 +344,10 @@ impl WireEdgeSet {
             return (GpPnt2d::new(0.0, 0.0), GpVec2d::from_xy(occt_core::gp::GpXY::new(0.0, 0.0)));
         };
         let (p3d, d3d) = ce.d1(par_e);
-        let Some(surface) = BRepTool::face_surface(&self.my_face) else {
+        // `cxx:428-434`: `S = BRep_Tool::Surface(F)` -- the **world** overload
+        // (`BRep_Tool.cxx:123-141`) -- and `d3dE` above is world too
+        // (`cxx:421-426`), so `d3dE.Dot(d1u)` needs world derivatives.
+        let Some(surface) = BRepTool::face_surface_world(&self.my_face) else {
             return (GpPnt2d::new(0.0, 0.0), GpVec2d::from_xy(occt_core::gp::GpXY::new(0.0, 0.0)));
         };
         let Some((u, vpar, _dist)) = fun_tool_proj_pon_f(&p3d, &self.my_face) else {

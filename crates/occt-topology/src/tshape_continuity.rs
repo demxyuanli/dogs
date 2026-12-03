@@ -4,9 +4,9 @@
 //!
 //! Matched by `(surface, location)` relative to the edge
 //! (`L.Predivided(E.Location())`), not by face shape ids. The public face-pair
-//! API resolves each face to its surface handle and shape location
-//! (`BRep_Tool::Surface(F, L)` ≈ face location; the port keeps no separate
-//! `BRep_TFace` location). A null surface handle is still a valid Continuity
+//! API resolves each face to its surface handle and absolute location
+//! (`BRep_Tool::Surface(F, L)`, `L = F.Location() * TF->Location()`
+//! `BRep_Tool.cxx:110-115`). A null surface handle is still a valid Continuity
 //! key — OCCT does not early-return when `Surface(F)` is null.
 //!
 //! Source: `BRep_Builder.cxx:1012-1043` (`Continuity`),
@@ -20,17 +20,18 @@ use std::sync::Arc;
 use occt_core::toploc::TopLocLocation;
 use occt_geom::Surface;
 
+use crate::brep_tool::BRepTool;
 use crate::shape::{Edge, Face};
 use crate::tgeometry::GeometryRegistry;
 use crate::tshape::{CurveOn2SurfacesRepr, EdgePcurves};
 
 /// Face surface + shape location used as the Continuity key
-/// (`BRep_Tool::Surface(F, L)`, `BRep_Tool.cxx:76-81`).
-/// `L` is always filled from the face location; the surface may be null.
+/// (`BRep_Tool::Surface(F, L)`, `BRep_Tool.cxx:110-115`).
+/// `L` is `F.Location() * TF->Location()`; the surface may be null.
 fn face_surface_location(face: &Face) -> (Option<Arc<dyn Surface>>, TopLocLocation) {
     (
         GeometryRegistry::global().face_surface(&face.0),
-        face.0.location().clone(),
+        BRepTool::face_absolute_location(face),
     )
 }
 

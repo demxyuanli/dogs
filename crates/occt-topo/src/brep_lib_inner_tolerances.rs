@@ -134,14 +134,19 @@ fn center_curve(edge: &TopoShape) -> Option<Center> {
     if let Some(curve) = BRepTool::edge_curve_world(&Edge(edge.clone())) {
         return Some(Center::Curve(curve));
     }
-    // No 3D curve: the first CurveOnSurface, located by `E.Location() * GC->Location`
-    // (`BRep_Tool.cxx:454-476`). The representation location is not stored.
-    let (surface, curve, first, last) =
-        GeometryRegistry::global().edge_pcurve_reps(edge).into_iter().next()?;
+    // No 3D curve: the first CurveOnSurface, located by
+    // `E.Location() * GC->Location()` (`BRep_Tool.cxx:492-512`). That absolute
+    // `L` is exactly `BRepAdaptor_Curve::Initialize(E)`'s `myTrsf`
+    // (`BRepAdaptor_Curve.cxx:110`), so the representation location must be
+    // composed in, not dropped.
+    let (surface, curve, first, last, gc_loc) = GeometryRegistry::global()
+        .edge_pcurve_reps_with_location(edge)
+        .into_iter()
+        .next()?;
     Some(Center::OnSurf(OnFace {
         curve,
         surface,
-        trsf: edge.location().transformation(),
+        trsf: edge.location().multiplied(&gc_loc).transformation(),
         first,
         last,
     }))
@@ -155,7 +160,10 @@ fn on_face(edge: &TopoShape, face: &TopoShape) -> Option<OnFace> {
     Some(OnFace {
         curve,
         surface,
-        trsf: face.location().transformation(),
+        // `BRepAdaptor_Curve::Initialize(E, F)` (`BRepAdaptor_Curve.cxx:121-134`):
+        // `myTrsf = L` from `BRep_Tool::Surface(F, L)`, i.e.
+        // `F.Location() * TF->Location()`, not `F.Location()` alone.
+        trsf: BRepTool::face_absolute_location(&Face(face.clone())).transformation(),
         first,
         last,
     })
