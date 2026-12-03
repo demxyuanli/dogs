@@ -2460,17 +2460,53 @@ The `u = 0` edge at `range = (-1.43437300056659001, 0.00240891583845901)`:
 | `PCURVE_DEV` max | `1.1363636363567296e-4` | `1.22178573439899962e-1` |
 | adjacent Line edge | `u = (0.000113636364 .. 1.0)` | `u = (0 .. 1.0)` |
 
-So the port projects the **whole** edge onto `u = 0` while OCCT keeps the far
-endpoint at `1/8800`; that is why the port's pcurve sits `0.122` from the 3D
-curve against OCCT's `1.136e-4`, and why the boundary-contour term
-`BRepGProp_Sinert` integrates between `u = 0` and `u = 0.000113636364` is worth
-the recorded `5.2e-4` area. The surface itself, the patch poles, the other three
-pcurves and every COUNT cell agree.
+**Corrected 2026-12-03: the port does not clamp the whole edge at `u = 0`.** The
+`IGES_TRACE` probe line on this edge reads
+
+```text
+TRACE getLine kind=Other n=45 cache_n=2 hit=false from_cache=true
+      curve=(18.1294537186065,-126.758446451391,-145.572176142577)
+           -(14.9993793431169,-120.563233803165,-157.85691167514)
+      probes=(0.0000,1.4344)(0.0000,0.0000)(0.0000,0.0000)(0.2559,-0.0024)
+```
+
+and `cxx:911-916` probes `thePoints2d(1)`, `(2)`, `(3)`, `(theNbPnt)`. Only indices
+`1` and `theNbPnt` are written before `approxPCurve` runs; `cxx:755-759` leaves the
+interior entries at `(0,0)`, so the two middle tuples are the **init sentinel, not
+projection answers**. The measurements are then: the `vmax` corner projects to
+`u = 0`, and the `vmin` corner projects to `u = 0.2559`.
+
+The `vmin` corner sits on the collapsed row, so `u = 0.2559` is an exact but
+wrongly chosen preimage; with it the 2D chord stops being the near-`u = 0` line and
+`getLine` bails on the flat arm
+(`TRACE getLineBail reason=flatdist i=1 first=7.270142e-27 dist1=3.444828e-2
+tol2=1.000e-4`). `isAnIsoparametric` then answers `true`
+
+```text
+TRACE getLineIso n=45 iso=1 typeU=1 par2d3d=0 p1iso=1 p2iso=1
+      v1=(0.000000000,1.434373001) v2=(0.000000000,-0.002408916)
+      t1=-0.002408916 t2=1.434373001 pout0=0.000000000 pout1=1.401718866
+      poutlast=0.000000000 nout=45
+```
+
+so `cxx:1364-1376` sets `p2d = (isoValue, tPar)` with `isoValue = 0` for **every**
+sample, taking only `v` from `pout` (`pout` itself is `cxx:1164-1168` zero-init, so
+the `0` entries are unfilled walks). That is the step that lifts the chord's
+`1.136e-4` error to `0.122`: one wrong foot at the collapsed corner, amplified
+three orders by the iso pin plus the 45-point fit.
+
+The surface itself, the patch poles, the other three pcurves and every COUNT cell
+agree, and the boundary-contour term `BRepGProp_Sinert` integrates between `u = 0`
+and `u = 0.000113636364` is worth the recorded `5.2e-4` area.
 
 Consequence: both cells stay in `pole-row-u-tie` and the previous wording
 ("`getLine`'s maxdist test lands under `0.01` for the port and over it for OCCT")
 is retracted - `getLine` accepted with a `7800x` margin, and on `FACE[238]` OCCT
-did not answer `u = 0` at all.
+did not answer `u = 0` at all. The `0.122`-sized `FACE[255]` consequence is one
+wrong foot at the collapsed corner and the same single defect seen on Honda
+`FACE[527]` (`u = 0.5814` vs OCCT `1.1364e-4`), end4 `FACE[275]`/`[276]`
+(`0.3128`) and the T0M/TDB pole families: the parked `extrema-row-grid` item, not
+a per-face threshold.
 
 ### An OCCT 8.0.1 oracle exists: 8.0.0 and 8.0.1 records are byte-identical
 

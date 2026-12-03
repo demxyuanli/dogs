@@ -181,6 +181,27 @@ pub(super) fn project_curve_on_surface_inner(
     let mut iso_out = IsoParamOut::new(n);
     let t_iso = std::time::Instant::now();
     let iso_param = is_an_isoparametric(surf, &pts3d, &t_vals, &mut iso_out);
+    if crate::debug_flags::iges_trace() {
+        // `cxx:1164-1168` zero-initialises `pout`, so an unset interior parameter
+        // and `isoValue == 0` both print as `0`. This line tells an iso-pinned
+        // sample apart from a real projection answer.
+        eprintln!(
+            "TRACE getLineIso n={} iso={} typeU={} par2d3d={} p1iso={} p2iso={} v1=({:.9},{:.9}) v2=({:.9},{:.9}) t1={:.9} t2={:.9} pout0={:.9} pout1={:.9} poutlast={:.9} nout={}",
+            n,
+            iso_param as u8,
+            iso_out.is_type_u as u8,
+            iso_out.iso_par2d3d as u8,
+            iso_out.p1_on_iso as u8,
+            iso_out.p2_on_iso as u8,
+            iso_out.value_p1.x(), iso_out.value_p1.y(),
+            iso_out.value_p2.x(), iso_out.value_p2.y(),
+            iso_out.t1, iso_out.t2,
+            iso_out.params_out.first().copied().unwrap_or(0.0),
+            iso_out.params_out.get(1).copied().unwrap_or(0.0),
+            iso_out.params_out.last().copied().unwrap_or(0.0),
+            iso_out.params_out.len(),
+        );
+    }
     if to {
         acc.iso_test = t_iso.elapsed().as_secs_f64();
     }
