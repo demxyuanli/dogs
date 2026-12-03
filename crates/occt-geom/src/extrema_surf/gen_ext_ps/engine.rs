@@ -3,9 +3,11 @@ use super::super::{ExtremaExtAlgo, ExtremaExtFlag};
 use super::func_ps_norm::ExtremaFuncPsNorm;
 use super::helpers::{correct_nb_samples, distinct_knots, fill_params};
 use super::point_params::{ExtremaElementType, ExtremaPOnSurfParams};
+use crate::geom_adaptor_surface::GeomAdaptorSurface;
 
 use occt_core::bnd::BndSphere;
 use occt_math::{MathFunctionSetRoot, MathVector};
+use std::rc::Rc;
 
 // Diagnostic only (`DOGS_GENPS_TIME`): splits the `Extrema_GenExtPS` budget
 // between the cached parametric grid, the distance/mesh scan and the Newton
@@ -85,6 +87,12 @@ pub struct ExtremaGenExtPs<'a> {
     f: ExtremaFuncPsNorm<'a>,
     /// myS (cxx:170).
     s: Option<&'a dyn Surface>,
+    /// `Adaptor3d_Surface&` as OCCT sees it. `Extrema_ExtPS` evaluates through
+    /// `mySurf.D0/D1/D2`, i.e. `GeomAdaptor_Surface::EvalD0/EvalD1/EvalD2`,
+    /// which routes a B-spline through `BSplSLib_Cache`
+    /// (`GeomAdaptor_Surface.cxx:1062-1073`, `:1186-1204`, `:1361-1391`).
+    /// `s` stays for the `GetType()`-style queries the solver arms need.
+    adaptor: Option<Rc<GeomAdaptorSurface<'a>>>,
     /// myFlag / myAlgo.
     flag: ExtremaExtFlag,
     algo: ExtremaExtAlgo,
@@ -127,6 +135,7 @@ impl<'a> ExtremaGenExtPs<'a> {
             tree_built: false,
             f: ExtremaFuncPsNorm::default(),
             s: None,
+            adaptor: None,
             flag: ExtremaExtFlag::MinMax,
             algo: ExtremaExtAlgo::Grad,
             u_params: None,
@@ -222,6 +231,12 @@ impl<'a> ExtremaGenExtPs<'a> {
         }
 
         self.f.initialize(s);
+        // `Extrema_ExtPS` hands its `Adaptor3d_Surface&` to both the grid and
+        // `Extrema_FuncPSNorm`; the port shares one `GeomAdaptor_Surface`
+        // between them so the `BSplSLib_Cache` state is the same object.
+        let adaptor = Rc::new(GeomAdaptorSurface::new(s));
+        self.adaptor = Some(adaptor.clone());
+        self.f.set_adaptor(adaptor);
 
         // cxx:315-317: mySphereUBTree.Nullify(); myUParams.Nullify();
         // myVParams.Nullify();
@@ -231,6 +246,18 @@ impl<'a> ExtremaGenExtPs<'a> {
         self.u_params = None;
         self.v_params = None;
         self.init = false;
+    }
+
+    /// `Adaptor3d_Surface::Value` as `Extrema_ExtPS` sees it: the
+    /// `GeomAdaptor_Surface::EvalD0` dispatch, not the raw `Geom_Surface::D0`.
+    fn d0_at(&self, u: f64, v: f64) -> GpPnt {
+        match self.adaptor.as_ref() {
+            Some(a) => a.value(u, v),
+            None => self
+                .s
+                .expect("Extrema_GenExtPS: surface not set")
+                .d0(u, v),
+        }
     }
 
     /// Extrema_GenExtPS::GetGridPoints (cxx:371-454).
@@ -306,7 +333,6 @@ impl<'a> ExtremaGenExtPs<'a> {
         point: &GpPnt,
         diff_tol: f64,
     ) -> ExtremaPOnSurfParams {
-        let s = self.s.expect("Extrema_GenExtPS: surface not set");
         let sqr_dist01 = param0.value().square_distance(&param1.value());
 
         if sqr_dist01 <= diff_tol {
@@ -334,7 +360,8 @@ impl<'a> ExtremaGenExtPs<'a> {
         } else {
             v_par += ratio * (av1 - av0);
         }
-        self.grid_param.set_parameters(u_par, v_par, s.d0(u_par, v_par));
+        let p_edge = self.d0_at(u_par, v_par);
+        self.grid_param.set_parameters(u_par, v_par, p_edge);
         let (i0, j0) = param0.indices();
         self.grid_param.set_element_type(if is_u_edge {
             ExtremaElementType::UIsoEdge
@@ -405,7 +432,7 @@ impl<'a> ExtremaGenExtPs<'a> {
             let v_params = self.v_params.clone().expect("v params");
             for no_u in 1..=self.usample as usize {
                 for no_v in 1..=self.vsample as usize {
-                    let p1 = s.d0(u_params[no_u - 1], v_params[no_v - 1]);
+                    let p1 = self.d0_at(u_params[no_u - 1], v_params[no_v - 1]);
                     let mut param =
                         ExtremaPOnSurfParams::new(u_params[no_u - 1], v_params[no_v - 1], p1);
                     param.set_element_type(ExtremaElementType::Node);
@@ -528,8 +555,8 @@ impl<'a> ExtremaGenExtPs<'a> {
                         let (_bu1, bv1) = ve1.parameter();
                         let v_par = 0.5 * (bv0 + bv1);
 
-                        let mut param =
-                            ExtremaPOnSurfParams::new(u_par, v_par, s.d0(u_par, v_par));
+                        let p_face = self.d0_at(u_par, v_par);
+                        let mut param = ExtremaPOnSurfParams::new(u_par, v_par, p_face);
                         param.set_element_type(ExtremaElementType::Face);
                         param.set_sqr_distance(point.square_distance(&param.value()));
                         param.set_indices(no_u as i32, no_v as i32);
@@ -625,7 +652,7 @@ impl<'a> ExtremaGenExtPs<'a> {
         let v_params = self.v_params.clone().unwrap();
         for no_u in 1..=self.usample as usize {
             for no_v in 1..=self.vsample as usize {
-                let p1 = s.d0(u_params[no_u - 1], v_params[no_v - 1]);
+                let p1 = self.d0_at(u_params[no_u - 1], v_params[no_v - 1]);
                 // Bnd_Sphere(aP1.XYZ(), 0, NoU, NoV) (cxx:924).
                 self.sphere_array.push(BndSphere::from_center_radius(p1, 0.0));
                 self.sphere_uv.push((no_u as i32, no_v as i32));
@@ -813,8 +840,8 @@ impl<'a> ExtremaGenExtPs<'a> {
                 let (nu, nv) = self.sphere_uv[idx];
                 let u = self.u_params.as_ref().unwrap()[(nu - 1) as usize];
                 let v = self.v_params.as_ref().unwrap()[(nv - 1) as usize];
-                let s = self.s.expect("Extrema_GenExtPS: surface not set");
-                let mut params = ExtremaPOnSurfParams::new(u, v, s.d0(u, v));
+                let p0 = self.d0_at(u, v);
+                let mut params = ExtremaPOnSurfParams::new(u, v, p0);
                 params.set_sqr_distance(p.square_distance(&params.value()));
                 params.set_indices(nu, nv);
                 if gdbg {
@@ -858,8 +885,8 @@ impl<'a> ExtremaGenExtPs<'a> {
                 let (nu, nv) = self.sphere_uv[idx];
                 let u = self.u_params.as_ref().unwrap()[(nu - 1) as usize];
                 let v = self.v_params.as_ref().unwrap()[(nv - 1) as usize];
-                let s = self.s.expect("Extrema_GenExtPS: surface not set");
-                let mut params = ExtremaPOnSurfParams::new(u, v, s.d0(u, v));
+                let p0 = self.d0_at(u, v);
+                let mut params = ExtremaPOnSurfParams::new(u, v, p0);
                 params.set_sqr_distance(p.square_distance(&params.value()));
                 params.set_indices(nu, nv);
                 self.find_solution(p, &params);

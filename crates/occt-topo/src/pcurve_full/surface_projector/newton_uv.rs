@@ -441,8 +441,14 @@ pub(crate) fn surface_newton(
     let tol2 = tol * tol;
     let mut u = p2d_prev.x();
     let mut v = p2d_prev.y();
+    // `cxx:1088` `SurfAdapt.D2(...)` and `cxx:1098` `SurfAdapt.Value(...)`: every
+    // evaluation in this Newton goes through the adaptor, i.e. `LocalD2` on a
+    // bound and `BSplSLib_Cache` otherwise. The raw `Geom_Surface::D2` the port
+    // used here agreed only to the last ulps, which is exactly the magnitude that
+    // decides a collapsed pole row.
+    let adapt = occt_geom::geom_adaptor_surface::GeomAdaptorSurface::new(s);
     // `cxx:1082` `rsfirst = P3D.XYZ() - Value(U, V).XYZ()`
-    let rs_first = GpVec::from_pnts(&s.value(u, v), p3d);
+    let rs_first = GpVec::from_pnts(&adapt.value(u, v), p3d);
     let nvdbg = crate::debug_flags::zz_vou_hit(p3d.x(), p3d.y(), p3d.z());
     if nvdbg {
         eprintln!(
@@ -452,7 +458,7 @@ pub(crate) fn surface_newton(
     }
     for it in 0..25 {
         // `cxx:1088` `SurfAdapt.D2(U, V, pnt, ru, rv, ruu, rvv, ruv)`.
-        let (_, ru, rv, ruu, rvv, ruv) = s.d2(u, v);
+        let (_, ru, rv, ruu, rvv, ruv) = adapt.d2(u, v);
         // `cxx:1090-1096`.
         let ru2 = ru.dot(&ru);
         let rv2 = rv.dot(&rv);
@@ -469,7 +475,7 @@ pub(crate) fn surface_newton(
         // returned. For a B-spline the `D2` point comes from the Bohm pass, so
         // the two differ in the last bits; reusing it here shifts every Newton
         // step and drifts the p-curve samples near a singular pole.
-        let rs = GpVec::from_pnts(&s.value(u, v), p3d);
+        let rs = GpVec::from_pnts(&adapt.value(u, v), p3d);
         let r_suu = rs.dot(&ruu);
         let r_svv = rs.dot(&rvv);
         let r_suv = rs.dot(&ruv);

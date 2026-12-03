@@ -816,6 +816,30 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
             }
             let (nbu, nbv) = ex.sample_counts();
             let (du_deg, dv_deg) = ex.iso_degenerate();
+            // `IsoIsDeg(theS, myvinf, GeomAbs_IsoV, 0., 1e-9)` (`Extrema_ExtPS.cxx:248`):
+            // the u-derivative maximum along the `v = myvinf` row. A collapsed
+            // pole row must report ~0 here, so a non-zero value is what keeps the
+            // port on the 44x44 grid while OCCT switches to 300 rows.
+            {
+                let (u1, u2) = (uf, ul);
+                let step = (u2 - u1) / 10.0;
+                let mut umax = 0.0f64;
+                let mut vmax = 0.0f64;
+                let mut t = u1;
+                while t <= u2 {
+                    let (_, d1u, _) = s.d1(t, vf - dv);
+                    umax = umax.max(d1u.magnitude());
+                    t += step;
+                }
+                let mut t = vf;
+                let step = (vl - vf) / 10.0;
+                while t <= vl {
+                    let (_, _, d1v) = s.d1(uf - du, t);
+                    vmax = vmax.max(d1v.magnitude());
+                    t += step;
+                }
+                println!("  PTUV isodeg d1u_max_vrow={umax:.17e} d1v_max_urow={vmax:.17e}");
+            }
             println!(
                 "  PTUV nb_u={nbu} nb_v={nbv} iso_deg=({du_deg},{dv_deg}) nbext={}",
                 ex.nb_ext()
@@ -842,9 +866,55 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                     at_uv.z()
                 );
             }
+            // `ShapeAnalysis_Surface::ValueOfUV`'s own final answer and `myGap`
+            // (`cxx:1454-1471`). The Extrema list above is only its input: the
+            // Newton polish (`cxx:1387-1404`), the `possLockal` D1 test
+            // (`cxx:1405-1424`) and the `UVFromIso` override (`cxx:1426-1444`)
+            // can all replace the selected foot, so a stored pcurve endpoint that
+            // is not in the list cannot be attributed without this line.
+            {
+                let (fuv, fgap) =
+                    occt_topo::pcurve_full::surface_value_of_uv_with_gap(s.as_ref(), &p, preci);
+                println!(
+                    "  PTUV VALUEOFUV uv=({:.17},{:.17}) gap={:.17e}",
+                    fuv.x(),
+                    fuv.y(),
+                    fgap
+                );
+                // `PORT_UVAT="u1,v1;u2,v2"`: evaluate the surface at those exact
+                // parameters and report the squared distance to `p`. Used to
+                // separate "the two sides evaluate the surface differently" from
+                // "the two sides converge to different feet" on a degenerate row,
+                // where the stored `SquareDistance` (`Extrema_FuncPSNorm.cxx:139-165`)
+                // differs by ~1e-25 and cannot be compared across sides otherwise.
+                if let Ok(spec) = std::env::var("PORT_UVAT") {
+                    for part in spec.split(';').filter(|t| !t.trim().is_empty()) {
+                        let mut it = part.split(',');
+                        let (Some(u), Some(v)) = (it.next(), it.next()) else {
+                            continue;
+                        };
+                        let (Ok(u), Ok(v)) = (u.trim().parse::<f64>(), v.trim().parse::<f64>())
+                        else {
+                            continue;
+                        };
+                        // `Extrema_FuncPSNorm::Values` (`cxx:117`) evaluates through
+                        // `myS->D2`, i.e. the `GeomAdaptor_Surface`, so the stored
+                        // `SquareDistance` must be reproduced through the adaptor and
+                        // not the raw `Geom_Surface` (they differ once a side bound is
+                        // active).
+                        let adapt = occt_geom::geom_adaptor_surface::GeomAdaptorSurface::new(s.as_ref());
+                        let q = adapt.value(u, v);
+                        println!(
+                            "  PTUV UVAT uv=({u:.17},{v:.17}) sq={:.17e} q=({:.17},{:.17},{:.17})",
+                            q.square_distance(&p),
+                            q.x(),
+                            q.y(),
+                            q.z()
+                        );
+                    }
+                }
+            }
             if std::env::var("PORT_UV").is_ok() {
-                // Which `ValueOfUV` arm this surface takes, and what the
-                // analytic torus arm would answer.
                 let kind = occt_geom::surface_kind::classify_surface_kind(s.as_ref());
                 println!(
                     "  PORTUV kind={kind:?} trimmed={} torus={} pln={} cyl={} cone={} sph={}",
@@ -933,6 +1003,40 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                             ruv.x(),
                             ruv.y(),
                             ruv.z()
+                        );
+                        // The adaptor path the probe's `aAdapt.D2` takes
+                        // (`GeomAdaptor_Surface.cxx:1266-1391`): `LocalD2` on a
+                        // side, `BSplSLib_Cache` otherwise. Printing it next to
+                        // the raw `Geom_Surface::D2` above separates a cache
+                        // arithmetic difference from a wrong evaluation.
+                        let ad = occt_geom::geom_adaptor_surface::GeomAdaptorSurface::new(s.as_ref());
+                        let (aq, au, av, auu, avv, auv) = ad.d2(u, v);
+                        println!(
+                            "  ad0=({:.17e},{:.17e},{:.17e})",
+                            aq.x(),
+                            aq.y(),
+                            aq.z()
+                        );
+                        println!(
+                            "  ad1u=({:.17e},{:.17e},{:.17e}) ad1v=({:.17e},{:.17e},{:.17e})",
+                            au.x(),
+                            au.y(),
+                            au.z(),
+                            av.x(),
+                            av.y(),
+                            av.z()
+                        );
+                        println!(
+                            "  ad2uu=({:.17e},{:.17e},{:.17e}) ad2vv=({:.17e},{:.17e},{:.17e}) ad2uv=({:.17e},{:.17e},{:.17e})",
+                            auu.x(),
+                            auu.y(),
+                            auu.z(),
+                            avv.x(),
+                            avv.y(),
+                            avv.z(),
+                            auv.x(),
+                            auv.y(),
+                            auv.z()
                         );
                     }
                 }

@@ -69,6 +69,7 @@ pub use offset_surface::GeomOffsetSurface;
 pub mod rectangular_trimmed;
 pub use rectangular_trimmed::GeomRectangularTrimmedSurface;
 pub mod geom_adaptor_local;
+pub mod geom_adaptor_surface;
 pub mod geom_adaptor_transformed_curve;
 pub mod geom_adaptor_transformed_surface;
 pub use geom_adaptor_transformed_curve::GeomAdaptorTransformedCurve;

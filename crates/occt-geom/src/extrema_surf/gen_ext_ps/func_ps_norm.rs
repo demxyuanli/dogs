@@ -31,6 +31,10 @@ pub struct ExtremaFuncPsNorm<'a> {
     p: GpPnt,
     /// myS.
     s: Option<&'a dyn Surface>,
+    /// `Adaptor3d_Surface&` — the same `GeomAdaptor_Surface` the grid uses, so
+    /// `D1`/`D2` here are `GeomAdaptor_Surface::EvalD1/EvalD2`
+    /// (`GeomAdaptor_Surface.cxx:1186-1204`, `:1361-1391`).
+    adaptor: Option<std::rc::Rc<crate::geom_adaptor_surface::GeomAdaptorSurface<'a>>>,
     /// myU / myV (cxx:89-90, cxx:118-119).
     u: f64,
     v: f64,
@@ -51,6 +55,7 @@ impl<'a> Default for ExtremaFuncPsNorm<'a> {
         ExtremaFuncPsNorm {
             p: GpPnt::zero(),
             s: None,
+            adaptor: None,
             u: 0.0,
             v: 0.0,
             ps: GpPnt::zero(),
@@ -68,6 +73,7 @@ impl<'a> ExtremaFuncPsNorm<'a> {
         ExtremaFuncPsNorm {
             p,
             s: Some(s),
+            adaptor: None,
             u: 0.0,
             v: 0.0,
             ps: GpPnt::zero(),
@@ -81,9 +87,51 @@ impl<'a> ExtremaFuncPsNorm<'a> {
     /// Extrema_FuncPSNorm::Initialize(S) (Extrema_FuncPSNorm.cxx:47-53).
     pub fn initialize(&mut self, s: &'a dyn Surface) {
         self.s = Some(s);
+        self.adaptor = None;
         self.s_init = true;
         self.point.clear();
         self.sq_dist.clear();
+    }
+
+    /// Installs the shared `Adaptor3d_Surface&`.
+    pub fn set_adaptor(
+        &mut self,
+        adaptor: std::rc::Rc<crate::geom_adaptor_surface::GeomAdaptorSurface<'a>>,
+    ) {
+        self.adaptor = Some(adaptor);
+    }
+
+    /// `mySurf.D1` (the adaptor form).
+    fn eval_d1(&self, u: f64, v: f64) -> (GpPnt, occt_core::gp::GpVec, occt_core::gp::GpVec) {
+        match self.adaptor.as_ref() {
+            Some(a) => a.d1(u, v),
+            None => self
+                .s
+                .expect("Extrema_FuncPSNorm: surface not set")
+                .d1(u, v),
+        }
+    }
+
+    /// `mySurf.D2` (the adaptor form).
+    fn eval_d2(
+        &self,
+        u: f64,
+        v: f64,
+    ) -> (
+        GpPnt,
+        occt_core::gp::GpVec,
+        occt_core::gp::GpVec,
+        occt_core::gp::GpVec,
+        occt_core::gp::GpVec,
+        occt_core::gp::GpVec,
+    ) {
+        match self.adaptor.as_ref() {
+            Some(a) => a.d2(u, v),
+            None => self
+                .s
+                .expect("Extrema_FuncPSNorm: surface not set")
+                .d2(u, v),
+        }
     }
 
     /// Extrema_FuncPSNorm::SetPoint(P) (Extrema_FuncPSNorm.cxx:57-63).
@@ -127,15 +175,15 @@ impl<'a> MathFunctionSetWithDerivatives for ExtremaFuncPsNorm<'a> {
     /// same failure as false (the solver's "no value" answer) because the trait
     /// has no exception channel.
     fn value(&mut self, uv: &MathVector, f: &mut MathVector) -> bool {
-        let Some(s) = self.s else {
-            return false;
-        };
         if !self.p_init || !self.s_init {
+            return false;
+        }
+        if self.s.is_none() {
             return false;
         }
         self.u = uv.value(1);
         self.v = uv.value(2);
-        let (ps, dus, dvs) = s.d1(self.u, self.v);
+        let (ps, dus, dvs) = self.eval_d1(self.u, self.v);
         self.ps = ps;
         let pps = GpVec::from_pnts(&self.p, &ps);
         f.set_value(1, pps.dot(&dus));
@@ -151,15 +199,15 @@ impl<'a> MathFunctionSetWithDerivatives for ExtremaFuncPsNorm<'a> {
 
     /// Extrema_FuncPSNorm::Values(UV, F, Df) (Extrema_FuncPSNorm.cxx:112-135).
     fn values(&mut self, uv: &MathVector, f: &mut MathVector, d: &mut MathMatrix) -> bool {
-        let Some(s) = self.s else {
-            return false;
-        };
         if !self.p_init || !self.s_init {
+            return false;
+        }
+        if self.s.is_none() {
             return false;
         }
         self.u = uv.value(1);
         self.v = uv.value(2);
-        let (ps, dus, dvs, duus, dvvs, duvs) = s.d2(self.u, self.v);
+        let (ps, dus, dvs, duus, dvvs, duvs) = self.eval_d2(self.u, self.v);
         self.ps = ps;
         if let Some(t) = uvdbg_target() {
             if (self.u - t.0).abs() < 1.0e-14 && (self.v - t.1).abs() < 1.0e-14 {
