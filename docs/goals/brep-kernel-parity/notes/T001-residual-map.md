@@ -2185,6 +2185,62 @@ deviation and not version skew. The mechanism described above (shared corner UV,
 `getLine` bail, C2-interpolated pcurve bow) is still the correct causal chain; only
 the "not our bug" conclusion is withdrawn.
 
+### Measured (`extrema-row-grid`): the pole-row enumeration is identical; the winner is a last-bit tie
+
+The open question after the corrections above was whether the port's
+`Extrema_GenExtPS` grid *enumerates* a different set of feet on a degenerate pole
+row (`pole-extrema-grid` / `extrema-row-grid`). It does not. The enumeration was
+compared foot by foot on the `T0M` pole-row family (`occ` face 53, area
+`0.320844116239`, the same face the diff report calls `FACE[51]`), at the window
+`ShapeAnalysis_Surface::ValueOfUV` really uses, i.e.
+`du = min(myUDelt, UResolution(preci))` - **not** the `min(0.05, UResolution)`
+window `zz_extps` prints by default.
+
+Reproduce (both sides, same 3D corner, `preci = 0.01`):
+
+```text
+zz_extps801.exe data/occ/T0M.stp 0.32084 0.32085 1.01474384e-11 -199.55844 29.1110454 0.01 \
+   9.56903134461909591e-15 0.00409583208457614534
+record_dump.exe data/occ/T0M.stp \
+   --faceuv -0.1500001 -199.5584404 28.5132646 0.1500001 -198.1717536 29.2258301 \
+   --ptuv 1.01474384e-11 -199.55844 29.1110454 0.01 9.56903134461909591e-15 0.00409583208457614534
+```
+
+| foot | OCCT 8.0.1 | port |
+|---|---|---|
+| 1 | `u = 0.0001136363636372227`, `v = -1.5707960778963073`, `sqdist = 4.035353244e-15` | `u = 0.00011363636363722`, `v = -1.57079607789629883`, `d = 6.35244310365804499e-8` |
+| 2 | `u = 0.99988636363636296`, `v = -1.5707960778963181`, `sqdist = 4.035352790e-15` | `u = 0.99988636363636296`, `v = -1.57079607789629949`, `d = 6.35244309778155804e-8` |
+| winner | 2 (foot 2 is strictly closer) | 2 (foot 2 is strictly closer) |
+
+`nbext = 2` on both sides, the two `u` values are the grid ends
+`1/8800` and `1 - 1/8800` of the `44`-sample grid that
+`Extrema_GenExtPS::BuildGrid` lays over `[uf-du, ul+du]`, and the strict
+`dist2Min > dist2` scan (`ShapeAnalysis_Surface.cxx:1359-1371`) picks the same one.
+So on `T0M` the extrema layer is already aligned and the `3.5e-4` area deltas of
+`FACE[45]`/`[50]`/`[51]`/`[54]` are **not** an extrema-grid defect - they are the
+`getLine` accept/reject `pole-row-u-tie` already registered.
+
+That same measurement also exposes why the family cannot be closed by a branch fix.
+On `occ` face 77 (`FACE[54]`, area `0.320850081250`) the two feet sit at
+`u = 1.1e-4` and `u = 0.99989`, i.e. the two ends of one degenerate row, and their
+3D positions differ by only `5.6e-8` - inside the face's `1e-7` tolerance. Measured
+squared distances:
+
+| side | foot 1 | foot 2 | winner |
+|---|---|---|---|
+| port | `d = 8.83881222918564678e-8` | `d = 8.83881266148170690e-8` | 1 |
+| OCCT 8.0.1 `ValueOfUV` | - | - | `u = 0.99988636363633576`, i.e. 2 |
+
+The two feet are equidistant to ~`1e-15` in squared distance, so the verdict flips
+on last-bit differences in the surface evaluation and in the trimmed U range (port
+`U = [3.287e-13, 0.99999999999997213]`, OCCT `[0, 1]`; the port's pole rows also
+coincide bit-exactly where OCCT's differ by `1.3e-14`, which is what makes
+`myUDelt` read `0` instead of `9.57e-15`). Reproducing OCCT's pick therefore needs
+bit-identical pole data, not another `Extrema` branch - and the graded consequence
+of the flip is a `u` jump from `1.1e-4` to `1.0`, which is the whole `3.5e-4` area
+delta. This is a tie among near-exact minimizers resolved by floating-point noise,
+so it stays parked with `pole-row-u-tie`; do not add a tie-break predicate.
+
 ### An OCCT 8.0.1 oracle exists: 8.0.0 and 8.0.1 records are byte-identical
 
 Every parity cell in this document was measured with `specs/occt_probe`, which linked
