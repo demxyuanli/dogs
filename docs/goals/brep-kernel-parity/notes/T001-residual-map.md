@@ -2297,36 +2297,52 @@ point, so the 2D chord becomes the full patch diagonal, `getLine`'s normal test 
 fails (`TRACE getLineBail reason=normal i=1 dist=8.673e-2`), and `Perform`'s tail
 stores the interpolant (`cxx:769-771`).
 
-Both sides enumerate exactly the same two feet and both apply OCCT's rule
-(`ShapeAnalysis_Surface.cxx:1359-1371`, `dist2Min > dist2`, so the first foot wins a
-tie). The winner flips because the two residuals are ordered oppositely:
+Both sides enumerate exactly the same two feet, at the same `u` to the last digit, and
+both apply OCCT's rule (`ShapeAnalysis_Surface.cxx:1359-1371`, strict `dist2Min >
+dist2`, so the first of an exact tie wins). The surface evaluation is bit-identical
+too: for the same `(u, v)` OCCT and the port both return `11.72998319795100564` (and
+`11.729983197951` at the foot that lands on `P`). The winner still flips, because the
+Newton stops at a `v` a few ulps apart and the residual is a *linear extrapolation in
+`v`* just below the degenerate row:
 
-| foot | OCCT 8.0.1 `sqdist` | port `d2` |
-|---|---|---|
-| 1: `u = 1.1364e-4` | `2.342547880e-20` | `2.839899259e-29` |
-| 2: `u = 1 - 1.1364e-4` | `4.557889072e-20` | `0.0` (exact) |
-| winner | 1 (strictly closer) | 2 (strictly closer) |
+| foot | OCCT 8.0.1 `v` | OCCT `sqdist` | port `v` | port `d2` |
+|---|---|---|---|---|
+| 1: `u = 1.1364e-4` | `-0.10044856909972703` | `0.0` (exact) | `-0.100448569099727228` | `2.839899259e-29` |
+| 2: `u = 1 - 1.1364e-4` | `-0.10044856909972702` | `3.155443621e-30` | `-0.100448569099727089` | `0.0` (exact) |
+| winner | | 1 -> `u = 1.1364e-4` | | 2 -> `u = 0.999886` |
 
-Reproduce: `zz_extps801.exe data/occ/T0M.stp 3.0745 3.0746 11.729983198 -121.708291
--189.840531 0.01 0 1.350142562e-4` versus
-`record_dump.exe data/occ/T0M.stp --faceuv -0.1500001 -228.7840474 18.0258778 ... --ptuv 11.729983198 -121.708291 -189.840531 0.01 0 1.350142562e-4`.
+The residual is `|S(u,v) - P|` where `S(u,v)` for `v` at/below `vmin` is a clamped-span
+extrapolation, so `O(|Sv| * (v - vmin))`: a `2e-16` difference in the converged `v`
+swings it between `0` and `3e-30`. Every one of these numbers is a legal exact
+preimage of the same point, so `dist2Min > dist2` is deciding a tie between two
+rounding residues, not between two projection branches.
 
-`P` is a corner pole, so `S(u, vmin) == P` exactly for the whole row: the system
-`grad = 0` is rank deficient and the entire line `v = vmin` is a continuum of exact
-roots with distance `0`. Both solvers are therefore legal; they simply stop at
-different points of that valley, `1.2e-10` from it (OCCT) and `5e-15` from it (port).
-Whether that matters is decided only by the sub-`1e-14` residue of the *other* foot
-(`3.2e-15` vs `8.2e-17` off the row). The port shows the same arbitrariness directly:
-the same 3D point, projected twice by the same surface, answers `0.99988636363636374`
-when the seed residual is exactly `0` and `0.00011363636363649` when it is
-`1.197553963e-25` (`ZZ_VOU`) - a `1e-25` change flipping the answer between the two
-ends of the seam.
+Reproduce (all arguments at full precision; a rounded input produces spurious
+residuals - see the retraction below):
+`zz_extps801.exe data/occ/T0M.stp 3.0745 3.0746 11.72998319795100031 -121.70829072396800541 -189.84053145978899124 0.01 0 1.3501425623485138e-4`
+versus `record_dump.exe data/occ/T0M.stp --faceuv <box> --ptuv 11.72998319795100031 -121.70829072396800541 -189.84053145978899124 0.01 0 1.3501425623485138e-4`.
 
-A `preci` sweep on the twinned `T0M` face makes the same point from the OCCT side:
-one fixed 3D point on the collapsed row answers `u = 0.999886` at `preci = 1e-2`,
-`u = 0.476714` at `1e-5`, and `u = 1.0000001` at `1e-7`, because `preci` moves
-`UResolution` and hence the window and its 44 grid nodes. Every one of those is an
-exact preimage, so this function has no stable answer on a degenerate row.
+An `FSRDBG` run of the port's `math_FunctionSetRoot` on this foot shows the same
+degeneracy from the inside: `df = [[5.3e-27, -2.08e-12], [-2.08e-12, 9.98e+02]]`, so
+row 1 of the Jacobian is singular to 15 digits, `math_Gauss(DF, 1e-9)` rejects it
+(`big <= TINY`) and `SearchDirection` falls to `math_SVD(..., 1e-6)` on both sides.
+The stopping iterate then sits on the flat valley `v = vmin` where every `u` is an
+exact root.
+
+Two superseded measurements are retracted. An earlier probe run passed the point as
+`11.729983198 / -121.708291 / -189.840531` (9 decimals) and handed `dv` as
+`1.350142562e-4` (10 significant digits); both are truncations of
+`11.72998319795100031 / -121.70829072396800541 / -189.84053145978899124` and
+`1.3501425623485138e-4`. That run reported `sqdist = 2.34e-20 / 4.56e-20` and made
+OCCT's `ValueOfUV` look inconsistent with its own `Extrema_ExtPS`. With the exact
+inputs OCCT is fully self-consistent: `Extrema_ExtPS` picks foot 1 and `ValueOfUV`
+returns foot 1's `u = 1.1363636363649207e-4` bit-for-bit. The 9-digit point, not a
+version or algorithm difference, produced the `1.5e-10` residue. `GeomAdaptor_Surface::UResolution`/`VResolution`
+were checked for the same class of error: `Geom_BSplineSurface::Resolution` computes
+`Tolerance3D * myMaxDerivInv` (`Geom_BSplineSurface_1.cxx:2197-2221`) while the port
+divides (`bspline_surface/surface.rs:319-338`), but for this face
+`tol / maxderiv == tol * (1 / maxderiv)` exactly, so the formula difference is not
+exercised here and was not changed.
 
 Consequence for the family: closing these cells requires reproducing
 `math_FunctionSetRoot`'s iteration-for-iteration stop on a *singular* Jacobian
