@@ -1395,6 +1395,33 @@ sides, so the face population is the same and no pair is missing on either
 side. The deltas are `1.4e-16` and `4.8e-17` absolute (`2.3e-13` and `8e-14`
 relative), i.e. the same sliver, not an equivalent piece.
 
+A whole-model check removes the remaining doubt about a hidden extra or missing
+face. Sorting all `1778` per-face areas on each side and pairing by rank, the
+two multisets agree to `1e-5` relative on `1769` of `1778` faces; the `9`
+outliers are all `BSpline` and are exactly the cells already booked in
+`T0M.read.diff.txt`:
+
+| rank-paired OCCT / port | rel |
+|---|---|
+| `0.3208412721588562` / `0.32119304363042117` | `1.07e-3` |
+| `0.32084009257000023` / `0.3204927846048394` | `1.08e-3` |
+| `0.32085008124980213` / `0.3211984252509329` | `1.07e-3` |
+| `0.320846571026194` / `0.3208991623164547` | `1.64e-4` |
+| `0.32089916231645527` / `0.32084571051811517` | `9.33e-4` |
+| `1.767804506512608` / `1.7677348582692223` | `3.94e-5` |
+| `3.0745853596787986` / `3.0747010188413872` | `3.76e-5` |
+| `5.275958248695308` / `5.275734760213078` | `4.24e-5` |
+| `57.16971606205799` / `57.172227835488385` | `4.39e-5` |
+
+The rank pairing also *mispairs* the four `pole-row-u-tie` faces, because their
+`3.5e-4` area flips swap them with their neighbours by rank (the raw-index cells
+are `FACE[45]/[50]/[51]/[54]`, where the port is `+3.5e-4` on two and `-3.5e-4`
+on the other two). That is why the sort shows pairs like
+`0.32089916 / 0.32084571` - a cross-pairing, not a new face. Total area is
+conserved to `2.3e-6` relative (`192889.378292371` vs `192889.38062147`), and the
+`T0M` area family has `12` faces on both sides with the same multiset of
+distinct values, so no sliver is missing and none is invented.
+
 Consequences: `t0m-sliver-faces` is closed and must not be re-opened. Nothing
 in `ShapeFix_ComposeShell` / `SplitByGrid` is missing for this model, and there
 is no face-count residual to chase. The only `T0M` residue is the already
