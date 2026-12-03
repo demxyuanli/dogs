@@ -70,7 +70,7 @@ assembly-level writer fixes:
 | `l2` | Offset, screw, Shape, Shape-1, Shape-2, linkrods | 42 | 0 | 0 | 9 THRESH, 3 TINY |
 | `iges` | hammer, bearing | 14 | 0 | 0 | 7 THRESH |
 | `brep` | 12 `data/modeling/prim-*` seeds | 84 | 0 | 0 | 4 THRESH |
-| `occ` | a3n00, acs10, ATU01038, bottom, motoc, T0M, TDB, top | 56 | 2 | 4 | `T0M` `read` `FACE[44]/[46]/[47]/[53]` area (unregistered `pole-row-u-tie` twins, see the correction in the `SurfaceNewton` section); everything else `T0M` (35 cells) and `TDB` (9 cells) KNIFE-only; 32 THRESH, 3 TINY; `acs10` carries 5 REAL cells under its STRUCT |
+| `occ` | a3n00, acs10, ATU01038, bottom, motoc, T0M, TDB, top | 56 | 2 | 7 | 4 `read` + 3 write-mode records, all the `T0M` `FACE[44]/[46]/[47]/[52 or 53]` strip family at `OCCT +/- 3.5e-4` (one contour sliver, audited 2026-12-04); everything else `T0M`/`TDB` KNIFE- or THRESH-only; `acs10` carries 5 REAL cells under its STRUCT |
 
 `flex` is the last rung and the only one with `REAL` cells **inside a registered
 family**; its per-mode table is the next section. Ladder totals: **39 models x 7
@@ -91,7 +91,7 @@ and the rung table may be quoted from either date.
 | band | cells | meaning |
 |---|---|---|
 | `STRUCT` | 4 | 2 `acs10` (OCCT IGES reader defect, below) + 2 Honda `COUNTS.V` |
-| `REAL` | 4 | all Honda `flex` (table below); plus 4 `occ` `T0M` `read` area cells that are unregistered at HEAD and counted separately below |
+| `REAL` | 11 | 4 Honda `flex` + 7 `occ` `T0M` strip cells (one contour sliver, sign from a last-bit tie) |
 
 The two `occ` `STRUCT` records are both `acs10` `rt-iges` / `x-iges`, three fields
 each (`VALID 0/1`, `COUNTS.E 3764/3763`, `FACE[0] edges 5/4`), plus the five cells
@@ -3095,6 +3095,59 @@ implementing OCCT's raw `BSplCLib::Eval` ordering as a *distinct* second evaluat
 (follow-up 2 above), not the cache. The cache code stays because it is the faithful
 dispatch and it is what `geom_bnd_lib/surface3d.rs` already needed, but it is
 explicitly **not** a fix for any graded cell.
+
+### `occ` write-mode audit 2026-12-04: the four `T0M` strips are ONE family in four modes, always OCCT +/- one contour sliver
+
+The rung table used to claim `occ` is `0 REAL` outside `read`. Measured, that is
+wrong: a full `-Set occ -Modes rt-step,x-step,rt-brep,x-brep,rt-iges,x-iges` run
+(48 records, 4 534 s) reports **3 `REAL` records**, all `T0M`, plus the two
+known `acs10` `STRUCT`s:
+
+```text
+REAL    T0M  rt-step   FACE[44] [46] [47] [52] area, FACE[65] bbox
+REAL    T0M  rt-brep   FACE[44] [46] [47] [53] area
+REAL    T0M  rt-iges   FACE[44] [45] [46] [52] area
+records: 48  structural: 2  real: 3  knife-only: 2  threshold-only: 31  tiny-only: 1
+```
+
+`x-step` / `x-brep` / `x-iges` are `0 REAL` on all eight models, so the whole
+residual is again reader-side evaluation of the source shape, not the writer.
+
+The pairs (`.target-gate/record/T0M.<mode>.diff.txt`):
+
+| mode | faces | OCCT | port | delta |
+|---|---|---|---|---|
+| `read` | `[44]` | `0.32084009257000023` | `0.32119232312100499` | `+3.5223e-4` |
+| `read` | `[46]` | `0.3208422766881166` | `0.32049055969550966` | `-3.5172e-4` |
+| `read` | `[47]` | `0.32084227668818588` | `0.32119312913762849` | `+3.5085e-4` |
+| `read` | `[53]` | `0.32084657102619402` | `0.32049652664702066` | `-3.5004e-4` |
+| `rt-brep` | `[44] [46] [47] [53]` | `0.32084009257000018` / `0.32084227668811671` / `0.32084227668818582` / `0.32084657102619402` | `0.32119232312100504` / `0.32049055969550971` / `0.32119312913762843` / `0.32049652664702072` | same four, to `1e-14` |
+| `rt-step` | `[44] [46] [47] [52]` | `0.32084009254` / `0.32084227672` / `0.32084227673` / `0.32084657103` | `0.32119232309` / `0.32119312917` / `0.32049055973` / `0.32049652665` | same four values, `[46]`/`[47]` **swapped** |
+| `rt-iges` | `[44] [45] [46] [52]` | `0.32084080713` / `0.32084155904` / `0.32084155911` / `0.32084585317` | `0.32119232322` / `0.32119312918` / `0.32049055646` / `0.32049652313` | again `+/-3.5e-4` |
+
+Three facts follow, and they are stronger than the earlier single-face note:
+
+* The four OCCT areas are **tight** (`0.3208401..0.3208466`, spread `6.5e-6`)
+  while the port's are spread over `7.0e-4`, i.e. `107x` wider. So the port is not
+  adding a random perturbation: each face lands at `OCCT +/- 3.5e-4`, and the two
+  halves of the family take opposite signs.
+* `(port_high + port_low)/2 = 0.3208415` against OCCT's `0.3208401`, so the port's
+  two candidate values straddle OCCT's symmetrically. The `3.5e-4` is exactly one
+  boundary-contour sliver, the same term already measured on `FACE[255]` as the
+  `BRepGProp_Sinert` contribution between `u = 0` and `u = 1/8800`.
+* `rt-step` reproduces the **same four numbers** as `read` but assigns the
+  high/low pair to `[46]`/`[47]` in the opposite order, and `rt-iges` does the same
+  on `[45]`/`[46]`. Which twin gets which sign therefore depends on the file's
+  face order, not on the face's own geometry - the signature of a tie between two
+  feet that differ only by which end of the degenerate row the projection lands on.
+
+So the family statement is: **each of these strips is off by exactly one grid step
+of boundary contour, with the sign decided by a last-bit tie**, and the same four
+physical faces show it in `read`, `rt-step`, `rt-brep` and `rt-iges`. That is the
+`pole-row-u-tie` / `uv-clamp-equality` mechanism already registered, reported here
+with its full mode set rather than registered, because the per-mode face indices
+and the `rt-iges` `[45]`/`[46]` pairing are new pairs (`FACE[52]`, `FACE[65]`
+bbox) that have not been individually measured.
 
 ### Solver stack fully audited: `SearchDirection`, `Bounds`, `Perform` and `math_FunctionRoot` are faithful
 Finished the audit of what the table above left open, against `D:\source\OCCT-src`
