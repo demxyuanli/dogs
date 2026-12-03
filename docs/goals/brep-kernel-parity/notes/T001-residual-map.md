@@ -2416,6 +2416,62 @@ which the port mirrors, so the divergence is one step further down, in the
 rank-deficient iterate path), not a missing projection branch. It stays parked as
 `pole-row-u-tie`; no predicate is added.
 
+### Measured: `T0M` `FACE[238]` / `FACE[255]` are the same collapsed-row tie
+
+Both cells were booked as if `getLine`'s accept/reject threshold sat on opposite
+sides on the two engines. Re-measured with full-precision points and the real
+`preci = 0.01` window, that framing is wrong: on both faces the edge lies on a
+row that collapses to a single 3D point, so **every** `u` on that row is an exact
+preimage and the projection answers are mutually interchangeable. `getLine` is
+not deciding anything marginal; it is receiving a different-but-equally-exact
+endpoint.
+
+`FACE[238]` (OCCT `FACE 1356`, area `5.2759582487` vs port `5.2757347602`). The
+edge at `range = (-0.001126561177, 0.297177727408)` runs along `u = 0`; at
+`v = vmin` the whole `u` range collapses, and the port's `Extrema` enumerates
+**three exact feet**:
+
+```text
+ZZ_EXTPS n=1/3 uv=(1.13636363636361590e-4,-1.12656117707619647e-3) d2=0.0
+ZZ_EXTPS n=2/3 uv=(2.32618921775892329e-1,-1.12656117707434335e-3) d2=0.0
+ZZ_EXTPS n=3/3 uv=(7.48863636362176316e-2,-1.12656117707572397e-3) d2=0.0
+```
+
+all with the identical `q = (27.49545417022969929, -146.69538823408799999,
+-107.55497696452299294)`. The port takes the first (`u = 1/8800`); OCCT's
+`ValueOfUV` answers `u = 0.0748863636362` - a third grid node, `sol 3` of its own
+list, with `sqdist` `1.022363733e-27` tying `sol 2` exactly and `sol 1` larger by
+`3.8e-30`. Neither answer is `u = 0`, and neither engine is "inside" or "outside"
+a threshold.
+
+The port's resulting chord `(1/8800, vmin) -> (0, vmax)` is accepted on the
+**flat arm** with `TRACE getLineMargin normal=-inf flat=1.277900955e-8
+tol=1.000e-2 tol2=1.000e-4 nb=23 cn1=1 arm=flat-after-normal`, i.e. a `7800x`
+margin inside `tol2`, so the accept is not a knife edge.
+
+`FACE[255]` (OCCT `FACE 467`, area `57.1697160621` vs port `57.1722278355`). Here
+the tie resolves the other way and the consequence is visible in pcurve quality.
+The `u = 0` edge at `range = (-1.43437300056659001, 0.00240891583845901)`:
+
+| | OCCT | port |
+|---|---|---|
+| class | `Geom2d_BSplineCurve` `deg=1` `poles=2` | `Geom2d_BSplineCurve` `deg=3` `poles=47` |
+| endpoints | `(-6.2305848803347605e-16, 1.4343730005665938)` -> `(0.00011363636363567296, -0.0024089158384594371)` | `(0, 1.43437300056659001)` -> `(0, -0.00240891583845901)` |
+| `PCURVE_DEV` max | `1.1363636363567296e-4` | `1.22178573439899962e-1` |
+| adjacent Line edge | `u = (0.000113636364 .. 1.0)` | `u = (0 .. 1.0)` |
+
+So the port projects the **whole** edge onto `u = 0` while OCCT keeps the far
+endpoint at `1/8800`; that is why the port's pcurve sits `0.122` from the 3D
+curve against OCCT's `1.136e-4`, and why the boundary-contour term
+`BRepGProp_Sinert` integrates between `u = 0` and `u = 0.000113636364` is worth
+the recorded `5.2e-4` area. The surface itself, the patch poles, the other three
+pcurves and every COUNT cell agree.
+
+Consequence: both cells stay in `pole-row-u-tie` and the previous wording
+("`getLine`'s maxdist test lands under `0.01` for the port and over it for OCCT")
+is retracted - `getLine` accepted with a `7800x` margin, and on `FACE[238]` OCCT
+did not answer `u = 0` at all.
+
 ### An OCCT 8.0.1 oracle exists: 8.0.0 and 8.0.1 records are byte-identical
 
 Every parity cell in this document was measured with `specs/occt_probe`, which linked
