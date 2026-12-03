@@ -64,6 +64,18 @@ fn offset_continuity(basis_continuity: u8) -> u8 {
 pub struct GeomOffsetCurve { basis: Arc<dyn Curve>, offset: f64, direction: GpDir }
 
 impl GeomOffsetCurve {
+    /// `Geom_OffsetCurve` with the basis and the signed offset as given.
+    ///
+    /// UNPORTED: `Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`)
+    /// does four things this constructor does not, all of them only observable
+    /// through `BasisCurve()` / `Offset()` / `Direction()` of a nested offset:
+    /// strip `Geom_TrimmedCurve` / `Geom_OffsetCurve` wrappers (`cxx:155-185`),
+    /// merge the two directions of a nested offset into one
+    /// (`Vdir = PrevOff*V1 + offsetValue*V2`, `cxx:169-183`), run the C0 basis
+    /// test through `Geom_BSplineCurve::IsG1` and raise
+    /// `Standard_ConstructionError("Offset on C0 curve")` (`cxx:187-207`), and
+    /// re-trim a stripped basis (`cxx:209-215`). The surface side of the same
+    /// routine is ported as `GeomOffsetSurface::try_new`.
     pub fn new(curve: Arc<dyn Curve>, offset: f64, dir: GpDir) -> Self { Self { basis: curve, offset, direction: dir } }
 
     /// `Geom_OffsetCurveUtils::CalculateD0` (`Geom_OffsetCurveUtils.pxx:47-63`).

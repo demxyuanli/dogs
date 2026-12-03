@@ -17,11 +17,13 @@
 //!   (`occt-geom/src/rectangular_trimmed.rs:604-621`, the documented
 //!   `GeomAdaptor_Surface::GetType()` equivalent). The trim branch is therefore
 //!   tested first, which restores OCCT's dispatch order.
-//! * `allowC0` is only passed to the `Geom_OffsetSurface` constructor in OCCT
-//!   (`:196`). The port's `GeomOffsetSurface::new`
-//!   (`occt-geom/src/offset_surface.rs:61`) always builds its osculating probe,
-//!   i.e. the `allowC0 = false` object; the flag is therefore UNPORTED and the
-//!   caller must pass `false`.
+//! * `allowC0` is forwarded to `Geom_OffsetSurface`'s `isNotCheckC0`
+//!   (`BRepOffset.cxx:198`, `Geom_OffsetSurface.cxx:174-245`): with `false` a
+//!   basis whose continuity is only `GeomAbs_C0` is rejected with
+//!   `Standard_ConstructionError("Offset with no C1 Surface")` unless the
+//!   revolution / extrusion generator curve passes `Geom_BSplineCurve::IsG1`.
+//!   OCCT always builds the osculating probe for a B-spline / Bezier basis
+//!   (`cxx:258-267`); `allowC0` does not gate it.
 
 use std::f64::consts::PI;
 
@@ -173,8 +175,17 @@ pub fn brep_offset_surface(
 
     match result {
         Some(r) => Ok((r, status)),
-        // `:193-197`.
-        None => Ok((Box::new(GeomOffsetSurface::new(Arc::from(s.clone_dyn()), offset)), status)),
+        // `:193-197`: `new Geom_OffsetSurface(Surface, Offset, allowC0)`, whose
+        // `SetBasisSurface` strips a trimmed / offset basis and, with
+        // `allowC0 == false`, rejects a basis that is only C0
+        // (`Geom_OffsetSurface.cxx:174-245`).
+        None => Ok((
+            Box::new(
+                GeomOffsetSurface::try_new(Arc::from(s.clone_dyn()), offset, allow_c0)
+                    .map_err(|e| format!("BRepOffset::Surface: {e}"))?,
+            ),
+            status,
+        )),
     }
 }
 

@@ -37,6 +37,7 @@ use crate::cylinder::GeomCylinder;
 use crate::offset_surface_eval_dn::{evaluate_d2, evaluate_d3, evaluate_dn};
 use crate::offset_surface_utils::{evaluate_d0, evaluate_d1};
 use crate::osculating_surface::{OsculatingSurface, OSCULATING_TOL};
+use occt_core::precision::ANGULAR;
 use crate::plane::GeomPlane;
 use crate::rectangular_trimmed::GeomRectangularTrimmedSurface;
 use crate::sphere::GeomSphere;
@@ -68,18 +69,162 @@ pub struct GeomOffsetSurface {
     basis: Arc<dyn Surface>,
     offset: f64,
     osc: OsculatingSurface,
+    /// `myBasisSurfContinuity` (`Geom_OffsetSurface.hxx:377`), read back by
+    /// `GetBasisSurfContinuity` (`hxx:365`). `SetBasisSurface` raises it to
+    /// `GeomAbs_G1` when the C0 probe passes (`cxx:197`), so it is stored
+    /// rather than re-derived from the basis.
+    basis_continuity: u8,
 }
 
 impl GeomOffsetSurface {
     /// Wraps `basis` offset by the signed `distance` along the basis normal.
+    ///
+    /// This is the `isNotCheckC0 = true` form of
+    /// `Geom_OffsetSurface::SetBasisSurface` (`Geom_OffsetSurface.cxx:143-268`),
+    /// i.e. the C0 basis test is skipped. OCCT only reaches that form from
+    /// `Geom_RectangularTrimmedSurface.cxx:107` / `:139` and
+    /// `GeomTools_SurfaceSet.cxx:1092`; every other construction site uses the
+    /// two-argument constructor, which **does** check. Call [`Self::try_new`]
+    /// with `is_not_check_c0 = false` to run the check.
+    ///
+    /// Unlike [`Self::try_new`] this form keeps `basis` as given: it does not
+    /// strip trimmed / offset wrappers nor accumulate a nested offset.
     pub fn new(basis: Arc<dyn Surface>, distance: f64) -> Self {
+        let basis_continuity = basis.continuity();
         let osc = OsculatingSurface::new(basis.clone(), OSCULATING_TOL);
         Self {
             basis,
             offset: distance,
             osc,
+            basis_continuity,
         }
     }
+
+    /// `Geom_OffsetSurface::SetBasisSurface` (`Geom_OffsetSurface.cxx:143-268`).
+    ///
+    /// `is_not_check_c0` is OCCT's third constructor argument, forwarded as
+    /// `allowC0` by `BRepOffset::Surface` (`BRepOffset.cxx:198`). With `false`
+    /// a basis that is only `GeomAbs_C0` is rejected with
+    /// `Standard_ConstructionError("Offset with no C1 Surface")` unless the
+    /// revolution / extrusion generator curve turns out to be `G1`.
+    ///
+    /// Three structural effects beyond the check, all from the same routine:
+    /// * a `Geom_RectangularTrimmedSurface` basis is replaced by its basis,
+    ///   re-trimmed to the *input* window (`cxx:247-250`);
+    /// * a `Geom_OffsetSurface` basis is replaced by its basis and its offset
+    ///   is accumulated into the returned distance (`cxx:166-171`);
+    /// * `continuity` is that of the stripped basis (`cxx:174`).
+    pub fn try_new(
+        basis: Arc<dyn Surface>,
+        distance: f64,
+        is_not_check_c0: bool,
+    ) -> Result<Self, String> {
+        // `cxx:148`: the window is read from the surface as passed in, before
+        // the wrappers are stripped.
+        let (u1, u2) = basis.u_range();
+        let (v1, v2) = basis.v_range();
+        // `cxx:150-171`: strip trimmed / offset wrappers, accumulating the
+        // offsets. `isTrimmed` only records that at least one trim was seen.
+        let mut checking: Arc<dyn Surface> = Arc::from(basis.clone_dyn());
+        let mut offset = distance;
+        let mut is_trimmed = false;
+        loop {
+            if let Some(inner) = checking.rectangular_trimmed_basis() {
+                checking = inner;
+                is_trimmed = true;
+                continue;
+            }
+            if let Some(inner) = checking.offset_basis_surface() {
+                offset += checking.offset_distance().unwrap_or(0.0);
+                checking = inner;
+                continue;
+            }
+            break;
+        }
+        // `cxx:174`: `myBasisSurfContinuity = aCheckingSurf->Continuity()`.
+        let mut continuity = checking.continuity();
+        let mut is_c0 = !is_not_check_c0 && continuity == 0;
+        // `cxx:178-245`: the basis must be at least C1.
+        if is_c0 {
+            // `cxx:180-211`: a revolution / extrusion basis is probed through
+            // its generator curve, with trimmed / offset wrappers stripped.
+            let mut a_curve = checking
+                .revolution_basis_curve()
+                .or_else(|| checking.extrusion_basis_curve());
+            if let Some(mut cur) = a_curve.take() {
+                loop {
+                    if cur.is_geom_trimmed() {
+                        match cur.untrimmed_basis() {
+                            Some((inner, _, _)) => {
+                                cur = inner;
+                                continue;
+                            }
+                            None => break,
+                        }
+                    }
+                    if let Some((inner, _)) = cur.offset_curve() {
+                        cur = inner;
+                        continue;
+                    }
+                    break;
+                }
+                a_curve = Some(cur);
+            }
+            // `cxx:213-218`.
+            let a_u_iso = (u1 + u2) / 2.0;
+            let a_v_iso = (v1 + v2) / 2.0;
+            let curv1 = match a_curve {
+                Some(c) => Some(c),
+                None => checking.u_iso_curve(a_u_iso),
+            };
+            let curv2 = checking.v_iso_curve(a_v_iso);
+            // `cxx:219-233`. `IsKind(Geom_BSplineCurve)` is the class test, not
+            // the dynamic type: a trimmed or offset wrapper of a B-spline is
+            // *not* probed here.
+            let is_u_g1 = match curv1.as_deref().and_then(|c| c.as_bspline_curve()) {
+                // `cxx:224`: the U-iso runs along V, so it is checked on (Vf, Vl).
+                Some(bc) => bc.is_g1(v1, v2, ANGULAR),
+                None => true,
+            };
+            let is_v_g1 = match curv2.as_deref().and_then(|c| c.as_bspline_curve()) {
+                // `cxx:230`: the V-iso runs along U.
+                Some(bc) => bc.is_g1(u1, u2, ANGULAR),
+                None => true,
+            };
+            // `cxx:235-238`.
+            if is_u_g1 && is_v_g1 {
+                // `GeomAbs_G1` ordinal.
+                continuity = 1;
+                is_c0 = false;
+            }
+            // `cxx:240-243`.
+            if is_c0 {
+                return Err("Offset with no C1 Surface".into());
+            }
+        }
+        // `cxx:247-255`.
+        let basis_surf: Arc<dyn Surface> = if is_trimmed {
+            Arc::new(GeomRectangularTrimmedSurface::uv(checking, u1, u2, v1, v2)?)
+        } else {
+            checking
+        };
+        // `cxx:258-267`: the osculating probe is built for a B-spline or Bezier
+        // basis and is *not* gated by `allowC0`. The port's probe is inert for
+        // every other type, so it is built unconditionally.
+        let osc = OsculatingSurface::new(basis_surf.clone(), OSCULATING_TOL);
+        Ok(Self {
+            basis: basis_surf,
+            offset,
+            osc,
+            basis_continuity: continuity,
+        })
+    }
+
+    /// `Geom_OffsetSurface::GetBasisSurfContinuity` (`Geom_OffsetSurface.hxx:365`).
+    pub fn basis_surface_continuity(&self) -> u8 {
+        self.basis_continuity
+    }
+
 
     /// The basis surface.
     pub fn basis_surface(&self) -> &Arc<dyn Surface> {

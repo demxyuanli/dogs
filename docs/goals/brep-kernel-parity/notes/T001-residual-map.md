@@ -103,7 +103,7 @@ Total ~245 markers in `occt-topo` src.
 ## Hot spots (sample)
 
 - topopebrep: `face_edge_filler`, `kpart`, `line_inter`, `shape_intersector2d` (HBoxTool arms)
-- brep_offset: `shell_offset` general offset registered; `allow_c0` flag UNPORTED by design
+- brep_offset: `shell_offset` general offset registered; `allow_c0` now ported (see the `SetBasisSurface` section below); the `Geom_OffsetCurve` counterpart is still UNPORTED
 - brep_fill: `UnifySameDomain`, some `MakeFace` / ExtPC project arms
 - bop: polygon/triangulation arms; CUT21; planar gate notes (audit A5)
 
@@ -187,16 +187,35 @@ carrying the `--ptuv` `SetFlag(MIN)` diagnostic change and the uncommitted
 `shhealing`/`step-format` work; the `DOGS_FIX_TIME`/`DOGS_PCCHECK_TIME`
 instrumentation that landed later in `gen_ext_ps/engine.rs`,
 `projection_cache/line_pcurve.rs` and `surface_projector/curve_projection.rs` is
-gated off by default and cannot change these numbers): **every rung reproduces
+gated off by default and cannot change these numbers): **every rung reproduced
 the table above cell for cell** - `l0` 35 records / 2 TINY, `l1` 28 / none, `l2`
-42 / 9 THRESH + 3 TINY, `iges` 14 / 7 THRESH, `brep` 84 / 4 THRESH, `occ` 56 /
-2 STRUCT + 8 KNIFE + 32 THRESH + 3 TINY - so there is no regression to attribute
-and the rung table may be quoted from either date.
+42 / 9 THRESH + 3 TINY, `iges` 14 / 7 THRESH, `brep` 84 / 4 THRESH - so there is
+no regression to attribute and the rung table may be quoted from either date.
+
+The `occ` rung does **not** reproduce that day's reading any more and the "0 REAL
+outside `read`" phrasing in the table must not be quoted: measured on `release`
+at HEAD `6d7ac598` (2026-12-04, OCCT 8.0.0 probe), `occ` `read` alone is **2 REAL
+records / 16 REAL cells**, and it is identical with the `allowC0` port stashed,
+so it is the committed state and not a regression from that change:
+
+```text
+REAL T0M read  FACE[18] [60] [64] bbox  FACE[44] [46] [47] [53] area
+               FACE[68] [75] [114] [143] [148] [247] [265] bbox
+REAL TDB read  FACE[214] [325] bbox
+records: 8  structural: 0  real: 2  knife-only: 0  threshold-only: 3  tiny-only: 1
+```
+
+`T0M` `FACE[64]`/`[224]` are KNIFE here, i.e. the `GeomAdaptorSurface` routing
+committed at `2a3b8265` did fix the two cells it targeted; the other nine `T0M`
+bbox cells (`[18] [60] [68] [75] [114] [143] [148] [247] [265]`) and the two
+`TDB` cells (`[214] [325]`) are the same `BndLib` window family and have never
+been measured individually. They are **not** part of the four-cell strip family
+recorded below.
 
 | band | cells | meaning |
 |---|---|---|
 | `STRUCT` | 4 | 2 `acs10` (OCCT IGES reader defect, below) + 2 Honda `COUNTS.V` |
-| `REAL` | 11 | 4 Honda `flex` + 7 `occ` `T0M` strip cells (one contour sliver, sign from a last-bit tie) |
+| `REAL` | 11 (stale - see the `occ` correction above) | 4 Honda `flex` + the `occ` `T0M` strip cells (one contour sliver, sign from a last-bit tie); `occ` `read` alone measures 16 cells at HEAD |
 
 The two `occ` `STRUCT` records are both `acs10` `rt-iges` / `x-iges`, three fields
 each (`VALID 0/1`, `COUNTS.E 3764/3763`, `FACE[0] edges 5/4`), plus the five cells
@@ -3621,3 +3640,68 @@ Regression after the four `svd.rs` corrections, all on `release`, all
 | `brep` | read | 12 OK, 0 REAL |
 | `occ` | read | 8 records, 0 REAL (`T0M`/`TDB` KNIFE) |
 | `flex` | read | `Honda` 3 REAL + 9 KNIFE (parked), `end4` KNIFE-only - the pinned baseline |
+
+### `allowC0` / `Geom_OffsetSurface::SetBasisSurface`: ported 2026-12-04, correcting an earlier misreading
+
+The `brep_offset` census used to call `allow_c0` "UNPORTED by design", on the
+claim that OCCT's third constructor argument gated the osculating probe. Read
+against `D:\source\OCCT-src` `V8_0_1` that is wrong on both counts:
+
+* `Geom_OffsetSurface::SetBasisSurface` builds `myOscSurf` for a B-spline or
+  Bezier basis **unconditionally** (`Geom_OffsetSurface.cxx:258-267`);
+  `isNotCheckC0` never reaches it.
+* What the flag actually gates is the C0 basis rejection: `isC0 =
+  !isNotCheckC0 && (myBasisSurfContinuity == GeomAbs_C0)` (`cxx:174`), followed
+  by the revolution / extrusion generator-curve probe (`cxx:178-238`) and
+  `throw Standard_ConstructionError("Offset with no C1 Surface")` (`cxx:240-243`).
+* `BRepOffset.cxx:198` forwards its own `allowC0` parameter straight into that
+  argument, and `geom::offset_surface` derived it from `BRepOffset::Surface`
+  (`BRepOffset.cxx:47`). Of the 90 `new Geom_OffsetSurface(...)` sites in the
+  8.0.1 tree only three pass `true`
+  (`Geom_RectangularTrimmedSurface.cxx:107`, `:139`,
+  `GeomTools_SurfaceSet.cxx:1092`); every other site checks.
+
+Ported as `GeomOffsetSurface::try_new(basis, distance, is_not_check_c0)`, a
+line-by-line translation of `cxx:143-268`, with `IsG1` itself ported from
+`Geom_BSplineCurve_1.cxx:64-142` plus `LocalD1` (`:455-479`) and `Knot`
+(`:355-359`) in `occt-geom/src/bspline_curve/g1.rs`. Three structural effects
+come with it, all previously missing:
+
+| `cxx` | effect |
+|---|---|
+| `:150-171` | a trimmed / offset basis is stripped, and a nested offset's distance is **accumulated** into `Offset()` |
+| `:174` / `:197` | `myBasisSurfContinuity` is stored (new `basis_continuity` field, `GetBasisSurfContinuity` at `hxx:365`), raised to `GeomAbs_G1` when the probe passes |
+| `:247-250` | a stripped trimmed basis is re-wrapped in `Geom_RectangularTrimmedSurface` over the **input** window |
+
+`BRepOffset::Surface`'s fall-through (`BRepOffset.cxx:193-197`) and
+`BRepOffset_SimpleOffset::FillFaceData`'s `BRepOffset::Surface(aS, ..., true)`
+(`BRepOffset_SimpleOffset.cxx:228`) now both go through `try_new`, so the
+`allow_c0 = true` site is live and was exercised:
+
+`offset_surface_probe` on `data/occ/T0M.stp` offsets 1778 faces with no
+rejection - 308 `Geom_BSplineSurface` sources all reach the
+`Geom_OffsetSurface` fall-through (each has continuity >= C1, so the `isC0`
+block is skipped as OCCT would), and the 3 `Geom_SurfaceOfRevolution` faces of
+`data/Shape.step` take the generator-curve arm. Graded checks after the change,
+all `release`:
+
+| rung | mode | result |
+|---|---|---|
+| `intersection_offset_exchange_gates` | - | 5/5, incl. `offset_shell` on a box |
+| `modeling_gates` | - | 3/3 |
+| `occt-geom` unit tests | - | 143 pass |
+| `l0` | read | 5 OK, 0 STRUCT / 0 REAL |
+| `l2` | read | 6 records, 0 STRUCT / 0 REAL, 1 THRESH + 1 TINY |
+| `brep` | read | 12 OK, 0 STRUCT / 0 REAL |
+| `occ` | read | 8 records, 0 STRUCT / 2 REAL - and **byte-identical** with this change stashed (`git stash push -u`), so the change is graded-neutral |
+
+The `occ` `read` REAL cells are the committed-HEAD state, not this change; they
+are corrected in the ladder table above.
+
+`Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`) is the same
+routine for curves and is **not** ported - it is now recorded as a precise
+UNPORTED at `occt-geom/src/offset.rs:GeomOffsetCurve::new` rather than left
+implicit. Its four missing effects are the same wrapper stripping, the
+`Vdir = PrevOff*V1 + offsetValue*V2` direction merge (`cxx:169-183`), the
+`IsG1` test with `Standard_ConstructionError("Offset on C0 curve")`
+(`cxx:187-207`) and the re-trim (`cxx:209-215`).

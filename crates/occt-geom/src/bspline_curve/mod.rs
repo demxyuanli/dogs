@@ -2,6 +2,7 @@
 
 mod curve;
 mod eval;
+mod g1;
 mod knot_ops;
 mod periodic;
 #[cfg(test)]
