@@ -2666,6 +2666,55 @@ accept list, the solver and the surface evaluation are now pinned equal on a
 degenerate row, so the next attempt must not re-audit any of them. What remains is
 irreducible: a flat objective whose winner is decided by sub-`1e-13` rounding.
 
+### Measured: the winner is decided by the *stored* `GetStateNumber` residual
+
+Re-measured 2026-12-03 on `T0M` `FACE[255]` (OCCT `FACE 467`) with both engines
+fed the **same 17-digit input point** - the 3D curve's end
+`(14.9993793431169, -120.563233803165, -157.85691167514)`, the last of 45 samples -
+and the same window (`preci = 1e-2`, `du = 0`, `dv = VResolution(1e-2) =
+3.95106425907548807e-4`, flag `Min`).
+
+Both engines enumerate the same three feet in the same order, `u` identical to the
+last bit:
+
+| | foot 1 | foot 2 | foot 3 |
+|---|---|---|---|
+| `u` (both engines) | `1.1363636363567296e-4` | `0.25586945031712471` | `0.074886363635154593` |
+| OCCT stored `SquareDistance` | `2.019483917e-28` | `2.019483917e-28` | `2.019483917e-28` |
+| port stored `SquareDistance` | `2.83989925879564250e-29` | `0.0` | `0.0` |
+
+`ShapeAnalysis_Surface.cxx:1359-1371` initialises `dist2Min` from foot 1 and only
+replaces it on a **strict** `dist2Min > dist2`. So OCCT's triple tie keeps foot 1
+and the port's ordering replaces it with foot 2 - which is exactly the observed
+`1/8800` vs `0.2559`, with no enumeration, grid or `is_min` difference anywhere.
+
+That also corrects the wording of the section above: OCCT does not keep the first
+foot "because its residual is the smallest", it keeps it because all three
+residuals are **equal**. The stored value is
+`|myPs - P|^2` from `Extrema_FuncPSNorm::GetStateNumber`
+(`Extrema_FuncPSNorm.cxx:139-165`), where `myPs` is the surface value at the last
+UV the solver *visited*, not at the converged UV. OCCT's `2.019483917e-28` is
+`(2^-46)^2` exactly: `2^-46 = 1.4210854715202004e-14` is one ulp of `-120.5632`,
+and the collapsed row evaluates `y = -120.56323380316499` against the input's
+`-120.563233803165`, i.e. the same `1 ulp` for every `u` on the row - so the three
+feet *must* tie there. The port's feet land on three different last-visited UVs
+whose surface values reproduce `P` exactly (`d = 0.0`), which breaks the tie that
+OCCT sees.
+
+So the remaining question is no longer the enumeration, the `is_min` list or the
+selection rule, and not "sub-`1e-13` noise" either: it is why the port's
+`math_FunctionSetRoot` terminates with a *different last-visited UV* per start.
+The surface evaluation on the row itself agrees (both produce
+`y = -120.56323380316499`); only the point saved by the final `Value`/`Values` call
+differs. That is the single remaining branch to port-match.
+
+Also measured, inert here: the port reports `nb_u = 44, nb_v = 44,
+iso_deg = (false, false)` while OCCT's `Extrema_ExtPS::Initialize` takes the
+`IsoIsDeg` `300` arm on the v side (`Extrema_ExtPS.cxx:237-259`). The 44-vs-300
+sample difference does not change the foot list on this face, so it is recorded as
+an unverified deviation, not as a cause.
+
+
 ### Solver stack fully audited: `SearchDirection`, `Bounds`, `Perform` and `math_FunctionRoot` are faithful
 
 Finished the audit of what the table above left open, against `D:\source\OCCT-src`

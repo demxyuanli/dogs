@@ -800,9 +800,16 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
             );
             for i in 1..=ex.nb_ext() {
                 let (u, v, q) = ex.point(i);
+                // `ShapeAnalysis_Surface.cxx:1359-1371` selects on the *stored*
+                // `SquareDistance(n)` (`Extrema_FuncPSNorm::GetStateNumber`,
+                // `Extrema_FuncPSNorm.cxx:139-165`), which is the distance at the
+                // last UV the solver *visited*, not at the converged UV. Print
+                // both: on a collapsed row the feet tie at the 1e-28 level, so
+                // this column is what decides the winner.
                 println!(
-                    "  PTUV sol[{i}] uv=({u:.17},{v:.17}) d={:.17e}",
-                    q.distance(&p)
+                    "  PTUV sol[{i}] uv=({u:.17},{v:.17}) d={:.17e} sq={:.17e}",
+                    q.distance(&p),
+                    ex.square_distance(i)
                 );
             }
             if std::env::var("PORT_UV").is_ok() {
