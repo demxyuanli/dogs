@@ -1,5 +1,56 @@
 # T001 Scout — BRep residual map (2026-11-17)
 
+## OPEN: G0 `modeling_gates` is red on `prim-prism` (mesh only) — measured 2026-12-04
+
+A cell outside the record-parity ladder and therefore not in the rung table below:
+`cargo test --offline --test modeling_gates` reports
+
+```text
+mesh gate:
+prim-prism: bbox max[2] ours 8 occt 4 (tol 0.000001)
+```
+
+`modeling_topology_matches_occt` and `modeling_gprop_matches_occt` both pass on the
+same model, so the **shape** is right (volume `24`, area `52`, centroid exact) and
+only the **tessellation** is wrong. The mesh has the same face/triangle census as
+OCCT (`6` faces, `24` nodes, `12` triangles, identical `f` lines) and differs only in
+vertex coordinates; dump the pair with `DUMP_OBJ=1`.
+
+Localisation, all measured:
+
+* It is **not** the sweep. Meshing OCCT's own seed reproduces it -
+  `record_dump data/modeling/prim-prism.brep <out> --facemesh --defl 0.1` prints the
+  four lateral faces as `z 0..8` and the two caps at `z=4` and `z=8`, while the same
+  run's `FACE` lines (which come from the shape, not the mesh) all stay inside
+  `z 0..4`. So the failure is on the BREP-read / pcurve / mesh path, and
+  `sweep_make_prism` is exonerated.
+* The seed's own format explains the mechanism: it carries `Curve2ds 0` (**no
+  pcurves**, so the port computes them on read) and exactly `Locations 1` - a single
+  translation `(0, 0, 4)`. The file lists only `8` curves: the 4 vertical lines plus
+  the 4 **base** horizontal lines. The top edges therefore reuse the base 3D curves
+  and are placed purely by that location, which is the normal `BRepSweep` sharing
+  (`myCopy == false`) that `BRepSweep_Translation.cxx:152-162` implements by copying
+  the curve and applying `myLocation` only for `aDirV.Index() == 2`.
+* On the `y = 0` lateral face the fourth (top) edge is the one that disagrees:
+  `--faceuv 0 0 0 2 1e-6 4` prints `pcurve line p=(0,-4) d=(1,0)`, `pcb=[0,-4,2,-4]`
+  (correct for a plane whose `V` range is `[-4, 0]`, `z = -v`), but
+  `PCURVE_DEV max=4.00000000000000000e0` and `UVPTS (0,0)-(2,0)` - i.e. the pcurve sits
+  at `v = -4` while `BRep_Tool::UVPoints` evaluates to `v = 0`. `4.0` is exactly
+  `|vec|`, so the edge's 3D placement carries the `(0,0,4)` location and the pcurve
+  derived from it does not (or vice versa), and the mesher follows the pcurve.
+
+Not patched in this pass: the fix has to decide which of the two sides loses the
+location, and per the port gates that decision must be taken from the `.cxx` branch
+(`BinTools_ShapeSet::ReadGeometry`'s face arm at `cxx:1166-1170` stores the location
+in `BRep_TFace::Location()`, while `BinTools_ShapeSet::Read` places the shape - so
+`BRep_Tool::Surface(F, L)` composes `F.Location() * TF->Location()` exactly once),
+not from the numeric symptom.
+
+The `modeling_probe.cpp` header claims the deflection-0.1 mesh "matches exactly" for
+this model, so treat the current state as a **regression** in the read/pcurve path
+rather than an always-open gap; the header's other prism claim is already stale in
+the opposite direction (it recorded volume `16` vs `24`, which now passes).
+
 ## Counts (`crates/occt-topo/src`, literal `UNPORTED`)
 
 | Domain | Markers | Gate that already exercises path |
@@ -24,7 +75,27 @@ Total ~245 markers in `occt-topo` src.
 
 ## Verdict
 
-Largest **actionable** residual with a live baseline is **topopebrep/BOP** (G1 + pave_filler) and **brep_offset** (offset_shell gate + Offset* MODELS). brep_fill stays parked (no fixture).
+Largest **actionable** residual with a live baseline is **brep_offset** (offset_shell
+gate + Offset* MODELS). brep_fill stays parked (no fixture).
+
+The marker count above must not be read as work remaining. Sampling the
+`topopebrep` ~103 (2026-12-04) shows they are overwhelmingly *not* missing
+behaviour: the files' own `UNPORTED:` headers say so in almost every case -
+`make_faces.rs` / `corr_iso` / `curve_topology_wes` / `ffsfs` / `fregu` /
+`grid_ff` / `grid_ff_edges` / `grid_ss_faces` / `grid_ss_split` /
+`gwes_make_faces` / `make_solids` / `section_edge_split` list only the
+`OCCT_DEBUG` trace/dump blocks; `fill_2d` / `on_parts` / `pieces_on` list only the
+commented-back-out C++ lines OCCT keeps beside the live ones; `fregu`'s
+`FUN_setInternal` sits inside a `/* */` in OCCT; `merge_iskole` and
+`ds/export` are unreachable from the build pipeline. Several say "UNPORTED:
+nothing" outright. The two biggest citation blocks are already done and their
+comments are stale: `on/wes2.rs` states "nothing left in the `yapXX` chain" while a
+`Wes2Ctx` field comment still cites `cxx:1605-3123`, and `wes2_fcx.rs` says the same
+for `cxx:2074-3123`. So `topopebrep` is effectively ported and the ~103 figure is a
+trace/dead-code census, not a backlog.
+
+The one genuinely red gate found while sampling is the `prim-prism` mesh cell
+recorded at the top of this file.
 
 ## Record-parity mode matrix (2026-12-02, release)
 
