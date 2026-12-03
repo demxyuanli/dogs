@@ -335,7 +335,12 @@ impl<'a> Resolver<'a> {
                 let offset = parse_f64(&rec.args[3])?;
                 let basis = self.resolve_curve(basis_ref)?;
                 let dir = self.resolve_direction(dir_ref)?;
-                Arc::new(GeomOffsetCurve::new(basis, offset, dir))
+                // `StepToGeom::MakeOffsetCurve` (`StepToGeom.cxx:1383-1384`)
+                // constructs through `SetBasisCurve`, so the C0 test applies.
+                Arc::new(
+                    GeomOffsetCurve::try_new(basis, offset, dir, false)
+                        .map_err(|e| format!("StepToGeom::MakeOffsetCurve: {e}"))?,
+                )
             }
             other => {
                 self.warn(format!("unsupported curve entity {other} (#{id})"));

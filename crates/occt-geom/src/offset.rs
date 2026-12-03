@@ -22,9 +22,11 @@
 //!   value, matching the existing convention in `bspline_surface.rs:182-185`
 //!   and `offset_surface.rs:160-165`. `AdjustDerivative`'s own `false` return
 //!   is unreachable in the port for the same reason (`pxx:320`).
-//! - Constructor checks (`Geom_OffsetCurve.cxx:187-217`: C0 rejection, G1
-//!   upgrade of a C0 B-spline basis, direction-magnitude folding at `:181-183`)
-//!   are not ported; this crate constructs the offset directly.
+//! - `Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`) is ported
+//!   as [`GeomOffsetCurve::try_new`]: wrapper stripping, the nested-offset
+//!   direction merge, the `IsG1` C0 probe with its `"Offset on C0 curve"`
+//!   rejection, and the re-trim. The only deviation is the zero merged direction
+//!   (`gp_Dir::SetXYZ` on a zero vector), documented on `try_new`.
 use std::sync::Arc;
 use occt_core::gp::{GpDir, GpPnt, GpTrsf, GpVec, GpXyz};
 use crate::curve::Curve;
@@ -61,22 +63,154 @@ fn offset_continuity(basis_continuity: u8) -> u8 {
 }
 
 #[derive(Clone)]
-pub struct GeomOffsetCurve { basis: Arc<dyn Curve>, offset: f64, direction: GpDir }
+pub struct GeomOffsetCurve {
+    basis: Arc<dyn Curve>,
+    offset: f64,
+    direction: GpDir,
+    /// `myBasisCurveContinuity` (private member of `Geom_OffsetCurve`), read
+    /// back by `Continuity` (`Geom_OffsetCurve.cxx:229-257`). `SetBasisCurve`
+    /// raises it to `GeomAbs_G1` when the C0 probe passes (`cxx:197-200`), so it
+    /// is stored rather than re-derived from the basis.
+    basis_continuity: u8,
+}
 
 impl GeomOffsetCurve {
     /// `Geom_OffsetCurve` with the basis and the signed offset as given.
     ///
-    /// UNPORTED: `Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`)
-    /// does four things this constructor does not, all of them only observable
-    /// through `BasisCurve()` / `Offset()` / `Direction()` of a nested offset:
-    /// strip `Geom_TrimmedCurve` / `Geom_OffsetCurve` wrappers (`cxx:155-185`),
-    /// merge the two directions of a nested offset into one
-    /// (`Vdir = PrevOff*V1 + offsetValue*V2`, `cxx:169-183`), run the C0 basis
-    /// test through `Geom_BSplineCurve::IsG1` and raise
-    /// `Standard_ConstructionError("Offset on C0 curve")` (`cxx:187-207`), and
-    /// re-trim a stripped basis (`cxx:209-215`). The surface side of the same
-    /// routine is ported as `GeomOffsetSurface::try_new`.
-    pub fn new(curve: Arc<dyn Curve>, offset: f64, dir: GpDir) -> Self { Self { basis: curve, offset, direction: dir } }
+    /// This is the `isNotCheckC0 = true` form of
+    /// `Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`): the
+    /// C0 basis test is skipped and the basis is kept exactly as passed in. Call
+    /// [`Self::try_new`] with `is_not_check_c0 = false` to run the check and the
+    /// wrapper stripping OCCT does for the two-argument constructor.
+    pub fn new(curve: Arc<dyn Curve>, offset: f64, dir: GpDir) -> Self {
+        let basis_continuity = curve.continuity();
+        Self { basis: curve, offset, direction: dir, basis_continuity }
+    }
+
+    /// `Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`).
+    ///
+    /// Four structural effects beyond the C0 check, all from the same routine:
+    /// * a `Geom_TrimmedCurve` / `Geom_OffsetCurve` basis is replaced by the
+    ///   curve under the wrappers (`cxx:156-185`);
+    /// * a nested offset's direction is merged into this one as
+    ///   `Vdir = PrevOff*V1 + offsetValue*V2`, with the offset's sign deciding
+    ///   how the merged direction is written back (`cxx:169-183`);
+    /// * a `GeomAbs_C0` B-spline basis is probed through `Geom_BSplineCurve::IsG1`
+    ///   and either raised to `GeomAbs_G1` or rejected with
+    ///   `Standard_ConstructionError("Offset on C0 curve")` (`cxx:187-207`).
+    ///   OCCT nests the rejection inside the B-spline test, so a C0 basis of any
+    ///   other type is accepted (`cxx:191`);
+    /// * a stripped basis is re-trimmed to the *input* window (`cxx:209-215`).
+    ///
+    /// UNPORTED: when the merged `Vdir` is the zero vector OCCT's
+    /// `gp_Dir::SetXYZ` leaves the direction unchanged (its `Normalize` cannot
+    /// scale a zero vector); the port keeps the incoming direction, which is the
+    /// same value, but `GpDir` cannot represent the non-unit coordinate OCCT
+    /// would end up with.
+    pub fn try_new(
+        curve: Arc<dyn Curve>,
+        mut offset: f64,
+        mut direction: GpDir,
+        is_not_check_c0: bool,
+    ) -> Result<Self, String> {
+        // `cxx:151`: the re-trim window is the window of the curve as passed in.
+        let uf = curve.first_parameter();
+        let ul = curve.last_parameter();
+        let mut checking: Arc<dyn Curve> = Arc::from(curve.clone_dyn());
+        let mut is_trimmed = false;
+        // `cxx:156-185`. OCCT runs the two tests as independent `if`s inside one
+        // pass, so a trimmed wrapper is unwrapped and the result is re-tested for
+        // an offset in the same iteration.
+        loop {
+            let mut changed = false;
+            if checking.is_geom_trimmed() {
+                if let Some((inner, _, _)) = checking.untrimmed_basis() {
+                    checking = inner;
+                    is_trimmed = true;
+                    changed = true;
+                }
+            }
+            if let Some((inner, prev_offset)) = checking.offset_curve() {
+                // `cxx:169-171`: `V1` is the nested offset's own direction.
+                let v1 = checking.offset_curve_direction().unwrap_or(direction);
+                let v2 = direction;
+                // `cxx:172`: `Vdir = PrevOff * V1 + offsetValue * V2`.
+                let vdir = v1
+                    .xyz()
+                    .multiplied(prev_offset)
+                    .added(&v2.xyz().multiplied(offset));
+                let magnitude = vdir.modulus();
+                // `cxx:174-183`: the sign of the *input* offset selects the
+                // write-back form; `SetXYZ` normalizes.
+                let merged = if offset >= 0.0 {
+                    offset = magnitude;
+                    GpDir::from_xyz(&vdir)
+                } else {
+                    offset = -magnitude;
+                    GpDir::from_xyz(&vdir.multiplied(-1.0))
+                };
+                if let Ok(d) = merged {
+                    direction = d;
+                }
+                checking = inner;
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+        // `cxx:187`: the continuity of the stripped basis.
+        let mut continuity = checking.continuity();
+        let mut is_c0 = !is_not_check_c0 && continuity == 0;
+        // `cxx:190-207`: the probe and the rejection both sit inside the
+        // `IsKind(Geom_BSplineCurve)` test, so a C0 basis of another type is
+        // never rejected.
+        if is_c0 {
+            if let Some(bc) = checking.as_bspline_curve() {
+                if bc.is_g1(uf, ul, occt_core::precision::ANGULAR) {
+                    // `cxx:199`: only the G1 upgrade is recorded; smoother bases
+                    // are not distinguished.
+                    continuity = 1;
+                    is_c0 = false;
+                }
+                if is_c0 {
+                    return Err("Offset on C0 curve".into());
+                }
+            }
+        }
+        // `cxx:209-215`.
+        let basis_curve: Arc<dyn Curve> = if is_trimmed {
+            Arc::new(crate::trimmed::GeomTrimmedCurve::new(checking, uf, ul))
+        } else {
+            checking
+        };
+        Ok(Self {
+            basis: basis_curve,
+            offset,
+            direction,
+            basis_continuity: continuity,
+        })
+    }
+
+    /// `Geom_OffsetCurve::BasisCurve` (`Geom_OffsetCurve.cxx:222-225`).
+    pub fn basis_curve(&self) -> &Arc<dyn Curve> {
+        &self.basis
+    }
+
+    /// `Geom_OffsetCurve::Offset` (`Geom_OffsetCurve.cxx:238-241`).
+    pub fn offset_value(&self) -> f64 {
+        self.offset
+    }
+
+    /// `Geom_OffsetCurve::Direction` (`Geom_OffsetCurve.cxx:246-249`).
+    pub fn direction(&self) -> GpDir {
+        self.direction
+    }
+
+    /// `Geom_OffsetCurve::GetBasisCurveContinuity`.
+    pub fn basis_curve_continuity(&self) -> u8 {
+        self.basis_continuity
+    }
 
     /// `Geom_OffsetCurveUtils::CalculateD0` (`Geom_OffsetCurveUtils.pxx:47-63`).
     fn calculate_d0(&self, value: &mut GpPnt, d1: &GpVec, tolerance: f64) -> bool {
@@ -506,7 +640,7 @@ impl Curve for GeomOffsetCurve {
         }
     }
     /// `Geom_OffsetCurve::Continuity` (`Geom_OffsetCurve.cxx:229-257`).
-    fn continuity(&self) -> u8 { offset_continuity(self.basis.continuity()) }
+    fn continuity(&self) -> u8 { offset_continuity(self.basis_continuity) }
 
     /// `Geom_OffsetCurve::Transform` (`Geom_OffsetCurve.cxx:454-460`):
     /// basis, direction and offset are all transformed; the offset is scaled by

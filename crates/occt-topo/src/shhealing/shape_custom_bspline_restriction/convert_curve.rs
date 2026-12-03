@@ -106,7 +106,12 @@ impl ShapeCustomBSplineRestriction {
                     self.convert_curve(basis.as_ref(), is_convert, first, last, tol_cur, true)
                 {
                     if res.continuity() != 0 {
-                        return Some(Arc::new(GeomOffsetCurve::new(res, offset, dir)));
+                        // `ShapeCustom_BSplineRestriction.cxx:1212` re-wraps
+                        // through `SetBasisCurve`, so the C0 test applies.
+                        return GeomOffsetCurve::try_new(res, offset, dir, false)
+                            .ok()
+                            .map(|c| Some(Arc::new(c) as Arc<dyn Curve>))
+                            .unwrap_or(None);
                     }
                     if let Some(out) =
                         self.convert_curve(a_curve, is_convert, first, last, tol_cur, false)

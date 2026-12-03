@@ -110,11 +110,12 @@ pub fn to_3d(position: &GpAx2, curve2d: &dyn Curve2d) -> Option<Arc<dyn Curve>> 
     if let Some(basis) = curve2d.offset_basis() {
         let offset = curve2d.offset_value()?;
         let cc = to_3d(position, basis)?;
-        return Some(Arc::new(GeomOffsetCurve::new(
-            cc,
-            offset,
-            position.direction(),
-        )));
+        // `GeomLib.cxx:580` constructs through `SetBasisCurve`, so the C0 test
+        // applies; a rejection makes the conversion unavailable.
+        return GeomOffsetCurve::try_new(cc, offset, position.direction(), false)
+            .ok()
+            .map(|c| Some(Arc::new(c) as Arc<dyn Curve>))
+            .unwrap_or(None);
     }
 
     // `Geom2d_BezierCurve` (`cxx:582-602`).

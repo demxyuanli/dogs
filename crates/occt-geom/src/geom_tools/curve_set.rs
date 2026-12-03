@@ -184,7 +184,12 @@ pub fn read_curve(tokens: &mut dyn Iterator<Item = String>) -> Option<Arc<dyn Cu
             let offset = get_real(tokens);
             let dir = read_dir(tokens)?;
             let basis = read_curve(tokens)?;
-            Some(Arc::new(GeomOffsetCurve::new(basis, offset, dir)))
+            // `GeomTools_CurveSet::ReadCurve` (`cxx:855-859`) constructs the
+            // offset through `SetBasisCurve`, so the C0 test applies; a
+            // rejection leaves the curve unreadable, as OCCT's throw would.
+            Some(Arc::new(
+                GeomOffsetCurve::try_new(basis, offset, dir, false).ok()?,
+            ))
         }
         // `GeomTools::GetUndefinedTypeHandler()->ReadCurve` (`cxx:939-942`).
         _ => super::get_undefined_type_handler().read_curve(ctype, tokens),

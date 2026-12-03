@@ -103,7 +103,7 @@ Total ~245 markers in `occt-topo` src.
 ## Hot spots (sample)
 
 - topopebrep: `face_edge_filler`, `kpart`, `line_inter`, `shape_intersector2d` (HBoxTool arms)
-- brep_offset: `shell_offset` general offset registered; `allow_c0` now ported (see the `SetBasisSurface` section below); the `Geom_OffsetCurve` counterpart is still UNPORTED
+- brep_offset: `shell_offset` general offset registered; `allow_c0` now ported (see the `SetBasisSurface` section below), and the `Geom_OffsetCurve` counterpart (`SetBasisCurve`) is ported as well
 - brep_fill: `UnifySameDomain`, some `MakeFace` / ExtPC project arms
 - bop: polygon/triangulation arms; CUT21; planar gate notes (audit A5)
 
@@ -3505,6 +3505,38 @@ with its full mode set rather than registered, because the per-mode face indices
 and the `rt-iges` `[45]`/`[46]` pairing are new pairs (`FACE[52]`, `FACE[65]`
 bbox) that have not been individually measured.
 
+#### Superseding re-run (2026-12-04, HEAD `ab53e1ae`, `release`, all seven modes)
+
+The 48-record numbers above must not be quoted any more. Re-running the same rung
+with `read` included, on a fresh `release` build of `ab53e1ae` (1 137 s):
+
+```text
+records: 56  structural: 2  real: 9  knife-only: 0  threshold-only: 33  tiny-only: 2
+```
+
+`x-brep` and `x-iges` are still `0 REAL` on all eight models, but **`x-step` is no
+longer clean**: `T0M x-step` carries `FACE[148] bbox`. The write-mode `REAL` set is
+now:
+
+| mode | `T0M` | `TDB` |
+|---|---|---|
+| `read` | 10 bbox + 4 area | 2 bbox |
+| `rt-step` | 8 bbox (`18 60 65 76 114 148 247 1317`) + 6 area (`44 46 47 52 121 218`) | 1 bbox + 2 area (`278` `313`) |
+| `x-step` | 1 bbox (`148`) | - |
+| `rt-brep` | 10 bbox + 4 area, i.e. the `read` set | 2 bbox |
+| `rt-iges` | 3 bbox (`18 148 247`) + 4 area, `[64]` KNIFE | 1 bbox |
+
+`rt-brep` now reproducing the `read` set exactly is the expected shape for an
+ASCII-BREP round trip (the format carries pcurves verbatim), and it is what the
+Honda `rt-brep` record has always shown. The extra `bbox` cells in `rt-step` /
+`x-step` are the twelve-cell `BndLib` window family above: each one is the same
+`1e-13` straddle flip, and commits between the two runs that touch projection
+arithmetic (`a3330d83` Bohm derivative order, `05e290aa` SVD, `4c52112b` world/local
+sites) re-decide those last bits. That is why the matrix moves without a code path
+being added or lost - and why `TDB rt-step` now shows `[278]`/`[313]` area on top of
+the area tie. Two `STRUCT` records remain and they are both the `acs10` IGES
+pair (OCCT's own non-idempotency), so nothing structural regressed.
+
 ### Solver stack fully audited: `SearchDirection`, `Bounds`, `Perform` and `math_FunctionRoot` are faithful
 Finished the audit of what the table above left open, against `D:\source\OCCT-src`
 `V8_0_1`:
@@ -3806,9 +3838,35 @@ The `occ` `read` REAL cells are the committed-HEAD state, not this change; they
 are corrected in the ladder table above.
 
 `Geom_OffsetCurve::SetBasisCurve` (`Geom_OffsetCurve.cxx:148-219`) is the same
-routine for curves and is **not** ported - it is now recorded as a precise
-UNPORTED at `occt-geom/src/offset.rs:GeomOffsetCurve::new` rather than left
-implicit. Its four missing effects are the same wrapper stripping, the
-`Vdir = PrevOff*V1 + offsetValue*V2` direction merge (`cxx:169-183`), the
-`IsG1` test with `Standard_ConstructionError("Offset on C0 curve")`
-(`cxx:187-207`) and the re-trim (`cxx:209-215`).
+routine for curves and was ported the same day as
+`GeomOffsetCurve::try_new` (`occt-geom/src/offset.rs`): wrapper stripping
+(`cxx:156-185`), the `Vdir = PrevOff*V1 + offsetValue*V2` direction merge with the
+input offset's sign selecting the write-back form (`cxx:169-183`), the `IsG1` C0
+probe and its `Standard_ConstructionError("Offset on C0 curve")` (`cxx:187-207`),
+and the re-trim (`cxx:209-215`). Three details of the `cxx` matter and are
+carried over verbatim:
+
+* the rejection is **nested inside** the `IsKind(Geom_BSplineCurve)` test
+  (`cxx:191-206`), so a C0 basis of any other type is accepted;
+* `myBasisCurveContinuity` is now a stored field (`cxx:187`, raised to
+  `GeomAbs_G1` at `:199-200`) and `Continuity` switches on it (`cxx:229-257`),
+  instead of re-deriving it from the basis;
+* the constructor always calls the routine (`cxx:83-91`), and no site in the
+  8.0.1 tree passes `isNotCheckC0 = true` for curves - unlike the surface, where
+  three sites do - so every ported call site runs the check.
+
+The port call sites converted to `try_new(.., false)` are the nine that mirror a
+`new Geom_OffsetCurve` in OCCT: `StepToGeom::MakeOffsetCurve`
+(`StepToGeom.cxx:1383`, both the reader arm and `step_to_geom/curve.rs`),
+`GeomTools_CurveSet::ReadCurve` (`cxx:858`), `BinTools_CurveSet` (`cxx:538`),
+`ShapeFix_Wire` re-wrap (`ShapeFix_Wire_1.cxx:280`),
+`ShapeUpgrade_SplitCurve3d` (`cxx:155`), `ShapeCustom_BSplineRestriction`
+(`cxx:1212`), `ShapeUpgrade_ConvertSurfaceToBezierBasis` (`cxx:356`) and `GeomLib`
+(`cxx:580`). Two sites keep the unchecked `new`: `ShapeUpgrade_SplitCurve3d`'s
+`deep_copy` helper, which mirrors `Geom_OffsetCurve`'s copy constructor - OCCT
+copies without validating (`cxx:71-79`) - and the `actor_writectx_swept_offset_parity`
+fixture, whose basis is a plain line.
+
+Gate state after the change (`release`-equivalent unit runs): `occt-geom` 143 pass,
+`occt-exchange` 128 pass, `intersection_offset_exchange_gates` 5/5 (including
+`offset_shell`), `modeling_gates` 3/3. The record-parity rungs are unchanged.

@@ -725,8 +725,13 @@ fn convert_basis_curves(
         let curves: Vec<Arc<dyn Curve>> = converter
             .segments()
             .iter()
-            .map(|c| {
-                Arc::new(GeomOffsetCurve::new(c.clone(), value, direction)) as Arc<dyn Curve>
+            // `ShapeUpgrade_ConvertSurfaceToBezierBasis.cxx:356` re-wraps each
+            // segment through `SetBasisCurve`, so the C0 test applies; each
+            // segment descends from the wrapped curve, which already passed it.
+            .filter_map(|c| {
+                GeomOffsetCurve::try_new(c.clone(), value, direction, false)
+                    .ok()
+                    .map(|o| Arc::new(o) as Arc<dyn Curve>)
             })
             .collect();
         (curves, v_par, v_sval, status)

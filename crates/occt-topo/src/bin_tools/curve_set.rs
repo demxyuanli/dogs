@@ -203,7 +203,12 @@ pub fn read_curve(is: &mut BinIStream<'_>) -> Result<Arc<dyn Curve>, BinCurveErr
             let offset = is.read_real()?;
             let dir = read_dir(is)?;
             let basis = read_curve(is)?;
-            Ok(Arc::new(GeomOffsetCurve::new(basis, offset, dir)))
+            // `BinTools_CurveSet::ReadCurve` (`cxx:536-539`) constructs through
+            // `SetBasisCurve`; a C0 rejection is reported as bad geometry.
+            Ok(Arc::new(
+                GeomOffsetCurve::try_new(basis, offset, dir, false)
+                    .map_err(|_| BinCurveError::BadGeometry)?,
+            ))
         }
         t => Err(BinCurveError::UnknownType(t)),
     }

@@ -112,7 +112,12 @@ fn make_offset_curve3d(oc: &OffsetCurve3d, factors: &StepDataFactors) -> Option<
     let basis_input = CurveInput::from_handle(&oc.basis_curve)?;
     let c1 = make_curve(&basis_input, factors)?;
     let rd = make_direction(&oc.ref_direction)?;
-    Some(Arc::new(GeomOffsetCurve::new(c1, -oc.distance, rd)) as Arc<dyn Curve>)
+    // `StepToGeom::MakeOffsetCurve` (`StepToGeom.cxx:1383-1384`) constructs
+    // through `SetBasisCurve`, so the C0 test applies.
+    Some(
+        Arc::new(GeomOffsetCurve::try_new(c1, -oc.distance, rd, false).ok()?)
+            as Arc<dyn Curve>,
+    )
 }
 
 /// SurfaceCurve arm (`cxx:1389-1392`): forward to Curve3d.

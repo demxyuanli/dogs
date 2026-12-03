@@ -136,7 +136,13 @@ pub(super) fn peel_curve3d(c: Arc<dyn Curve>) -> (Arc<dyn Curve>, bool, bool) {
             let Ok(dir) = GpDir::new(offval.x() / mag, offval.y() / mag, offval.z() / mag) else {
                 return (cur, trimmed, offset);
             };
-            cur = Arc::new(GeomOffsetCurve::new(cur, mag, dir));
+            // `ShapeFix_Wire_1.cxx:280`: the re-wrap runs through
+            // `SetBasisCurve`. A rejection is unreachable here - the wrapper
+            // being rebuilt already passed the same test when it was created -
+            // so the stripped curve is kept instead.
+            if let Ok(off) = GeomOffsetCurve::try_new(cur.clone(), mag, dir, false) {
+                cur = Arc::new(off);
+            }
         }
     }
     (cur, trimmed, offset)

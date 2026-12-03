@@ -209,7 +209,14 @@ impl SplitCurve3d {
             self.resulting = spc
                 .resulting
                 .into_iter()
-                .map(|piece| Arc::new(GeomOffsetCurve::new(piece, offset, dir)) as Arc<dyn Curve>)
+                // `ShapeUpgrade_SplitCurve3d.cxx:155` re-wraps each piece
+                // through `SetBasisCurve`, so the C0 test applies; a rejection
+                // is unreachable because the wrapped curve already passed it.
+                .filter_map(|piece| {
+                    GeomOffsetCurve::try_new(piece, offset, dir, false)
+                        .ok()
+                        .map(|c| Arc::new(c) as Arc<dyn Curve>)
+                })
                 .collect();
             self.base.or_status(spc.base.raw_status());
             return;

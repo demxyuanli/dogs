@@ -272,7 +272,11 @@ fn offset_edge(
     let curve = reg
         .edge_curve(shape)
         .ok_or_else(|| "IGES_1005: IGESToBRep_TopoCurve.cxx:663-668".to_string())?;
-    let off: Arc<dyn Curve> = Arc::new(GeomOffsetCurve::new(curve, offset, nrm));
+    // `cxx:661` constructs through `SetBasisCurve`, so the C0 test applies.
+    let off: Arc<dyn Curve> = Arc::new(
+        GeomOffsetCurve::try_new(curve, offset, nrm, false)
+            .map_err(|_| "IGES_1005: IGESToBRep_TopoCurve.cxx:661".to_string())?,
+    );
     let Some((first, last)) = ordered_range(off.as_ref(), start_param, end_param) else {
         return Err("IGES_1005: IGESToBRep_TopoCurve.cxx:663-668".into());
     };
@@ -309,7 +313,11 @@ fn offset_wire(
         let curve = reg.edge_curve(&edge.0).ok_or_else(|| {
             "IGES_1005: IGESToBRep_TopoCurve.cxx:709-714".to_string()
         })?;
-        let off: Arc<dyn Curve> = Arc::new(GeomOffsetCurve::new(curve, offset, nrm));
+        // `cxx:706` constructs through `SetBasisCurve`, so the C0 test applies.
+        let off: Arc<dyn Curve> = Arc::new(
+            GeomOffsetCurve::try_new(curve, offset, nrm, false)
+                .map_err(|_| "IGES_1005: IGESToBRep_TopoCurve.cxx:706".to_string())?,
+        );
         let Some((p1, p2)) = ordered_range(off.as_ref(), sta_par - length, end_par - length) else {
             return Err("IGES_1005: IGESToBRep_TopoCurve.cxx:709-714".into());
         };
