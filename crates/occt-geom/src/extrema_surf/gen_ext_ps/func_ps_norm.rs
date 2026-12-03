@@ -3,6 +3,21 @@ use occt_math::{MathFunctionSetWithDerivatives, MathMatrix, MathVector};
 use super::super::prelude::*;
 use super::point_params::ExtremaPOnSurf;
 
+/// `UVDBG="u,v"` dumps the surface evaluation at one exact `(u, v)` so the
+/// port's `D2` can be compared bit for bit with `BRepAdaptor_Surface::D2`.
+/// Resolved once: this sits in the derivative hot path, and `std::env::var`
+/// takes the process environment lock and allocates on every call.
+fn uvdbg_target() -> Option<(f64, f64)> {
+    static TARGET: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+    *TARGET.get_or_init(|| {
+        let s = std::env::var("UVDBG").ok()?;
+        let mut it = s.split(',');
+        let u = it.next()?.trim().parse::<f64>().ok()?;
+        let v = it.next()?.trim().parse::<f64>().ok()?;
+        Some((u, v))
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Extrema_FuncPSNorm.hxx / .cxx (194 lines)
 // ---------------------------------------------------------------------------
@@ -146,6 +161,20 @@ impl<'a> MathFunctionSetWithDerivatives for ExtremaFuncPsNorm<'a> {
         self.v = uv.value(2);
         let (ps, dus, dvs, duus, dvvs, duvs) = s.d2(self.u, self.v);
         self.ps = ps;
+        if let Some(t) = uvdbg_target() {
+            if (self.u - t.0).abs() < 1.0e-14 && (self.v - t.1).abs() < 1.0e-14 {
+                eprintln!(
+                    "UVDBG uv=({:.20e},{:.20e}) d0=({:.17e},{:.17e},{:.17e}) d1u=({:.17e},{:.17e},{:.17e}) d1v=({:.17e},{:.17e},{:.17e}) d2uu=({:.17e},{:.17e},{:.17e}) d2vv=({:.17e},{:.17e},{:.17e}) d2uv=({:.17e},{:.17e},{:.17e})",
+                    self.u, self.v,
+                    ps.x(), ps.y(), ps.z(),
+                    dus.x(), dus.y(), dus.z(),
+                    dvs.x(), dvs.y(), dvs.z(),
+                    duus.x(), duus.y(), duus.z(),
+                    dvvs.x(), dvvs.y(), dvvs.z(),
+                    duvs.x(), duvs.y(), duvs.z(),
+                );
+            }
+        }
         let pps = GpVec::from_pnts(&self.p, &ps);
         let d11 = dus.square_magnitude() + pps.dot(&duus);
         let d12 = dvs.dot(&dus) + pps.dot(&duvs);

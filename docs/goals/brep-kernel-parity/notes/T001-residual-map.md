@@ -361,25 +361,62 @@ ZZ_VOU2 fallthrough -> (0.58137684989429173,0.00027862086290743)
 (`zz_face_pc_compare` prints `PCURVE_DEV` for 71 of 159 edges of this model, none
 here), so every pcurve here comes from the projection path on both sides.
 
-#### What is actually left: the converged `v` on the row, not `u` and not a branch
+#### What is actually left: an ill-posed Newton right-hand side, now measured to the bit
 
 Both sides run the same pipeline (`myCache` hit → `NextValueOfUV` → `SurfaceNewton`
 bails on `nrm2 < 1e-10` → `ValueOfUV`), both enumerate the same three feet with
-bit-identical `u` in the same window, both evaluate the surface to the same bits, and
-both apply the same strict-min scan. The single remaining difference is the `v` each
-foot converges to while stepping off the collapsed row — `1e-16` to `2e-15` in `v`,
-worth about one ulp of the point coordinate. Two consequences:
+bit-identical `u` in the same window, and both apply the same strict-min scan. The
+`v` each foot converges to differs by `1e-16 .. 2e-15`, which is what reorders the
+residuals.
 
-* No OCCT control-flow branch is missing here, and no tolerance or window differs.
-  `getLine`'s collinearity test then sees a `u` that wandered to `0.5814` and
-  correctly rejects the line, so the 47-pole fallback is a *symptom*, not the defect.
-* Matching this cell means reproducing the convergence tail of
-  `math_FunctionSetRoot` (its Newton direction, pivot choice and stopping test) —
-  the same requirement behind `end4` `FACE[275]`/`[276]` and the T0M/TDB pole-row
-  families. One task spanning five registered families, and it is numerical tail
-  alignment rather than a missing `.cxx` branch.
+**Traced to the surface evaluation on 2026-12-03.** Feeding the *same* `(u, v)` to
+both sides (`UVDBG` on the port, `zz_extps` argv 10/11 on OCCT) at the port's own k=2
+point `(1.13636363637213718531e-4, 2.78620862907364634335e-4)`:
 
-Not patched, not registered.
+| quantity | port | OCCT | note |
+|---|---|---|---|
+| `d0.x` | `-197.237727695751971` | `-197.23772769575194` | differs by `3.1e-14` ≈ 1 ulp (`ulp(197) = 2.84e-14`) |
+| `d1u` | `(5.277e-15, -1.780e-14, -7.9e-21)` | `(5.281e-15, -1.780e-14, -4.2e-20)` | `|Su| ≈ 1.9e-14`, both are cancellation residue |
+| `d1v` | `16.95511654982109` | `16.95511654996772` | `8.6e-12` relative |
+| `d2uu` | `-1.35e-22` | `2.73e-20` | both are noise around zero |
+| `d2vv` | `34.88270282279019` | `34.88270536614375` | `7e-8` relative |
+| `d2uv` | `4.74566656622647010` | `4.7456665662264683` | agrees |
+| `jac` | `[[3.4452e-28, 9.8270e-13],[9.8270e-13, 476.05034037974]]` | `[[3.4477e-28, 1.2313e-12],[1.2313e-12, 476.05034038259]]` | |
+| `ff` | `(1.264e-27, -9.757e-13)` | `(1.541e-27, -5.914e-13)` | |
+
+The chain is now closed and it is **not** a missing branch:
+
+1. The patch is catastrophically ill-conditioned. `Su ≈ 1.9e-14` while the poles span
+   `197`, so `d11 = |Su|² + (S-P)·Suu ≈ 3.4e-28` is pure cancellation; the `d1v`
+   discrepancy of `8.6e-12` relative is what the alternating basis-derivative sum
+   (terms `~5e4`, result `17`, cancellation `~3000`) leaves behind, not an algorithm
+   difference — `d2uv` and the mixed term agree to `1e-16`.
+2. More importantly, the point being projected lies **about 3.6 ulp from the surface**:
+   `|S - P| ≈ 1e-13` against `ulp(197) = 2.8e-14`. The Newton right-hand side is
+   `ff = ((S-P).Su, (S-P).Sv)`, i.e. a dot product of a 3.6-ulp vector with a
+   finite-difference scale. A 1-ulp difference in `d0.x` alone feeds
+   `1 ulp x |Suv| ≈ 2.84e-14 x 4.75 = 1.35e-13` into `d12` and `ff2` — the exact
+   magnitude of the observed `ff2` gap (`3.8e-13`) and of the `d12` gap (`2.5e-13`).
+3. With the large singular value at `476`, a `3.8e-13` change in `ff2` moves the step
+   by `8e-16` — the observed `1e-16`-scale `v` drift. From there the residual ordering
+   flips, `ValueOfUV` keeps another foot, `getLine`'s collinearity test correctly
+   rejects the line, and the pcurve becomes 47 poles instead of 2.
+
+So the `v` tail is a *symptom* of a right-hand side that is roundoff-dominated by
+construction: `ff` is `~1e-13`, i.e. a few ulp of the coordinates it is built from.
+Its bits are not a portable property of the algorithm, so no branch, tolerance, window
+or solver change can make them agree. `d0` itself already differs by 1 ulp at
+magnitude `197` (a `3e-14` absolute `d0` difference is `4e-15` relative).
+
+This also explains why the port's three residuals are all at or above OCCT's *worst*
+one: it is not converging worse, it is stepping on a surface where the residual floor
+is set by `ulp(coordinate)` against `|S-P|`, not by the algorithm.
+
+Not registered and not re-graded. Recording it as a `KNIFE` entry would change this
+model's verdict on the strength of an argument rather than a changed number, and the
+same argument would then have to be re-litigated for `end4` `FACE[275]`/`[276]` and the
+T0M/TDB pole families, so the cell stays `REAL` in the ladder. Nothing was patched:
+there is nothing to patch without matching one compiler's rounding.
 
 ### Honda `COUNTS.V` 14890/14889: one vertex in, two `VERTEX_POINT`s out
 

@@ -131,6 +131,19 @@ impl MathFunctionSetRoot {
                     f2,
                     gnr1
                 );
+                eprintln!(
+                    "FSRDBG mat k={} df=[[{:.17e},{:.17e}],[{:.17e},{:.17e}]] ff=({:.17e},{:.17e}) gh=({:.17e},{:.17e}) chg={}",
+                    self.kount,
+                    self.df.value(1, 1),
+                    self.df.value(1, 2),
+                    self.df.value(2, 1),
+                    self.df.value(2, 2),
+                    self.ff.value(1),
+                    self.ff.value(2),
+                    self.gh.value(1),
+                    self.gh.value(2),
+                    change_direction as i32
+                );
             }
             let previous_minimum = f2;
             let oldgr = gnr1;
