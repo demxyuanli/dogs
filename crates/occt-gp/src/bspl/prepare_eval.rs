@@ -2,7 +2,7 @@
 //! Source: `BSplSLib.cxx:313-733` and `cxx:1519-1605`.
 //! Pole/knot slices are 0-based; OCCT `Array` Lower is treated as 1.
 
-use crate::bspl::bohm::bohm;
+use crate::bspl::bohm::{bohm, eval};
 use crate::bspl::build_knots::build_knots;
 use crate::bspl::knots::pole_index;
 use crate::bspl::locate::locate_parameter;
@@ -345,16 +345,34 @@ pub fn surface_dn(
     );
     let stride = (dim * (prep.d2 + 1)) as usize;
     let kmax = n1.min(prep.d1);
+    // `BSplSLib::D1` / `D2` reduce row `k` with a **decreasing** order: row 0
+    // through `Bohm(u2, d2, n1, ...)`, row 1 through `Bohm(u2, d2, n1-1, ...)`
+    // and the last row through `Eval` (`BSplSLib.cxx:1122-1127` for `D2`,
+    // `:1032-1034` for `D1`). Running `Bohm(u2, d2, n2, ...)` on every row -
+    // what this loop used to do - is a different arithmetic sequence for every
+    // row except the first, so the derivative rows disagreed with OCCT in the
+    // last ulps.
     for k in 0..=kmax {
         let start = (k as usize) * stride;
-        bohm(
-            prep.u2,
-            prep.d2,
-            n2,
-            &prep.knots2,
-            dim,
-            &mut prep.poles[start..],
-        );
+        let order = n1 - k;
+        if order >= 1 {
+            bohm(
+                prep.u2,
+                prep.d2,
+                order,
+                &prep.knots2,
+                dim,
+                &mut prep.poles[start..],
+            );
+        } else {
+            eval(
+                prep.u2,
+                prep.d2,
+                &prep.knots2,
+                dim,
+                &mut prep.poles[start..],
+            );
+        }
     }
     if prep.rational {
         let mut ders = [0.0f64; 3];
