@@ -3096,6 +3096,44 @@ implementing OCCT's raw `BSplCLib::Eval` ordering as a *distinct* second evaluat
 dispatch and it is what `geom_bnd_lib/surface3d.rs` already needed, but it is
 explicitly **not** a fix for any graded cell.
 
+Follow-up 2 is now done and it is **not** the cause either. `BSplSLib` uses two
+different primitives depending on the requested order, and the port had them mixed:
+
+| OCCT | primitive sequence |
+|---|---|
+| `D0` -> `HomogeneousD0` (`BSplSLib.cxx:737-779`, `:781-851`) | two de Boor `BSplCLib::Eval` calls, **never** `Bohm` (`cxx:840-842` rational, `:852-854` non-rational) |
+| `D1` (`cxx:1032-1034`) | `Bohm(u1, d1, 1)`, `Bohm(u2, d2, 1)`, then `Eval(u2, d2)` for the last row |
+| `D2` (`cxx:1122-1127`) | `Bohm(u1, d1, 2)`, `Bohm(u2, d2, 2)`, `Bohm(u2, d2, 1)`, then `Eval(u2, d2)` |
+
+So the second-direction reduction uses a **decreasing** order per row: row `k` goes
+through `Bohm(u2, d2, n1-k)` and the last row through `Eval`. `surface_dn` ran
+`Bohm(u2, d2, n2)` on *every* row, which is a different arithmetic sequence for
+every row after the first. Fixed to the decreasing order.
+
+Two measurements bound this:
+
+* The `D0` arm was already faithful: `surface_d0::homogeneous_d0`
+  (`bspl/surface_d0.rs:33-34`) is exactly the two-`Eval` sequence, so there was no
+  `D0` defect to fix. A first attempt that added a `D0` branch to `surface_dn` was
+  dead code (the `d0` accessor reaches `surface_d0`, not `surface_dn`) and was
+  reverted.
+* The `D1`/`D2` fix is a measured no-op on the graded cells: `occ` `read`
+  reproduces `T0M`'s four `REAL` pair values to the last digit, because `Extrema`
+  reaches `D2` through `GeomAdaptor_Surface::EvalD2` -> `BSplSLib_Cache::D2Local`,
+  never through this raw path.
+
+That pins the remaining difference to the **cache** layer rather than the raw
+evaluator: `BSplSLib_Cache::D0Local/D1Local/D2Local` (`BSplSLib_Cache.cxx:309-345`
+and on) over `BSplSLib::BuildCache` (`cxx:259-297` -> `BSplSLib::BuildCache`). The
+primitives under it are already verified equal -
+`PLib::NoDerivativeEvalPolynomial` (`PLib.cxx:1030-1048` with
+`eval_poly0_runtime` `:815-835`) stores the highest coefficient group at offset
+`DegreeDimension` and steps with stride `Dimension`, which is exactly
+`no_derivative_eval_polynomial` (`bspl/coefs.rs:144-162`), and
+`aCacheCols = aDimension*(aMinDegree+1)` matches the port's
+`cache_cols = pw_col*(min_degree+1)`. So the next and last place to look is the
+pole array `BuildCache` produces, not the evaluator.
+
 ### `occ` write-mode audit 2026-12-04: the four `T0M` strips are ONE family in four modes, always OCCT +/- one contour sliver
 
 The rung table used to claim `occ` is `0 REAL` outside `read`. Measured, that is
