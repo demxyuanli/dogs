@@ -156,37 +156,39 @@ TDB|rt-step|FACE[313] area|54.807487482971013|54.793146847752084|edgeproj-window
 # area): the two faces are twins of one BSpline patch whose u = 0 boundary is a
 # degenerate pole row, i.e. the whole row maps to the single point
 # (-4921.9182348720997, -552, -450.76349208180102) (port --ptuv: `urow gap min=0`,
-# `iso_deg=(true,false)`). Every v in [0,1] is therefore an exact preimage, and
-# the projected corner v is what the two oracle versions disagree on. Measured,
-# not inferred:
-#   OCCT 8.0.0 (`zz_getline_dbg end4.stp 242.69 242.71 5.08e-2`), on both twins
-#     (FACE 5715 / 7302): the top edge is the third one, its pcurve is
-#     accepted -- `end3=(-0.000000000,1.000000000) ... maxdist=5.070596e-03
-#     verdict=accept` (the face's FixShape.Tolerance3d is 5.08e-2), and every
-#     Extrema_ExtPS window it prints reports `nb=1`:
-#       ext     win [0,1]x[0,1]                -> uv=(0.0, 0.034282165416777) d2=0
-#       ext0    win [0,1]x[-2.47e-4,1+2.47e-4] -> uv=(0.0, 0.033811389757405) d2=0
-#       ext1    win [-1.05e-4,1+1.05e-4]x[0,1] -> uv=(0.0, 0.056088153365419) d2=2.10e-25
-#       ext2    win [-1.05e-4,1.05e+0]x[-2.47e-4,1+2.47e-4]
-#                                              -> uv=(0.0, 0.055146874382966) d2=3.23e-27
-#     i.e. on this degenerate row 8.0.0 keeps exactly one foot per window.
-#   port (release record_dump, ZZ_VOU on the same corner point):
-#     `du=5.330542526e-4 dv=0.0 ... ext=(-1.49e-15, 0.3127985802939632) d=0`
-#     and `--ptuv` on the same face (explicit [uf-du,ul+du] window, PCONFUSION)
-#     enumerates three feet, all `d=0`:
-#       (0.0, 0.03428216363210632), (0.0, 1.0), (0.0, 0.55819928327097723)
-#     The real call's picked foot is 0.31279858, which is NOT the first of that
-#     enumerated list, so the tie-break rule itself is still UNPINNED; all this
-#     family records is the measured outcome: 8.0.0 lands on v = 1.0, the port
-#     does not, and `v = 1.0` is the singular end of the row where getLine's
-#     normal check is disabled (ShapeConstruct_ProjectCurveOnSurface.cxx:
-#     1040-1046), so 8.0.0 accepts the 2-pole chord while the port returns null
-#     from getLine, falls through to `Perform`'s tail and stores the deg-3 /
-#     25-pole interpolate (cxx:769-771) whose C2 bow reaches v = 1.0001303 and
-#     adds 7.559e-3 of BRepGProp_Sinert contour area. The port cannot follow
-#     8.0.0 here without abandoning the 8.0.1 Extrema_GenExtPS rewrite (see
-#     docs/goals/brep-kernel-parity/notes/T001-residual-map.md).
-end4|read|FACE[275] area|242.69971774277101|242.70727699566811|end4-pole-row-tie: OCCT corner v=1.0 -> getLine accept -> 2-pole chord; port v=0.31279858 -> bail -> deg-3/25 interpolate (family block above).
+# `iso_deg=(true,false)`). Every v in [0,1] is therefore an exact preimage, so the
+# projected corner v is a flat-direction artefact. Measured on BOTH sides at the
+# production window and flag (`ValueOfUV`: flag MIN per
+# ShapeAnalysis_Surface.cxx:1350, preci = the face's 5.08e-2, du =
+# min(myUDelt, UResolution) = 5.330542525657e-4, dv = min(myVDelt, VResolution) =
+# 0), same corner point, OCCT 8.0.1 (`zz_extps801`) and the port (`--ptuv`):
+#   OCCT FACE 7302 (area 242.699717742771) -> nbext=2
+#     sol1 uv=(0.0, 0.162867336152)   sqdist=8.43e-25  (d=9.18e-13)
+#     sol2 uv=(0.0, 1.000000000000)   sqdist=0.0
+#   port FACE[275]                          -> nbext=2
+#     sol1 uv=(0.0, 0.31279858029396324)  d=0
+#     sol2 uv=(0.0, 0.65112843551797051)  d=0
+#   Both sides enumerate exactly TWO feet (the earlier "three feet" reading was a
+#   --ptuv artefact: the probe used Extrema_ExtPS's own default
+#   Extrema_ExtFlag_MINMAX, so it also ran the maximum pass, which on a collapsed
+#   row reports a foot per node). OCCT keeps sol2 because its residual is
+#   strictly smaller (0 < 8.43e-25) and ValueOfUV's scan is a strict
+#   `dist2Min > dist2` (ShapeAnalysis_Surface.cxx:1359-1369), so it answers
+#   v = 1.0. Note OCCT's winning foot sits exactly on the window's upper v bound
+#   (`vsup = vl + dv = 1.0` because `dv = 0`), i.e. it is a bound-clamped root.
+#   The port's two residuals are both exactly 0, i.e. an exact tie, so the same
+#   strict scan keeps sol1 and answers v = 0.31279858 (an interior root). The v
+#   values themselves differ a lot because v IS the flat direction: nothing fixes
+#   it, and each side lands where its own iteration stops.
+#   v = 1.0 is the singular end of the row where getLine's normal check is
+#   disabled (ShapeConstruct_ProjectCurveOnSurface.cxx:1040-1046), so 8.0.1
+#   accepts the 2-pole chord while the port returns null from getLine, falls
+#   through to `Perform`'s tail and stores the deg-3 / 25-pole interpolate
+#   (cxx:769-771) whose C2 bow reaches v = 1.0001303 and adds 7.559e-3 of
+#   BRepGProp_Sinert contour area. The port cannot follow 8.0.1 here without
+#   reproducing its exact rounding on a flat objective (see
+#   docs/goals/brep-kernel-parity/notes/T001-residual-map.md).
+end4|read|FACE[275] area|242.69971774277101|242.70727699566811|end4-pole-row-tie: both sides nbext=2 (OCCT 8.0.1, prod window); OCCT sol2 v=1.0 wins on residual 0 < 8.43e-25 -> getLine accept -> 2-pole chord; port both residuals 0 -> keeps sol1 v=0.31279858 -> bail -> deg-3/25 interpolate (family block above).
 end4|read|FACE[276] area|242.69972105709468|242.70728034360687|end4-pole-row-tie, mirrored twin (family block above).
 end4|rt-step|FACE[275] area|242.69971774796903|242.70727700104655|end4-pole-row-tie: each engine reads back its own written STEP; the corner tie reproduces because both files round the same way (family block above).
 end4|rt-step|FACE[276] area|242.69972106027021|242.70728034695523|end4-pole-row-tie, mirrored twin, rt-step (family block above).

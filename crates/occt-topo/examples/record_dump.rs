@@ -760,8 +760,15 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                     }
                 }
             }
-            let ex = occt_geom::extrema_surf::ExtPs::with_window(
-                &p,
+            // `ShapeAnalysis_Surface.cxx:1350`: `myExtPS.SetFlag(Extrema_ExtFlag_MIN)`
+            // before the first `Initialize`. `Extrema_ExtPS`'s own default is
+            // `Extrema_ExtFlag_MINMAX` (`Extrema_ExtPS.hxx:60`), so a bare
+            // `with_window` would also run the maximum pass and, on a collapsed
+            // pole row where every node sits at the same distance, report a foot
+            // per node. Set the flag the way `ValueOfUV` does.
+            let mut ex = occt_geom::extrema_surf::ExtPs::new();
+            ex.set_flag(occt_geom::extrema_surf::ExtremaExtFlag::Min);
+            ex.initialize(
                 s.as_ref(),
                 uf - du,
                 ul + du,
@@ -770,6 +777,7 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                 occt_core::precision::PCONFUSION,
                 occt_core::precision::PCONFUSION,
             );
+            ex.perform(&p);
             {
                 // `ShapeAnalysis_Surface.cxx:1332-1346`: the window the real
                 // `ValueOfUV` uses, `du = min(myUDelt, UResolution(preci))` with

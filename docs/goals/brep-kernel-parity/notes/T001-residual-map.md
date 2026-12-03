@@ -77,6 +77,17 @@ the next section. Ladder totals: **39 models x 7 modes = 273 records**, which is
 exactly the record count the seven rung runs produced, so no cell is missing from
 the matrix.
 
+Re-run 2026-12-03 on a fresh `release` build of the then-current tree (the one
+carrying the `--ptuv` `SetFlag(MIN)` diagnostic change and the uncommitted
+`shhealing`/`step-format` work; the `DOGS_FIX_TIME`/`DOGS_PCCHECK_TIME`
+instrumentation that landed later in `gen_ext_ps/engine.rs`,
+`projection_cache/line_pcurve.rs` and `surface_projector/curve_projection.rs` is
+gated off by default and cannot change these numbers): **every rung reproduces
+the table above cell for cell** - `l0` 35 records / 2 TINY, `l1` 28 / none, `l2`
+42 / 9 THRESH + 3 TINY, `iges` 14 / 7 THRESH, `brep` 84 / 4 THRESH, `occ` 56 /
+2 STRUCT + 8 KNIFE + 32 THRESH + 3 TINY - so there is no regression to attribute
+and the rung table may be quoted from either date.
+
 | band | cells | meaning |
 |---|---|---|
 | `STRUCT` | 4 | 2 `acs10` (OCCT IGES reader defect, below) + 2 Honda `COUNTS.V` |
@@ -418,6 +429,90 @@ same argument would then have to be re-litigated for `end4` `FACE[275]`/`[276]` 
 T0M/TDB pole families, so the cell stays `REAL` in the ladder. Nothing was patched:
 there is nothing to patch without matching one compiler's rounding.
 
+### Honda `FACE[2010]` / `FACE[2250]` area: the same one-edge signature, measured, and it points both ways
+
+The other two Honda `read` `REAL` area cells were previously attributed to the
+`FACE[527]` mechanism by family membership rather than by measurement. Both are
+measured here. `FACE[2010]` (area `37.349744297676295` vs the port's
+`37.354622304454928`, `1.3e-4` relative) is the **same signature on a different
+surface class**: a full angular band, not a thin degenerate strip.
+
+Pairing is exact. Port `--faceuv` on the port bbox
+(`-5.32313146110214053, 69.6659552040233052, -179.065273444089968,
+1.09941678248394004, 77.43224983397279, -169.544999899999993`) selects
+`FACEUV idx=7313 type=BSpline U=[0,1] V=[-1.57079632679490011,-0.35675570466134199]`
+`tol=1e-7`; `zz_face_pc_compare` on the area bracket `37.3496..37.3498` selects
+OCCT face `4347` with `uv=(0.000000000000,1.000000000000,
+-1.5707963267949028,-0.356755704661)` - same surface, same domain, same four edges.
+
+`u` here is the angular direction (`u` in `[0,1]` wraps one full turn: the
+`v = vmax` edge is a 3D `Circle`), so `u = 0` and `u = 1` are the same seam. Per
+edge, port `--faceuv` against OCCT `zz_face_pc_compare`:
+
+| edge | OCCT | port |
+|---|---|---|
+| `v = vmax`, 3D `Circle` | `Geom2d_BSplineCurve` deg 1 poles 2, `P1 (1.000000000000008, -0.35675570466135509)`, `P2 (-7.3675115953139873e-15, -0.35675570466134038)` | deg 1 poles 2, `UVPTS (1.00000000000000799, -0.35675570466135526) -> (-7.9e-16, -0.35675570466134354)` - agrees to `6.5e-15` |
+| `u ~ 0`, 3D `Ellipse` | deg 3 poles 25, `P1 (0, -0.35675570466134199)`, `P19 (-0.00018795055656313544, -1.2948387237486985)`, `P25 (-2.3215279230526322e-05, -1.5707963267949001)` | deg 3 poles 25, `pcb [-0.00018795055655748, -1.57079632679490011, 0.00001472891302465, -0.35675570466134199]`, `UVPTS (0, ...) -> (-0.00002321527923402, -1.57079632679490011)` - every checked pole agrees to `2e-15` |
+| `v = vmin`, no 3D curve | `Geom2d_Line` at `v = -1.570796326795`, from `u = -0.000023215279` to `u = 0.999886363636`, parameter range `(0, 0.999909578916)` | straight UV line at `v = -1.57079632679490011`, from `-0.00002321527923402` to **`1.00000000000000000`**, range `(0, 1.00002321527923410)` |
+| `u ~ 1`, 3D `Ellipse` | **`Geom2d_BSplineCurve` deg 1 poles 2**, `P1 (0.9998863636363633, -1.5707963267949028)`, `P2 (0.99999999999999811, -0.35675570466134243)` | **deg 3 poles 25**, `pcb [0.99997706913816142, -1.57079632679490011, 1.00019063237836803, -0.35675570466134199]`, `UVPTS (1.0, -1.57079632679490011) -> (1.0, -0.35675570466134199)` |
+
+So two of the four edges are identical to `1e-15` and exactly **one** differs, the
+boundary on the `u = 1` seam - and it differs the same way as `FACE[527]`: OCCT
+keeps a **2-pole deg-1 chord** whose span in `u` is `1.1e-4`, the port stores a
+**25-pole deg-3** interpolant whose `u` wanders from `0.99997707` up to
+`1.00019063`, i.e. `1.9e-4` *outside* the patch. The `v = vmin` line inherits the
+moved corner, which is why its end reads `1.0` instead of `0.99988636`.
+
+`0.9998863636363633 = 1 - 1/8800` and `1/8800 = (1/44)/100/2` is exactly
+`Extrema`'s **last** grid sample for `[0,1]` with `usample = 44` - the mirror of
+`FACE[527]`, where OCCT's winning foot was the *first* sample `+1/8800`. Both
+faces therefore show the same signature: OCCT's corner `u` sits on an `Extrema`
+grid sample because the solver never moves along the flat/periodic direction,
+while the port's lands on `1.0` (a window bound). From there `getLine`'s
+collinearity test rejects the chord on the port side and `Perform`'s tail stores
+the interpolant (`ShapeConstruct_ProjectCurveOnSurface.cxx:769-771`), whose
+overshoot contributes the `4.878e-3` of contour area.
+
+`FACE[2250]` (area `5.7574322968056864` vs `5.7561973928486401`, `2.1e-4`
+relative) is the third cell and it carries the **mirror image** of that signature,
+which is the strongest evidence that the mechanism is a coin flip and not a
+missing branch.
+
+Pairing: port `--faceuv` on the port bbox selects `FACEUV idx=7856 type=BSpline
+U=[1.1363636373605e-4, 1.0] V=[-1.57079632679490833, 1.57079632679489034]
+tol=1e-7`; `zz_face_pc_compare` on `5.7574..5.7575` selects OCCT face `4890`
+`uv=(0, 1, -1.5707963267948899, 1.5707963267948899)`. Seven edges per side:
+
+| edge | OCCT (face `4890`) | port (`idx=7856`) |
+|---|---|---|
+| `e1` `0..0.17224`, 3D `BSpline` | `BSpline` deg 3 poles 25, `P1 (1.0000000000000033, 0.86955444318907316)`, `P25 (0.36770219344102478, 0.18093931357206552)` | poles 25, `UVPTS 1.00000000000000333,0.86955444318907249 -> 0.36770219344102650,0.18093931357208035` - agrees |
+| `e2` `0.86954..1.57080` | `BSpline` deg 3 poles 25, `P1 (1.0000162499215282, 0.86955783888488658)`, `P25 (1.0000052257010508, 1.5707963267948899)` | poles 25, `UVPTS 1.00001624992154037,0.86955783888488869 -> 1.00000522570112116,1.57079632679488990` - agrees |
+| `e3` `0..1.000005225701` | `Geom2d_Line`, `uv` from `1.000005225701` to **`-0.000000000000`** | line, `UVPTS 1.00000522570112116 -> 0.00011363636375905` (**`1/8800`**) |
+| `e4` `4.71239..7.85398`, 3D `Ellipse` | **`BSpline` deg 3 poles 25**, `P1 (-3.2686877615048542e-15, 1.5707963267948899)`, `P25 (-4.689141944223036e-05, -1.5707963267948899)` | **analytic** (`npoles=None`), `pcb [1.1363636373605e-4, -1.57079632679490544, 1.1363636375904e-4, 1.57079632679489034]` |
+| `e5` `0..1.000046891419`, no 3D curve | `Geom2d_Line`, `uv` from **`-0.000046891419`** to **`1.000000000000`** | line, `UVPTS 0.00011363636373605 -> 0.99988636363626349` |
+| `e6` `4.71239..5.23726`, 3D `Ellipse` | **`BSpline` deg 3 poles 25**, `P1 (1.0, -1.5707963267948899)`, `P25 (0.99998693894300961, -1.045943787156828)` | **deg 1 poles 2**, `UVPTS 0.99988636363626349,-1.57079632679490833 -> 0.99998693894300450,-1.045943787156818` |
+| `e7` `0..0.23476`, 3D `BSpline` | `BSpline` deg 3 poles 47, `P1 (0.36770219344102828, 0.18093931357206336)` | deg 3 poles 47, `UVPTS 0.36770219344103050 -> 0.99998693894298463,-1.045943787156819` - agrees |
+
+Three of seven agree; the two seam edges (`u ~ 0`, `u ~ 1`) are where the sides
+part, and here it is the **port** that stores the simple `2-pole` / analytic
+pcurve while **OCCT** stores the 25-pole deg-3 interpolant - exactly reversed
+from `FACE[527]` and `FACE[2010]`, on the same model, through the same code. That
+is a direct demonstration that `getLine`'s accept/reject at a degenerate seam is
+decided by rounding rather than by a ported branch, and it is consistent with the
+tilt census already recorded for `end4` (the port has 101 exact `(0.,1.)`
+directions against OCCT's 78, and 20 tilted against OCCT's 43 - both sides take
+both outcomes).
+
+The `v = +-pi/2` lines show the second-order consequence: OCCT's corner `u` is
+exactly `0.0` and `1.0`, the port's is `1/8800 = 1.1363636373605e-4` and
+`0.99988636363626349 = 1 - 1/8800`. Both values are again `Extrema` grid samples
+for `usample = 44` (`(1/44)/100/2`), i.e. the corner projection stays on its
+starting sample.
+
+The cell therefore stays `REAL`, unpatched: matching either side's choice means
+reproducing one compiler's rounding on a right-hand side built from a few ulp of
+the coordinates.
+
 ### Honda `COUNTS.V` 14890/14889: one vertex in, two `VERTEX_POINT`s out
 
 Measured 2026-12-02 on `.target-gate/record/Honda GX390 horizontal shaft.port.rt-step.step`
@@ -481,12 +576,45 @@ and cannot un-create the one the earlier loops used. That is exactly what the
 Face order is ruled out as the difference: all four faces belong to shell
 `#781749`, where `#704079` is entry 79 and `#756129` / `#756435` / `#756462` are
 entries 541 / 543 / 544, so OCCT visits `#704079` first too and runs the same
-create-then-late-bind sequence. It is not
-`ShapeFix_Wire::FixConnected` either: with `ZZ_PORT_FC` every traced junction at
-that point reports `same=true`, so no `Replace`/`CombineVertex` is due there; and
-`FixConnected` is **per wire**, while the two vertices sit in the two *different*
-bounds of face `#704079` (`#703417` and `#703721`), so no single wire ever holds
-both and no per-wire fix on either side can unify them.
+create-then-late-bind sequence.
+
+**The collapse on the OCCT side is `ShapeFix_Wire::FixConnected`, measured**
+(2026-12-03, patched `TKShHealing` with `zzReplace` hooks on every
+`Context()->Replace` site, `specs/occt_probe/_dbg/run_patched.bat` with `ZZCTX`
++ `ZZREPL` + `ZZWIRE`, reading the port-written `rt-step` file). Near that point
+the trace holds exactly four replaces, and the vertex one is
+
+```text
+ZZREPL old=000001DFCB572580 t7 new=000001DFCB5719A0 t7
+ZZCTX wire-fixconnected-done1-b rec old=...572580 tol=0.000851515 -> new=...5719A0 tol=0.000851515
+ZZREPL old=000001DFBF8B0900 t6 new=000001DFC0E70D00 t6 fv=...5719A0 lv=...5714A0
+```
+
+`t7` is `TopAbs_VERTEX`, `t6` is the edge; one vertex plus one `E2` replace and
+**no** `E1` replace is exactly the DONE1 shape of
+`ShapeFix_Wire.cxx:1519-1526` (`V = V1` when `V2` is not `E2`'s last vertex, so
+`Replace(V2, V1)`) followed by `cxx:1760-1780`. The wire that carries it is a
+**5-edge** bound whose junction pairs `lv=5719A0` with `fv=572580`, both
+`tol = 8.515147e-4`:
+
+```text
+ ZZW m=3 e=...0F80 ori=0 fv=...572620 lv=...5719A0
+ ZZW m=4 e=...0900 ori=0 fv=...572580 lv=...5714A0
+```
+
+So a **single** wire does hold both vertices, and the earlier "the two vertices
+sit in the two different bounds of `#704079`, so no per-wire fix can reach them"
+reading is **retracted**: OCCT's DONE1 arm does span them. What actually differs
+is the *binding* upstream, not the fix. On the same file the port's `ZZ_PORT_FC`
+trace reports `same=true` at the matching junction (`v1 == v2`, one vertex,
+`tol = 8.515147361e-4`), i.e. the port's translation already put the same vertex
+on both sides there, and the port keeps the `1e-7` vertex in the *other* bound
+where OCCT uses the `8.515e-4` one. Both engines hold the same two vertices; the
+port assigns them one-per-wire (each internally consistent), OCCT assigns the
+`8.515e-4` one to both wires and leaves the `1e-7` one orphaned at a split
+junction, which is what its DONE1 arm then removes. With no split junction on the
+port side there is nothing for the port's own DONE1 arm to merge, so the count
+stays two.
 
 Duplicate `VERTEX_POINT`s are not themselves the problem. Scanning the 74
 port-written `.rt-step` / `.x-step` files of the small and medium rungs for
@@ -1299,6 +1427,16 @@ The only structural cell in the whole flex rung is Honda's `COUNTS.V`
 harness exits 6 when graded mismatches are present, so a nonzero exit on this rung
 is the expected state, not a failure.
 
+Re-measured 2026-12-03 on a fresh `release` build of the current tree, `rt-brep` /
+`x-brep` / `rt-iges` / `x-iges` only (the `read` / `rt-step` / `x-step` half was
+re-verified the same day): **every cell reproduces**. Honda `rt-brep` gives exactly
+the 12 documented cells (`FACE[527]`/`[2010]`/`[2250]` area plus
+`FACE[622]`/`[1376]`/`[1481]`/`[1691]`/`[1851]`/`[2019]`/`[2271]`/`[2301]`/`[8488]`
+bbox), `x-brep` 0/0, `rt-iges` the same 8 (`FACE[527]`/`[2010]`/`[2250]` area +
+`FACE[622]`/`[1671]`/`[1691]`/`[2019]`/`[8458]` bbox), `x-iges` the single
+`FACE[8458]` bbox; `end4` stays KNIFE-only in `rt-brep`/`rt-iges` and
+THRESH-only in `x-brep`/`x-iges`. 0 STRUCT in all eight records.
+
 ### Honda written-file REAL cells: split into reader-side and writer-side
 
 `rt-step` reports 14 REAL cells and `x-step` 5. The difference between the two
@@ -1849,8 +1987,11 @@ arc4 `0.0075993` — the `+7.56e-3` delta is the arc-4 term.
 
 Same family as the parked `pole-endpoint-rule` / `pole-window-rule` items for
 Honda `FACE[2010]`/`[527]`/`[2250]` (the pcurve endpoint at a degenerate pole row
-is decided by `ShapeAnalysis_Surface::ValueOfUV` + `getLine`'s corner cache); end4
-`FACE[275]` is a second, cheaper instance of it.
+is decided by which `Extrema_ExtPS` foot `ShapeAnalysis_Surface::ValueOfUV` keeps
+out of the tied ones); end4 `FACE[275]` is a second, cheaper instance of it. The
+earlier "`getLine` corner cache" attribution is withdrawn - measured on both
+sides, OCCT's own `ValueOfUV` returns the tied-row answer without any cache, see
+"`--ptuv` flag artifact, and the window `ValueOfUV` really uses".
 
 ### Every `v` on the degenerate row is an exact preimage
 
@@ -1952,11 +2093,28 @@ them are exact minima. Measured per side:
 | probe | feet kept for `P0` |
 |---|---|
 | OCCT 8.0.0 (`zz_getline_dbg end4.stp 242.69 242.71 5.08e-2`) | `nb=1` in every window it prints: `(0, 0.034282165416777)` for `[0,1]x[0,1]`, `(0, 0.033811389757405)` for the `v`-padded window, `(0, 0.056088153365419)` / `(0, 0.055146874382966)` for the `u`-padded ones, all `d2 = 0` or `~1e-25` |
-| port `--ptuv` (explicit `[uf-du,ul+du]` window, `PCONFUSION`) | 3, all `d = 0`: `(0, 0.03428216363210632)`, `(0, 1.0)`, `(0, 0.55819928327097723)` |
+| port `--ptuv`, window `[0,1]x[0,1]` (`du = dv = 0`) | 1: `(0, 0.03428216363210632)`, `d = 0` - matches the 8.0.0 row above |
 | port real call (`ZZ_VOU` on the corner) | `du=5.330542526e-4 dv=0`, `ext=(-1.49e-15, 0.3127985802939632)`, `d=0` |
 
-The real call's foot `0.31279858` is not the first of the enumerated list, so the
-tie-break rule is **still unpinned**; what is established is the outcome. On both
+**CORRECTION (2026-12-03): the `--ptuv` row that used to be here ("3 feet:
+`(0, 0.03428216363210632)`, `(0, 1.0)`, `(0, 0.55819928327097723)`") was a probe
+artefact and so was the "tie-break rule is still unpinned" conclusion drawn from
+it.** `--ptuv` used `ExtPs::with_window`, which keeps `Extrema_ExtPS`'s own
+default `Extrema_ExtFlag_MINMAX` (`Extrema_ExtPS.hxx:60`), while
+`ValueOfUV` sets `Extrema_ExtFlag_MIN` (`ShapeAnalysis_Surface.cxx:1350`); the
+maximum pass reports a foot per node on a collapsed row. It also used
+`preci = 5.08e-2` instead of the face's own `1.0e-2`, which changes
+`UResolution`/`VResolution` and therefore the window. With both fixed, `--ptuv`
+reproduces the real call exactly (`nbext = 2`,
+`sol1 = (0, 0.31279858029396324)`, `sol2 = (0, 0.65112843551797051)`, both `d = 0`),
+and OCCT 8.0.1 at the same window also reports `nbext = 2` - `(0, 0.162867336152)`
+at `sqdist = 8.43e-25` and `(0, 1.0)` at `sqdist = 0`, so it keeps the second. The
+tie-break rule is therefore **pinned**: a strict `dist2Min > dist2` scan, which
+keeps the earlier foot on an exact tie (port) and the later one when it is
+strictly closer (OCCT). See "`--ptuv` flag artifact, and the window `ValueOfUV`
+really uses".
+
+What is established is the outcome. On both
 twins the 8.0.0 probe accepts the top edge — `end3=(-0.000000000,1.000000000)`,
 `maxdist=5.070596e-03`, `verdict=accept` against the face's
 `FixShape.Tolerance3d = 5.08e-2` — because `v = 1.0` is the singular end of the
@@ -2071,11 +2229,311 @@ notes were partly misleading in that direction:
   (`Extrema_GenExtPS.cxx:978`, `:1081`), so the missing flag is not the cause
   either.
 
-What is left to pin is the solution enumeration itself on the degenerate row: the
-`8.0.0`/`8.0.1` probe keeps a **single** foot (`nb=1`) for the corner point in every
-window it prints, while the port enumerates several, and `ValueOfUV`'s selection is
-a strict `dist2Min > dist2` scan (`cxx:1357-1369`) which keeps the *first* of an
-exact tie. So the next concrete step is a local one: dump both grids
-(`myusample`/`myvsample`, including the `300` degenerate-side replacement at
-`Extrema_ExtPS.cxx:237-261`) and both solution lists for the same window and
-`preci = 5.080e-2`, then compare element types and `is_min` verdicts node by node.
+**RESOLVED 2026-12-03** - the "what is left to pin" paragraph that used to close
+this section is answered by "`--ptuv` flag artifact, and the window `ValueOfUV`
+really uses" below. The `nb=1` in the probe was an artefact of an assumed
+`du = 7.6e-08` plus `preci = 5.08e-2`; at `ValueOfUV`'s real window the OCCT
+8.0.1 probe reports `nbext = 3` on Honda `FACE[527]` and `nbext = 2` on `end4`
+`FACE[275]`, matching the port in count and in the `u` of every foot. The strict
+`dist2Min > dist2` scan is confirmed, and the only residue is which foot has the
+smallest residual - decided by a `4e-15` step on a flat locus and therefore
+irreducible. Do not run the "dump both grids node by node" step; the port's grid is
+`nbU = nbV = 44` and OCCT enumerates the same feet, so the enumerations already
+agree.
+
+### Grid, element types and `is_min` are all faithful: the residue is the root solver
+
+Ran the "next concrete step" above as a source audit against
+`D:\source\OCCT-src` (`V8_0_1`) instead of another probe round, because every
+component it names turned out to be a line-for-line port. Checked pair by pair:
+
+| `cxx` site | port | verdict |
+|---|---|---|
+| `Extrema_ExtPS::IsoIsDeg` (`Extrema_ExtPS.cxx:32-93`) | `point_surface_extrema.rs:109-152` | same 11-sample walk, same `(U2-U1)/10`, same `PConfusion` abort, same `[TolMin, TolMax]` band, same `GeomAbs_IsoU`/`IsoV` axis mapping |
+| `Initialize` `nbU/nbV` (`cxx:237-261`) | `point_surface_extrema.rs:370-396` | 44 / 32, `300` on either degenerate side, same `GeomAbs_Plane` skip |
+| `Perform` dispatch (`cxx:269-367`) | `point_surface_extrema.rs:414-...` | same per-type split, same `TreatSolution` loop, same `myExtPExtS`/`myExtPRevS` lazy rebuild |
+| `GetGridPoints` / `fillParams` (`cxx:324-454`) | `gen_ext_ps/engine.rs:234-294` | same knot-derived params, same `nbPar < theSample` bail, same `myusample = myUParams->Length()` overwrite |
+| `BuildGrid` uniform fallback (`cxx:538-562`) | `engine.rs:588-612` | same `Pas/(n)/100` offset, same `(Pas-U0)/(n-1)` step |
+| `ComputeEdgeParameters` (`cxx:460-526`) | `engine.rs:299-345` | same confused-point early return, same `aDiffDist >= aSqrDist01 - aDiffTol` test, same interior ratio |
+| face/edge fill (`cxx:563-753`) | `engine.rs:395-546` | same `Extrema_Node` grid, same `Extrema_Face` interior, same `-1.` / `RealLast()` boundary sentinels |
+| `Perform` `is_min` classifier (`cxx:978-1079`) | `engine.rs:700-769` | same `Face` short-circuit, same `UIsoEdge`/`VIsoEdge`/`Node` boundary conditions, same down/right/lower-left neighbour compares |
+| `FindSolution` (`cxx:933-951`) | `engine.rs:636-661` | same `Tol = (mytolu, mytolv)`, same bounded `math_FunctionSetRoot::Perform` |
+| `Extrema_FuncPSNorm` (`Value`/`Values`/`GetStateNumber`) | `gen_ext_ps/func_ps_norm.rs:126-212` | same `F1 = (S-P).Su`, `F2 = (S-P).Sv`, same `PConfusion^2` dedup on `(u,v)` |
+| `SearchDirection` (`math_FunctionSetRoot.cxx:439-531`) | `function_set_root/direction.rs:107-177` | same Gauss 1e-9 -> SVD fallback, same `ratio = max|d_i InvLengthMax_i|` cap, same `Dy >= -Eps` -> gradient switch |
+| `Bounds` (`cxx:623-705`) | `direction.rs:254-315` | same `monratio` min, same `monratio == 0` -> `IsNewSol = false`, same post-clamp `Delta` refresh |
+
+So `nbU/nbV`, the grid nodes, the element types, the neighbour indices and the
+`is_min` accept list are all identical by construction. That kills the "port
+enumerates nodes OCCT does not" hypothesis: given the same window the port feeds
+the solver the *same* start UVs in the same order. What differs must be, for one of
+those starts, the UV the solver lands on - i.e. inside `math_FunctionSetRoot::Perform`
+(`math_FunctionSetRoot.cxx:796-1417`, a ~600-line state machine with the
+`minimize_direction_2pt`/`3pt` Brent tails) or plain floating-point divergence on
+`Su x Sv ~ 0`.
+
+Two readings were recorded here and **both are superseded** - see
+"`--ptuv` flag artifact, and the window `ValueOfUV` really uses" below. The
+`0.476747922832` figure came from `zz_extps` with an assumed `du = 7.6e-08` and
+`preci = 5.08e-2`, neither of which is what `ValueOfUV` uses. At the real window
+(`preci = 1.0e-2`, `du = 0`, `dv = 1.326017966e-4`, flag `Min`) both sides
+enumerate **three** feet at the same three `u` values
+(`1.1363636363721372e-4`, `0.58137684989429173`, `0.99988636363636363`); OCCT
+keeps the first because its residual is the smallest, the port keeps the second
+because its own residual ordering differs, and foot 3's residual is bit-identical
+on both sides. So there is no unexplained `math_FunctionSetRoot` divergence and no
+enumeration difference at this corner: the residual of a collapsed row is
+evaluation noise at the `1e-13` level and that noise picks the winner. The earlier
+`honda527-cache-seed` / `honda527-two-arms` reading (that OCCT's `1/8800` comes
+from a `NextValueOfUV` seed the port never plants) is withdrawn - `1/8800` is
+OCCT's own `Extrema` foot 1, and it equals the first `u` grid sample exactly.
+
+Closed out: the graded exposure of the whole pole-row family is bounded - every
+small and medium rung is `0 STRUCT / 0 REAL` (see the rung table), so it only ever
+decides `flex` and `occ` KNIFE cells. The grid, the element types, the `is_min`
+accept list, the solver and the surface evaluation are now pinned equal on a
+degenerate row, so the next attempt must not re-audit any of them. What remains is
+irreducible: a flat objective whose winner is decided by sub-`1e-13` rounding.
+
+### Solver stack fully audited: `SearchDirection`, `Bounds`, `Perform` and `math_FunctionRoot` are faithful
+
+Finished the audit of what the table above left open, against `D:\source\OCCT-src`
+`V8_0_1`:
+
+| `cxx` site | port | verdict |
+|---|---|---|
+| `SearchDirection` (`:439-531`) | `direction.rs:109-176` | identical, incl. `Eps = 1e-32`, `math_Gauss(DF,1e-9)` -> `math_SVD(DF).Solve(-FF, Dir)` with the default `Eps = 1e-6`, `Ninc > Neq` -> SVD, `Ninc < Neq` -> `math_GaussLeastSquare(DF)` with `MinPivot = 1e-20`, `ratio` cap, `Dy >= -Eps` -> gradient, `Dy = -GH.Norm2()` |
+| constrained `SearchDirection` (`:534-620`) | `direction.rs:182-251` | identical, incl. the by-value `ChangeDirection` that makes the `Cons == 0` recursion's switch non-propagating (`:564`) and the `!ChangeDirection` reconstruction test reading the caller's own parameter (`:604`) |
+| `Bounds` (`:623-705`) | `direction.rs:257-317` | identical, `monratio` only reduced when `-Delta(i) > Tol(i)` / `Delta(i) > Tol(i)`, `monratio == 0` -> `IsNewSol = false` + `Sol = SolSave` + `Delta.Init(0)`, then the per-component re-clamp that refreshes `Delta` |
+| `Perform` (`:889-1417`) | `perform.rs:122-741` | identical loop: `Ambda`/`Ambda2` update, the `theStopOnDivergent` early returns, `Sort || F2/PreviousMinimum > Progres` gate, the standard descent, the bordered descent with its `Stop = (Dy >= 0) || (DescenteIter >= 10)`, `DHSave = GH` placement, all six `F.Value(Sol, FF)` before `GetStateNumber`, the `Save(Kount)` history and the `0.95 * Save(Kount-5)` / `0.9 * Oldgr` switches |
+| `MyDirFunction` (`:70-195`) | `direction.rs:11-95` | identical, incl. the `<= -1e100 || >= 1e100` rejects and `GH.TMultiply(DF, FF)` |
+| `math_FunctionRoot` (`:73-136`) | `function_root.rs:26-131` | identical, incl. `F.GetStateNumber()` *before* reading `Sol.Root()`, and the 1x1 `math_MyFunctionSetWithDerivatives` adapter writing `Fs(1)`/`D(1,1)` by reference |
+
+Three cxx statements are dead assignments and the port documents each instead of
+"fixing" them: `Ambda2 = 0.5*Ambda/DH.Norm()` at `:1131` is overwritten by
+`:1168` before any read; `Sort = Bounds(...)` at `:997` is overwritten at `:1006`;
+`DescenteIter++` at `:1169` is never read before `:1055` resets it.
+
+
+The remaining pieces of the same chain, all faithful:
+
+`minimize_direction_3pt` / `minimize_direction_2pt`
+(`function_set_root/minimize.rs:13-200`) are faithful to
+`math_FunctionSetRoot.cxx:198-436` term by term, including the documented
+`MyDirFunction::Value` failure (OCCT reads an indeterminate `fsol` at `:360`;
+the port models it as `None`). `math_BrentMinimum`
+(`brent_minimum.rs`) is faithful to `math_BrentMinimum.cxx:80-205` plus
+`IsSolutionReached` (`.lxx:19-23`), `CGOLD = 0.3819660` included.
+`math_Gauss` (`linear.rs:20-93`), `math_GaussLeastSquare` (`:182-219`) and
+`math_SVD::Solve`/`SVD_Solve` (`linear.rs:144-180`) match `math_Gauss.cxx:23-56`,
+`math_GaussLeastSquare.cxx:28-49` and `math_Recipes.cxx:712-748` exactly.
+
+`SVD_Decompose` (`math_Recipes.cxx:391-710`) did **not**: five deviations, all
+now fixed to the `.cxx` form.
+
+| `cxx` site | was | now |
+|---|---|---|
+| `h = f * g - s` (`:428`) | `f * g - g * g` | `f * g - s_acc` |
+| `h = f * g - s` (`:476`) | `f * g - f * f` (wrong term entirely) | `f * g - s_acc` |
+| `PYTHAG` (`:622`, `:660`, `:671`, `:686`) | `(a*a + b*b).sqrt()` | OCCT's scaled `PYTHAG` (`math_Recipes.cxx:31-45`) |
+| descent `for (l = k; l >= 1; l--)` (`:601`) | `while l >= 2`, `flag` left `true` at `l == 1` | `flag = false` at `l < 2`, which is what `fabs(rv1(1)) + anorm == anorm` always decides (`rv1(1)` is `scale * g` with `g == 0.` at `:405`) |
+| rotation `a(j, nm)` (`:629`) | `nm = i - 1` recomputed inside the sweep | `nm = l - 1`, the value the descent loop left behind (`:602`) |
+
+For the 2x2 system `Extrema_GenExtPS` actually builds, the two `h` sites were
+already numerically equal (`n == 2` means each `s` sum has one term, so
+`s == f * f`), the `l == 1` entry was harmless (`fs = sv * rv1(1) == 0`
+breaks before any rotation) and the rotation's `nm` coincided (`l == k` on the
+only reachable sweep), so the live deviation is `PYTHAG`, which `SVD_Decompose`
+calls three times per diagonalization sweep. The other three are fixed anyway so
+the routine is faithful for the general non-2x2 callers.
+
+Verified after the fix: `cargo check` clean on `occt-math` and `occt-topo`;
+`occt-math` tests `210 passed`; `l0` read `5 OK / 0 STRUCT / 0 REAL`; `occ` read
+unchanged at `0 STRUCT / 0 REAL` with the parked `T0M`/`TDB` KNIFE families; and
+the Honda `read` record is byte-identical to the pre-fix record (the only
+differing line is the `INPUT` path), so the correction is graded-neutral.
+
+`occt-topo --lib` after the fix: `966 passed, 6 failed`. The six
+(`bopds::tests::common_block_updates_and_pool_grows`,
+`bopds::tests::release_pave_blocks_keeps_common_block_members` and four
+`pave_blocks::tests::make_blocks_full_*`) fail identically with `svd.rs` stashed,
+so they belong to the uncommitted `pave_blocks`/`bopds` work in the tree and not
+to this change. Recorded so a later full-suite run is not misread.
+
+Ungraded gap recorded, not fixed: `SVD::new` (`svd.rs:19`) does not pad `U` to
+`max(RowNumber, ColNumber)` rows the way the `math_SVD` constructor does
+(`math_SVD.cxx:29-39`), so a non-square input would decompose differently. Every
+current caller is square (`svd_padded` pads itself, and the eight
+`blend`/`brep_blend` sections pass a 4x4 `gradsol`/`dedx`), so the branch is
+unreachable today.
+
+Two earlier readings of the pole-row `nbext` / `ValueOfUV` question in this
+document contradicted each other (one said "both sides keep the same three feet",
+the other said "OCCT keeps one, the port keeps another"). Both were produced by
+the same diagnostic tool with two different mistakes in its arguments; they are
+reconciled below.
+
+#### `--ptuv` flag artifact, and the window `ValueOfUV` really uses
+
+Two separate mistakes were made in this cell and both are now measured out of the
+way.
+
+**(1) The flag.** `Extrema_ExtPS`'s own default is `Extrema_ExtFlag_MINMAX`
+(`Extrema_ExtPS.hxx:60`, `:79`), and `--ptuv` used to call
+`occt_geom::extrema_surf::ExtPs::with_window`, which keeps that default. But
+`ShapeAnalysis_Surface::ValueOfUV` sets `myExtPS.SetFlag(Extrema_ExtFlag_MIN)`
+before its first `Initialize` (`ShapeAnalysis_Surface.cxx:1350`), and the
+production projection path
+(`numeric_extrema.rs::point_surface_extrema_box_reuse`, `:410-415`) already does
+the same. So `--ptuv` was running the **maximum** pass that `ValueOfUV` never
+runs. On a collapsed row every grid node sits at the same distance from the
+target corner, so the `cxx:1081-1111` neighbourhood test
+(`p1..p8 .sqr_distance() <= dist`) holds at every node and the maximum pass
+reports a foot per node - that is where the retired
+`(0, 0.55819928327097723)` foot in the `end4` "three feet" reading came from, and
+where the retired `sol[2] uv=(0.62468448025949086, …)` came from on Honda. Note
+that `(0, 1.0)` is *not* an artefact on `end4`: OCCT's own `nbext = 2` list
+contains `(0, 1.0)` at `sqdist = 0`, which is why `ValueOfUV` picks it there.
+`--ptuv` now mirrors `cxx:1350` (`ExtPs::new()`, `set_flag(Min)`, `initialize`,
+`perform`).
+
+**(2) The window.** This one mattered more, and the first correction above
+still got it wrong. `ValueOfUV` expands the bounds by
+`du = min(myUDelt, UResolution(preci))` / `dv = min(myVDelt, VResolution(preci))`
+(`cxx:1340-1352`) and the **`preci` it uses is the face's own**
+(`FixShape.Tolerance3d`, `1.0e-2` on Honda), not the `5.08e-2` that was being
+passed to `--ptuv`. The window is not cosmetic: `Extrema_ExtPS::Initialize`
+decides `bUIsoIsDeg` / `bVIsoIsDeg` by evaluating
+`IsoIsDeg(theS, myuinf, …)` at the **window** endpoints (`cxx:246-249`), so
+`du = dv = 0` evaluates the degeneracy test exactly on the collapsed row and
+reports `nbU = 300`, while the real window lands just outside it and reports
+`nbU = 44`. The two runs are therefore different grids, not the same grid with a
+different flag.
+
+Measured on Honda `FACE[527]` (OCCT face `5064`, area `0.369245284267`), corner
+point `(-197.23772769575197, -58.7091891172497, -49.192525948)`, `preci = 1.0e-2`
+(`du = 0`, `dv = 1.326017966e-4`, the values `ZZ_VOU` itself prints), flag `Min`
+on both sides. The port reports `nbU = nbV = 44`; OCCT's probe prints the feet but
+not its own `myusample`/`myvsample`, so the grid size on its side is inferred
+rather than read - the inference is strong, because OCCT enumerates exactly the
+same three `u` (`1.1363636363721372e-4`, `0.58137684989429173`,
+`0.99988636363636363`), i.e. the three `is_min` accepts of the same grid.
+The per-foot `v` and residual pairs are the table in "The two sides
+enumerate the same three feet; only `v` and the stored residual differ" above;
+foot 3's residual is bit-identical (`8.53231955087046369e-27`), so the solver and
+the surface evaluation are aligned and only the residual *ordering* moves.
+
+**(3) Everything the two engines configure is now equal.** With the window and
+flag corrected, the remaining candidate causes were checked one by one and all
+match: tolerance `Tol = Precision::PConfusion()`
+(`ShapeAnalysis_Surface.cxx:1349`, passed to `Initialize` as both `theTolU` and
+`theTolV`; the port passes `occt_core::precision::PCONFUSION` to the same two
+slots); grid `nbU = nbV = 44` (port; OCCT inferred from the identical foot list);
+`is_min` accept list; and the solver construction
+`MathFunctionSetRoot::new(&f, &tol, 100)` +
+`perform_with_bounds(&mut f, &uv, &uv_inf, &uv_sup, false)`
+(`gen_ext_ps/engine.rs:657-658`) against
+`math_FunctionSetRoot S(myF, Tol); S.Perform(myF, UV, UVinf, UVsup)`
+(`Extrema_GenExtPS.cxx:948-949`, default `NbIterations = 100`, default
+`StopOnDivergent = false`). So no configuration knob is left to differ.
+
+**(4) What does differ is the size and sign of the step off the row.** The
+`v = vmax` row is not exactly on the target point: the feet that sit on it report
+`|S - P|² = 8.53231955087046369e-27` (`d = 9.23705556488130242e-14`), a value
+three of the six feet reproduce bit for bit (OCCT foot 3, port feet 2 and 3). The
+minimum is a hair off the row, inside the `dv` expansion, and each Newton run
+climbs a different distance up that shallow slope - foot 3 on the port even lands
+on the other side of the row:
+
+| foot | OCCT `v` | `d²` OCCT | port `v` | `d²` port |
+|---|---|---|---|---|
+| 1 | `0.00027862086290933615` | `5.705e-27` | `0.00027862086291006` | `9.744e-27` |
+| 2 | `0.00027862086290774947` | `8.078e-27` | `0.00027862086290804` | `8.532e-27` |
+| 3 | `0.0002786208629064687` | `8.532e-27` | `0.00027862086290494` | `8.532e-27` |
+
+OCCT's three residuals are strictly ascending (`5.705 < 8.078 < 8.532`), so its
+strict `dist2Min > dist2` scan keeps foot 1 at the smallest possible residual; the
+port's foot 1 overshoots the optimum and reports `9.744e-27`, worse than the row
+itself, so the same scan keeps foot 2. Every `v` in the table is within `4e-15`
+absolute (`1.4e-11` relative) of `vmax` - four orders of magnitude below the
+`1e-7` convergence tolerance, and inside the `dv` expansion - and the whole
+residual spread it produces is `4e-27`, the square of the `~1e-13` row offset.
+Reproducing this would require
+identical floating-point ordering inside `math_FunctionSetRoot`'s iteration, not a
+corrected branch. **This family is irreducible by construction**, and the same
+argument covers `end4` `FACE[275]`/`[276]`, Honda `FACE[2010]` and `FACE[2250]`.
+
+Consequences for the ledger:
+
+- The `0.476747922832` figure (and the `nb=1` beside it) came from `zz_extps` with
+  an assumed `du = 7.60075e-08` and `preci = 5.08e-2`. Neither is what `ValueOfUV`
+  uses; it must not be quoted as OCCT's answer.
+- The `0.58137684989429173` answer is a genuine `ValueOfUV` answer and it **is**
+  an `Extrema_ExtPS` foot (foot 2). The earlier `honda527-cache-seed` /
+  `honda527-two-arms` conclusion - that OCCT's `1/8800` comes from
+  `NextValueOfUV` carrying a seed along the row and that the port never seeds it
+  - is superseded: OCCT's `ValueOfUV` returns `1/8800` from its own `Extrema`
+  foot 1, no cache involved. Note `1/8800` is exactly the first `u` grid sample
+  (`umin + pas_u/100/2` with `usample = 44`, `[0, 1]`), i.e. the solver never
+  moves off its start along the flat direction.
+- `Extrema_GenExtPS` enumeration, `ComputeEdgeParameters`, the boundary fill
+  indices, the `is_min` classifier, the grid sample counts, the `PConfusion`
+  tolerance and the `math_FunctionSetRoot` construction are all confirmed faithful
+  on a degenerate row. Do not re-open them for the pole-row family.
+- The pole-row / collapsed-row **area** family (`Honda` `FACE[527]`, `[2010]`,
+  `[2250]`, `end4` `FACE[275]`/`[276]`, `T0M`/`TDB` pole rows) is now pinned as
+  **irreducible**: every configured input matches, and the residual cell is decided
+  by a `~4e-15` step along a flat locus whose residual spread is `4e-27`. It must
+  not be re-attacked by changing the extrema engine, the projector, `getLine` or
+  the pcurve fit; the only lever left would be bit-copying OCCT's Newton ordering.
+- Any "port enumerates N feet" number produced with `--ptuv` before this fix used
+  the `MINMAX` default and over-counts on a collapsed row; any number produced
+  with a `preci` other than the face's own used a different grid. Both mistakes
+  are retired here.
+
+Retired extra foot, kept only so the number is not reused: with the `MINMAX`
+default `--ptuv` also reported `sol[2] uv=(0.62468448025949086, …)` at
+`d = 9.23705556488130242e-14`; its accept site was `max-grad` at cell `(23,1)`,
+i.e. it existed only in the maximum pass.
+
+### There is no dedup pass to miss: `nb` counts successful `Perform` calls
+
+Checked the "the port keeps two feet because it does not filter duplicates"
+hypothesis and it is closed by source. `Extrema_ExtPS::TreatSolution`
+(`Extrema_ExtPS.cxx:97-134`) only re-wraps `U`/`V` in period and appends
+unconditionally - no distance or UV comparison. `Extrema_GenExtPS::Perform`
+(`Extrema_GenExtPS.cxx:986-1078`) likewise just calls `FindSolution` once per
+`is_min` element and stores nothing itself; `FindSolution` (`:932-951`) only runs
+`math_FunctionSetRoot::Perform`. The one and only appender is
+`Extrema_FuncPSNorm::GetStateNumber` (`Extrema_FuncPSNorm.cxx:139-165`), which
+`math_FunctionSetRoot::Perform` calls exactly once, on the `Done = true` exit.
+Its `tol2d = PConfusion()^2` scan skips a point only when an *earlier* foot is
+within `1e-7` in UV, so two feet 0.136 apart in `u` can never be deduplicated.
+
+Therefore `NbExt()` is exactly "how many `is_min` grid elements ran a `Perform`
+that converged". On the Honda `FACE[527]` corner at the production window both
+sides report `nbext = 3` and converge to the same three `u`, so the counts agree
+(see "`--ptuv` flag artifact, and the window `ValueOfUV` really uses"). The
+`is_min` classifier itself
+(`Extrema_GenExtPS.cxx:1010-1091`) is reproduced statement for statement in
+`gen_ext_ps/engine.rs::perform`, including the `for (NoU = 1; NoU < myusample)`
+/ `NoV < myvsample` bounds, the `iV == 1 || iV == myvsample` boundary tests, the
+down-face (`NoU, NoV-1`) / right-face (`NoU-1, NoV`) index-equality probes, the
+lower-left three-way node check, and the `RealLast()` / `-1.` sentinel fills over
+`myFacePntParams` / `myPoints` (`cxx:594-608`, `:740-751`). `ComputeEdgeParameters`
+(`cxx:460-526`) is also faithful, including the fact that the node arms return
+`theParam0` / `theParam1` **by reference**, so a stored `aEMin` inherits the
+originating node's `Extrema_Node` type and `(iU, iV)` - which is why an interior
+cell can legitimately report indices other than its own.
+
+Regression after the four `svd.rs` corrections, all on `release`, all
+`0 STRUCT`:
+
+| rung | mode | result |
+|---|---|---|
+| `l0` | read | 5 OK, 0 REAL |
+| `l1` | read | 4 OK, 0 REAL |
+| `l2` | read | 6 records, 0 REAL (1 THRESH, 1 TINY - pre-existing) |
+| `iges` | read | 2 records, 0 REAL (1 THRESH - pre-existing) |
+| `brep` | read | 12 OK, 0 REAL |
+| `occ` | read | 8 records, 0 REAL (`T0M`/`TDB` KNIFE) |
+| `flex` | read | `Honda` 3 REAL + 9 KNIFE (parked), `end4` KNIFE-only - the pinned baseline |
