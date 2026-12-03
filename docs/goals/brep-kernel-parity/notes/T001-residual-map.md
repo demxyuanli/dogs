@@ -64,6 +64,9 @@ Verification after both fixes:
 | `--test modeling_gates` | `3 passed` (was 1 failing) |
 | `--test step_obj_gates` | `4 passed` |
 | `record_parity -Set l0 -Modes read,rt-brep` | `10 / 10 OK` |
+| `record_parity -Set l1 -Modes read,rt-brep` | `8 / 8 OK` |
+| `record_parity -Set l2 -Modes read,rt-brep` | `0 STRUCT / 0 REAL`, `3 THRESH` + `1 TINY` (subset of the recorded 9 THRESH / 3 TINY full matrix) |
+| `record_parity -Set iges -Modes read,rt-brep` | `0 STRUCT / 0 REAL`, `2 THRESH` (`hammer` mesh counts; the recorded full matrix has 7) |
 | `record_parity -Set brep -Modes read,rt-brep` | `24 / 24 OK` |
 | `record_parity -Set occ -Modes read` | `0 STRUCT / 1 REAL` (`T0M` strip family, unchanged) |
 | `--lib` | `966 passed, 6 failed`, all 6 pre-existing in `bopds` / `pave_blocks` (they fail identically with the meshing change stashed) |
@@ -74,8 +77,9 @@ no instance location) while the ends came from `BRep_Tool::Pnt` (world). No seed
 exercises it — the prism's located edges are lines, so the polyline is `n = 2` — but a
 located *curved* generating curve would have put its interiors back at the origin.
 `discretize_pcurves` now samples the composed curve, keeping the same `Arc` when the
-location is identity (`modeling_gates` `3 passed`, `step_obj_gates` `4 passed`, `l0`
-`10 / 10`, `brep` `24 / 24` re-run).
+location is identity (`modeling_gates` `3 passed`, `step_obj_gates` `4 passed`, and
+the `l0` / `l1` / `l2` / `iges` / `brep` rungs re-run afterwards, all `0 STRUCT`,
+`0 REAL`, with only the recorded `THRESH` / `TINY` mesh-count cells).
 
 The `modeling_probe.cpp` header claims the deflection-0.1 mesh "matches exactly" for
 this model; it is now true again. The header's other prism claim is stale in the
