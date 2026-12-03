@@ -177,7 +177,25 @@ impl IncrementalMesh {
                     // first pcurve. Degenerated edges (cone apex) are stored
                     // that way by `BRepTools_ShapeSet`.
                     let curve = if let Some(c) = model.edge(edge_index)?.curve() {
-                        c
+                        // `BRepAdaptor_Curve` carries `myTrsf` = the `L` of
+                        // `BRep_Tool::Curve(E, L)` (`BRepAdaptor_Curve.cxx:87-106`),
+                        // i.e. `E.Location() * myCurve->Location()`, and
+                        // `Tessellate3d` replaces the ends with `BRep_Tool::Pnt`
+                        // (world). The interior samples must therefore be in the
+                        // same frame: a shape that reuses its generating curve
+                        // under a translation location (`BRepSweep_Translation`
+                        // `myCopy == false`) keeps the curve local and places it
+                        // with the instance, so sampling `geom.curve` directly
+                        // would put the interiors back at the origin.
+                        let composed = crate::tgeometry::GeometryRegistry::global()
+                            .edge_curve_with_location(&model.edge(edge_index)?.edge().0)
+                            .map(|(_, l)| l)
+                            .unwrap_or_else(occt_core::toploc::TopLocLocation::identity);
+                        if composed.is_identity() {
+                            c
+                        } else {
+                            std::sync::Arc::from(c.transformed(&composed.transformation()))
+                        }
                     } else {
                         let (face_index, oriented) = {
                             let edge = model.edge(edge_index)?;
