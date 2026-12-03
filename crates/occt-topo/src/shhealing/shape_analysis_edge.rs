@@ -90,7 +90,11 @@ impl ShapeAnalysisEdge {
     /// `CheckCurve3dWithPCurve(edge, face)` (`cxx:370-425`).
     pub fn check_curve3d_with_pcurve(&mut self, edge: &Edge, face: &Face) -> bool {
         self.status = SHAPEEXTEND_OK;
-        let Some(surf) = BRepTool::face_surface(face) else {
+        // `cxx:374-375`: `BRep_Tool::Surface(face, L)` then every surface value
+        // lifted by `L` (`cxx:421-424`). `face_surface_world` already composes
+        // `F.Location() * TF->Location()` (`BRep_Tool.cxx:123-141`), and the
+        // companion `c3d` is world too (`cxx:107-114`), so both sides match.
+        let Some(surf) = BRepTool::face_surface_world(face) else {
             self.status |= SHAPEEXTEND_FAIL1;
             return false;
         };
@@ -113,7 +117,6 @@ impl ShapeAnalysisEdge {
         let preci2 = BRepTool::vertex_tolerance(&v2);
         let p2d1 = c2d.d0(f2d);
         let p2d2 = c2d.d0(l2d);
-        // Location on the surface value is identity in this healing path.
         self.check_points(
             &c3d.d0(f3d),
             &c3d.d0(l3d),
@@ -152,8 +155,9 @@ impl ShapeAnalysisEdge {
             self.status |= SHAPEEXTEND_FAIL1;
             return false;
         };
-        let p1v = BRepTool::vertex_point(&v1);
-        let p2v = BRepTool::vertex_point(&v2);
+        // `cxx:457-458`: `BRep_Tool::Pnt(V1/V2)`, i.e. the world point.
+        let p1v = BRepTool::vertex_point_world(&v1);
+        let p2v = BRepTool::vertex_point_world(&v2);
         let Some((c3d, cf, cl)) = Self::curve3d_oriented(edge, true) else {
             self.status |= SHAPEEXTEND_FAIL1;
             return false;
@@ -196,9 +200,11 @@ impl ShapeAnalysisEdge {
             self.status |= SHAPEEXTEND_FAIL1;
             return false;
         };
-        let p1v = BRepTool::vertex_point(&v1);
-        let p2v = BRepTool::vertex_point(&v2);
-        let Some(surf) = BRepTool::face_surface(face) else {
+        // `cxx:521-522`: `BRep_Tool::Pnt(V1/V2)`, i.e. the world point, compared
+        // against the pcurve lifted by `L` (`cxx:502-503`, `:536-540`).
+        let p1v = BRepTool::vertex_point_world(&v1);
+        let p2v = BRepTool::vertex_point_world(&v2);
+        let Some(surf) = BRepTool::face_surface_world(face) else {
             self.status |= SHAPEEXTEND_FAIL1;
             return false;
         };
@@ -493,8 +499,14 @@ fn check_vertex_tolerance(
     };
     let old1 = BRepTool::vertex_tolerance(&v1);
     let old2 = BRepTool::vertex_tolerance(&v2);
-    let pnt1 = BRepTool::vertex_point(&v1);
-    let pnt2 = BRepTool::vertex_point(&v2);
+    // `cxx:586-588`: `BRep_Tool::Pnt(V1/V2)` -- the world point. Every branch
+    // below compares it against world geometry: `Curve3d` is pre-transformed by
+    // the edge location (`cxx:107-114`), `checkAll` lifts by
+    // `edge.Location() * GC->Location()` (`cxx:622-628`), and the face branch
+    // lifts by `BRep_Tool::Surface(face, L)`'s `L` (`cxx:637-643`). Mixing a
+    // local `vertex_point` into that is a transform error, not a perturbation.
+    let pnt1 = BRepTool::vertex_point_world(&v1);
+    let pnt2 = BRepTool::vertex_point_world(&v2);
 
     let (mut toler1, mut toler2) = match ShapeAnalysisEdge::curve3d_oriented(edge, true) {
         Some((c3d, a, b)) => (
@@ -533,15 +545,16 @@ fn check_vertex_tolerance(
             toler2 = toler2.max(pnt2.square_distance(&p2_3d));
         }
     } else if let Some(face) = face {
-        let Some(surf) = BRepTool::face_surface(face) else {
+        // `cxx:637`: `BRep_Tool::Surface(face, L)` then `S->Value(uv)` lifted by
+        // `L` (`cxx:642`). `face_surface_world` is exactly that composite
+        // (`BRep_Tool.cxx:123-141`), so the lift must not be applied twice.
+        let Some(surf) = BRepTool::face_surface_world(face) else {
             status |= SHAPEEXTEND_FAIL3;
             return finalize_vertex_toler(status, edge, old1, old2, toler1, toler2);
         };
         if let Some((pcurve, a, b)) = ShapeAnalysisEdge::pcurve(edge, face, true) {
             let p1 = pcurve.d0(a);
             let p2 = pcurve.d0(b);
-            // Face surface from `BRepTool::face_surface` is already world-located
-            // for this healing path (same as CheckVerticesWithPCurve).
             let p1_3d = surf.d0(p1.x(), p1.y());
             let p2_3d = surf.d0(p2.x(), p2.y());
             toler1 = toler1.max(pnt1.square_distance(&p1_3d));
@@ -594,7 +607,9 @@ fn is_overlap_part_edges(
                 a_s += the_step / 2.0;
                 continue;
             };
-            BRepTool::vertex_point(&v1)
+            // `cxx:862`: `BRep_Tool::Pnt(V1)` -- world, matching the world
+            // `BRepAdaptor_Curve` and the world `DistShapeShape` below.
+            BRepTool::vertex_point_world(&v1)
         } else {
             match abscissa_point_with_tolerance(c1.as_ref(), a_s, c_first, CONFUSION) {
                 Ok(u) => c1.d0(u),

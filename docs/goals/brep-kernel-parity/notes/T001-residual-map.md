@@ -586,6 +586,96 @@ emitting a duplicate the OCCT one avoids. With `x-step` reading one single text
 and still splitting 14890 / 14889, the residual is confined to how each reader
 collapses that junction.
 
+### `location-aware-geometry`: accessor layer verified; one semantic hazard recorded
+
+`resolve_mapped_item` was the only missing piece and it is in place. What was never
+written down is the accessor/adaptor half, checked here against 8.0.1 line by line.
+On the Honda source read the port carries **9658 of 14868 vertex locations
+non-identity** (`record_dump --vertexrep`), so the located path is exercised and not
+dead code.
+
+The mapping is **not** one-name-per-overload, and that is the hazard worth
+recording: OCCT's *no-location* `BRep_Tool::Surface(F)` is the **world** accessor,
+while the `(F, L)` overload is the one that hands out the unlocated surface.
+
+| OCCT | port |
+|---|---|
+| `BRep_Tool::Surface(F)` (`BRep_Tool.cxx:123-141`) — `L = F.Location() * TF->Location()`, then **`S->Transformed(L.Transformation())`**, i.e. a world copy | `BRepTool::face_surface_world` (`brep_tool/world.rs:58-72`) |
+| `BRep_Tool::Surface(F, L)` (`cxx:110-115`) — `L = F.Location() * TF->Location()`, returns the **unlocated** `TF->Surface()` | `BRepTool::face_surface` (`brep_tool/accessors.rs:182`) |
+| `BRep_Tool::Curve(E, L, f, l)`: `L = E.Location() * GC->Location()` (`cxx:511`) | `edge_curve_with_location` (`registry_core.rs:340`) |
+| `BRep_Tool::Pnt(V)` transforms by `V.Location()` (`cxx:60-65`) | `BRepTool::vertex_point_world` |
+| `ShapeFix_Face::Init` builds `ShapeAnalysis_Surface` from `BRep_Tool::Surface(theFace)` (`ShapeFix_Face.cxx:213`), which is the **world** copy above | `shape_fix_face/mod.rs:370` uses `face_surface` — divergence, see below |
+
+So `BRepTool::face_surface` is the *unlocated* handle and corresponds to no public
+OCCT accessor on its own; it is the surface part of `Surface(F, L)`. Any port site
+that mirrors an OCCT `BRep_Tool::Surface(F)` should be reading
+`face_surface_world`, and `shape_fix_face/mod.rs:370` is one such site, as are the
+`shhealing` projectors that call `face_surface`.
+
+That divergence is *usually* invisible, and it is worth recording exactly why it is
+allowed to sit there instead of being swept. A rigid motion applied to a surface and
+to the points projected onto it preserves the nearest `(u, v)` exactly, because
+`dist(T*P, T*S(u,v)) == dist(P, S(u,v))`. The healing code is also frame-consistent
+inside itself, e.g. `wire_fix/small.rs:52-76` takes `vertex_point`, `edge_curve` and
+`face_surface` — all three local — so its `prec` comparisons see the same distances
+OCCT sees in world. So the thousands of `face_surface` sites keep producing OCCT's
+UVs.
+
+The failure mode is **mixing**, not the choice: a world 3D point fed to a local
+surface returns a foot tens of units away, not a perturbation. That is precisely the
+bug that `--ptuv` had, which is why `face_uv_census` now projects on
+`face_surface_world` (`record_dump.rs`). Any future mixed-frame report should be
+checked for that shape — a huge `d` — before anything else.
+
+`shhealing/shape_analysis_edge.rs` was mixing, in four places, and is now fixed to
+the OCCT frames. OCCT's three vertex checks all take `BRep_Tool::Pnt(V)`, i.e. the
+**world** point (`ShapeAnalysis_Edge.cxx:458-459`, `:521-522`, `:587-588`), and
+compare it against geometry that is likewise world: `Curve3d` is pre-transformed by
+the edge location (`cxx:107-114`), `checkAll` lifts by
+`edge.Location() * GC->Location()` (`cxx:622-628`), and the face branches lift by
+`L` from `BRep_Tool::Surface(face, L)` (`cxx:637-643`). The port had
+`vertex_point` (local) against `edge_curve_world`, and `face_surface` (local)
+against a world curve, so a located edge would have compared two different frames.
+The stale comment "`face_surface` is already world-located" is gone with it.
+
+Verified a no-op on the measured geometry, which is expected: the healing path is
+reached with identity locations on both flex models. Honda `read` and end4 `read`
+records are **byte-identical** to the pre-fix baseline
+(`Honda GX390 horizontal shaft.port.read.txt`, `end4.port.read.txt`), and the `l0`
+(10 records, 0 STRUCT / 0 REAL) and `occ` (16 records, 1 STRUCT = the parked
+`acs10 rt-iges`, 0 REAL) rungs are unchanged.
+
+`BRepAdaptor_Surface` itself changed shape in 8.0: it now derives
+`GeomAdaptor_TransformedSurface` (`BRepAdaptor_Surface.hxx:49`) instead of depending
+on a `Load(S, Trsf)` overload — `GeomAdaptor_Surface::Load` no longer has one
+(`GeomAdaptor_Surface.hxx:150-181`). The two halves of that class behave
+differently and both have a port counterpart:
+
+* `GetType()` answers the **base** type, ignoring the transform
+  (`GeomAdaptor_TransformedSurface.hxx:199`), and `Plane()`/`Cylinder()`/`Cone()`/
+  `Sphere()`/`Torus()` answer `transformedAdaptor().Plane()` etc
+  (`cxx:320-351`), where that cache is literally
+  `Geom_Plane(mySurf.Plane().Transformed(trsf))` (`cxx:157-163`). This is exactly
+  the port's eager `s.transformed(&t)` plus `GeomPlane::transform` mutating the
+  `gp_Pln` position, and it is why `gp_pln()`/`surface_kind` stay analytic on a
+  located face.
+* `EvalD0`/`EvalD1`/`EvalD2` (`cxx:237-279`) instead evaluate the base surface and
+  then `Transform` the point and every derivative. The port evaluates the
+  re-derived primitive, i.e. `T*(L + u*X + v*Y)` against
+  `(T*L) + u*(T*X) + v*(T*Y)`. Rigid transforms make these equal; the multiply-add
+  order differs by ulps. **Not patched**: OCCT runs both orderings inside one class
+  (`EvalD0` lazy, `Plane()` eager), so neither ordering is the spec, and every
+  located rung model is already `0 STRUCT` on read.
+
+The `BRepAdaptor_Curve` pcurve-only arm is also already faithful. OCCT's
+`Initialize(E)` (`BRepAdaptor_Curve.cxx:93-111`) loads the **unlocated** surface `S`
+into a `CurveOnSurface` adaptor and sets `myTrsf = L` from
+`BRep_Tool::CurveOnSurface`, so the composition is `L * S_local`. The port's
+`edge_curve_adaptor_world` (`brep_tool/world.rs:38-53`) uses `e.0.location()` on a
+`geom.curve` that already has the curve-representation placement baked in, which is
+the same composition. Do not "fix" this to `edge_curve_world`: that accessor answers
+`None` on `curve3d_null` edges.
+
 ### Honda written-file assembly graph: one `SHAPE_REPRESENTATION` per level
 
 Entity census of the two `rt-step` files (same healed shape, `Honda GX390`):
