@@ -8,6 +8,65 @@
 use super::super::prelude::*;
 use super::*;
 
+// Diagnostic only (DOGS_STEP_TIME / DOGS_FIX_TIME): `TransferEntity(ShapeRepresentation)`
+// total. Only the outermost `rep_shape` accumulates, so a related-SRR recursion
+// is not counted twice.
+mod rep_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::cell::Cell;
+
+    pub(super) static T: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+
+    thread_local! {
+        static DEPTH: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            std::env::var_os("DOGS_STEP_TIME").is_some()
+                || std::env::var_os("DOGS_FIX_TIME").is_some()
+        })
+    }
+
+    /// Marks a top-level entry and returns the matching guard flag.
+    pub(super) fn enter() -> bool {
+        if !on() {
+            return false;
+        }
+        DEPTH.with(|d| {
+            let outer = d.get() == 0;
+            d.set(d.get() + 1);
+            outer
+        })
+    }
+
+    pub(super) fn leave(outer: bool, t: std::time::Instant) {
+        DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        if outer {
+            T.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            N.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        eprintln!(
+            "STEP_REP_TIME reps={} total={:.2}s",
+            N.load(Ordering::Relaxed),
+            T.load(Ordering::Relaxed) as f64 / 1e9
+        );
+    }
+}
+
+/// Print the `ShapeRepresentation` transfer total.
+pub(in crate::step) fn dump_rep_time() {
+    rep_time::dump();
+}
+
 /// Composes shape representations the way `STEPControl_ActorRead` does.
 ///
 /// * `TransferEntity(ShapeRepresentation, …)` (`STEPControl_ActorRead.cxx:2048-2092`):
@@ -134,6 +193,14 @@ impl<'a, 'r> SsrComposer<'a, 'r> {
     /// PD/MappedItem `TransferRelatedSRR` composition (`cxx:822-833`,
     /// `cxx:2070-2089`).
     pub(in crate::step) fn rep_shape(&self, rep_id: usize) -> Option<TopoShape> {
+        let inner_enter = rep_time::enter();
+        let t_rep = std::time::Instant::now();
+        let out = self.rep_shape_inner(rep_id);
+        rep_time::leave(inner_enter, t_rep);
+        out
+    }
+
+    fn rep_shape_inner(&self, rep_id: usize) -> Option<TopoShape> {
         if let Some(hit) = self.cache.borrow().get(&rep_id) {
             return hit.clone();
         }

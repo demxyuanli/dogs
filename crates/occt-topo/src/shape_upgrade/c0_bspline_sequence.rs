@@ -148,7 +148,7 @@ pub fn c0_bspline2d_to_sequence_of_c1_bspline_curve(bs: &dyn Curve2d) -> Option<
             .zip(work.ys.iter())
             .map(|(x, y)| GpPnt::new(*x, *y, 0.0))
             .collect();
-        flat = work.knots.clone();
+        flat = work.flat_knots().to_vec();
         weights = work.weights.clone();
     }
     // `cxx:54-57`: `Knots()`/`Multiplicities()` of the unperiodised work copy.

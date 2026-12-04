@@ -45,11 +45,13 @@ pub fn check_intersecting_edges(
     preci: f64,
 ) -> IntersectingEdgesCheck {
     let mut out = IntersectingEdgesCheck::default();
+    let t0 = std::time::Instant::now();
     // `ShapeAnalysis_Wire::myWire` is a `ShapeExtend_WireData`
     // (`ShapeAnalysis_Wire.hxx:577`), so `Edge(n)` is WireData order: the wire's
     // manifold edges in child order, prepended when the wire itself is
     // `REVERSED` (`ShapeExtend_WireData.cxx:92-124`).
     let edges = stored_manifold_edges(wire);
+    ie_time::add(&ie_time::T_EDGES, t0);
     let nb = edges.len();
     // `cxx:1370-1373`: `!IsReady() || NbEdges() < 2`.
     if nb < 2 || num > nb {
@@ -122,11 +124,18 @@ pub fn check_intersecting_edges(
     }
 
     // `cxx:1399-1408`.
-    let Some((crv1, a1, b1)) = curve_on_surface_oriented(&e1, face, false) else {
+    let t_pc = std::time::Instant::now();
+    let pc1 = curve_on_surface_oriented(&e1, face, false);
+    let pc2 = curve_on_surface_oriented(&e2, face, false);
+    ie_time::add(&ie_time::T_PCURVE, t_pc);
+    if ie_time::on() {
+        ie_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let Some((crv1, a1, b1)) = pc1 else {
         out.fail3 = true;
         return out;
     };
-    let Some((crv2, a2, b2)) = curve_on_surface_oriented(&e2, face, false) else {
+    let Some((crv2, a2, b2)) = pc2 else {
         out.fail3 = true;
         return out;
     };
@@ -149,11 +158,13 @@ pub fn check_intersecting_edges(
     // edge with the lower number is always the *first* argument - for the
     // `(last, first)` junction (`num == 1`) the roles are swapped.
     let mut inter = Geom2dIntGInter::new();
+    let t_i = std::time::Instant::now();
     if num == 1 {
         inter.perform(crv2.as_ref(), &d2, crv1.as_ref(), &d1, TOLINT, TOLINT);
     } else {
         inter.perform(crv1.as_ref(), &d1, crv2.as_ref(), &d2, TOLINT, TOLINT);
     }
+    ie_time::add(&ie_time::T_INTER, t_i);
     if trace {
         let p1a = crv1.d0(a1);
         let p1b = crv1.d0(b1);

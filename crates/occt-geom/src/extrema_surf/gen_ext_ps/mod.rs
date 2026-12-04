@@ -41,6 +41,6 @@ mod func_ps_norm;
 mod helpers;
 mod point_params;
 
-pub use self::engine::{dump_gen_ps_time, ExtremaGenExtPs};
+pub use self::engine::{dump_gen_ps_time, ExtPsGridSnapshot, ExtremaGenExtPs};
 pub use self::func_ps_norm::ExtremaFuncPsNorm;
 pub use self::point_params::{ExtremaElementType, ExtremaPOnSurf, ExtremaPOnSurfParams};

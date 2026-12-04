@@ -168,6 +168,10 @@ impl Surface for GeomBSplineSurface {
         Some(self.clone())
     }
 
+    fn bspline_knots_degrees(&self) -> Option<(&[f64], &[f64], usize, usize)> {
+        Some((self.knots_u(), self.knots_v(), self.deg_u(), self.deg_v()))
+    }
+
     fn eval_dn(&self, u: f64, v: f64, nu: i32, nv: i32) -> GpVec {
         self.eval_dn_bspl(u, v, nu, nv)
     }

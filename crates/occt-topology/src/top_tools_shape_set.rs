@@ -4,13 +4,13 @@
 //! Geometry hooks are empty here; `BRepTools_ShapeSet` supplies them via
 //! [`ShapeSetGeomHooks`].
 
+use std::collections::HashMap;
 use std::iter::Peekable;
 
 use occt_core::toploc::{LocationSet, TopLocLocation};
 
 use crate::abs::{Orientation, ShapeType};
 use crate::shape::TopoShape;
-use crate::topo_tools::is_same_occurrence;
 
 /// `TopTools_FormatVersion` strings (`cxx:36-40`).
 pub const ASCII_VERSIONS: [&str; 4] = [
@@ -66,6 +66,13 @@ pub struct ShapeSet {
     shapes: Vec<TopoShape>,
     locations: LocationSet,
     format_nb: i32,
+    /// `myShapes` (`NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>`):
+    /// `TShape` address -> 1-based index. Every entry stored here is
+    /// identity-located (`Add` pushes `s.Located(TopLoc_Location())`), so the
+    /// location never enters the key: [`Self::index`] matches one stored entry
+    /// per `TShape`, which is what the old `IsSame` scan over the located query
+    /// answered.
+    by_tshape: HashMap<usize, usize>,
 }
 
 impl Default for ShapeSet {
@@ -80,6 +87,7 @@ impl ShapeSet {
             shapes: Vec::new(),
             locations: LocationSet::new(),
             format_nb: FORMAT_VERSION_CURRENT,
+            by_tshape: HashMap::new(),
         }
     }
 
@@ -96,6 +104,7 @@ impl ShapeSet {
     pub fn clear(&mut self) {
         self.shapes.clear();
         self.locations.clear();
+        self.by_tshape.clear();
     }
 
     pub fn locations(&self) -> &LocationSet {
@@ -118,16 +127,15 @@ impl ShapeSet {
     }
 
     /// 1-based index; null / missing → 0.
+    ///
+    /// `TopTools_ShapeSet::Index(s)` hashes `s.Located(TopLoc_Location())`
+    /// (`cxx:100-104`), so only the `TShape` decides the match; the query's own
+    /// location is ignored, as the identity-located key makes explicit.
     pub fn index(&self, s: &TopoShape) -> usize {
         if s.is_null() {
             return 0;
         }
-        let key = s.located(&TopLocLocation::identity());
-        self.shapes
-            .iter()
-            .position(|x| is_same_occurrence(x, &key))
-            .map(|p| p + 1)
-            .unwrap_or(0)
+        self.by_tshape.get(&s.shape_addr()).copied().unwrap_or(0)
     }
 
     /// `TopTools_ShapeSet::Add` with empty geometry.
@@ -158,8 +166,11 @@ impl ShapeSet {
         if existing != 0 {
             return existing;
         }
+        let addr = s2.shape_addr();
         self.shapes.push(s2);
-        self.shapes.len()
+        let i = self.shapes.len();
+        self.by_tshape.insert(addr, i);
+        i
     }
 
     /// Virtual — base ShapeSet stores no geometry (`cxx` empty overrides).
@@ -366,6 +377,12 @@ impl ShapeSet {
             }
             apply_flags(&mut s, &flags, self.format_nb);
             self.shapes.push(s);
+        }
+        // Rebuild the `TShape` index the `Add` path maintains incrementally;
+        // first occurrence wins, like the old scan.
+        self.by_tshape.clear();
+        for (i, s) in self.shapes.iter().enumerate() {
+            self.by_tshape.entry(s.shape_addr()).or_insert(i + 1);
         }
         tokens.collect()
     }

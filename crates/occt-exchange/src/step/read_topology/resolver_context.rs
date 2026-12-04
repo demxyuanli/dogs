@@ -36,6 +36,7 @@ impl<'a> Resolver<'a> {
             shape_fix_parameters,
             heal_context: RefCell::new(Vec::new()),
             heal_baseline: RefCell::new(Vec::new()),
+            shape_cache_order: RefCell::new(Vec::new()),
         }
     }
 
@@ -201,16 +202,17 @@ impl<'a> Resolver<'a> {
             ctx.set_mode_consider_location(true);
             // `nbTPitems = TP->NbMapped()` is read before the root transfers
             // (`STEPControl_ActorRead.cxx:1785`, `:2106`); the heal's items are
-            // whatever the pass adds to the binder map.
+            // whatever the pass adds to the binder map. The positional count
+            // is O(1); the closing merge then walks only
+            // `nbTPitems+1 .. NbMapped()` (`XSAlgo_ShapeProcessor.cxx:141`).
             let t_base = std::time::Instant::now();
-            let baseline: std::collections::HashSet<usize> =
-                self.shape_cache.borrow().keys().copied().collect();
+            let baseline = self.shape_cache_order.borrow().len();
             if phase_on() {
                 eprintln!(
                     "PHASE heal-open item#{} baseline={:.3}s cache={}",
                     current_item(),
                     t_base.elapsed().as_secs_f64(),
-                    baseline.len()
+                    baseline
                 );
             }
             self.heal_context.borrow_mut().push(ctx.clone());
@@ -321,31 +323,28 @@ impl<'a> Resolver<'a> {
     /// `ADVANCED_FACE` to the face that is really inside the model.
     ///
     /// The walk is the `cxx:141` positional loop `nbTPitems+1 .. NbMapped()`,
-    /// i.e. only the items mapped during this transfer: [`baseline`] is that
-    /// `shape_cache` key set, so the cost is the size of one root's bindings
+    /// i.e. only the items mapped during this transfer: [`baseline`] is the
+    /// `nbTPitems` count, so the cost is the size of one root's bindings
     /// rather than the whole file's.
     fn merge_transfer_info(
         &self,
         map: &occt_topo::shape_process::ShapeProcessMap,
-        baseline: Option<&std::collections::HashSet<usize>>,
+        baseline: Option<&usize>,
     ) {
         if map.is_empty() {
             return; // `cxx:140-143`.
         }
-        let ids: Vec<usize> = self
-            .shape_cache
-            .borrow()
-            .keys()
-            .copied()
-            .filter(|id| baseline.is_none_or(|b| !b.contains(id)))
-            .collect();
+        let start = baseline.copied().unwrap_or(0);
+        let ids: Vec<usize> = self.shape_cache_order.borrow()[start..].to_vec();
         for id in ids {
             let original = match self.shape_cache.borrow().get(&id) {
                 Some(s) => s.clone(),
                 None => continue,
             };
             if let Some(rebound) = map.transferred(&original) {
-                self.shape_cache.borrow_mut().insert(id, rebound);
+                // `aShapeBinder->SetResult(...)` rebinds an already bound key:
+                // `bind_shape` keeps its position in the bind log.
+                self.bind_shape(id, rebound);
             }
         }
     }

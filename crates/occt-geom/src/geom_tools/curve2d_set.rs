@@ -3,6 +3,7 @@
 //! Source: `GeomTools_Curve2dSet.cxx` (tags LINE=1 .. OFFSET=9).
 //! `PrintCurve2d` DynamicType order: Circle before Line (`cxx:423-427`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_core::bspl::banded_interp;
@@ -42,6 +43,16 @@ const OFFSET: i32 = 9;
 #[derive(Default, Clone)]
 pub struct Curve2dSet {
     curves: Vec<Option<Arc<dyn Curve2d>>>,
+    /// `myMap` (`GeomTools_Curve2dSet.cxx`): handle identity -> 1-based index.
+    /// OCCT keys its index map on the handle pointer, so the same pointer key
+    /// answers the linear `Arc::ptr_eq` scan the port used to do, without the
+    /// O(n) cost per lookup.
+    by_ptr: HashMap<usize, usize>,
+}
+
+/// Handle identity key: the pointee address of an `Arc<dyn _>`.
+fn ptr_key<T: ?Sized>(c: &Arc<T>) -> usize {
+    Arc::as_ptr(c) as *const () as usize
 }
 
 impl Curve2dSet {
@@ -51,14 +62,29 @@ impl Curve2dSet {
 
     pub fn clear(&mut self) {
         self.curves.clear();
+        self.by_ptr.clear();
+    }
+
+    /// Rebuild [`Self::by_ptr`] after slots were pushed without going through
+    /// [`Self::add`] (the `Read` path preserves null slots verbatim).
+    fn reindex(&mut self) {
+        self.by_ptr.clear();
+        for (i, slot) in self.curves.iter().enumerate() {
+            if let Some(c) = slot {
+                self.by_ptr.insert(ptr_key(c), i + 1);
+            }
+        }
     }
 
     pub fn add(&mut self, c: Arc<dyn Curve2d>) -> usize {
-        if let Some(i) = self.index(&c) {
+        let key = ptr_key(&c);
+        if let Some(&i) = self.by_ptr.get(&key) {
             return i;
         }
         self.curves.push(Some(c));
-        self.curves.len()
+        let i = self.curves.len();
+        self.by_ptr.insert(key, i);
+        i
     }
 
     pub fn add_null(&mut self) -> usize {
@@ -74,10 +100,7 @@ impl Curve2dSet {
     }
 
     pub fn index(&self, c: &Arc<dyn Curve2d>) -> Option<usize> {
-        self.curves
-            .iter()
-            .position(|x| matches!(x, Some(y) if Arc::ptr_eq(y, c)))
-            .map(|p| p + 1)
+        self.by_ptr.get(&ptr_key(c)).copied()
     }
 
     pub fn extent(&self) -> usize {
@@ -115,6 +138,7 @@ impl Curve2dSet {
                 None => self.curves.push(None),
             }
         }
+        self.reindex();
     }
 }
 

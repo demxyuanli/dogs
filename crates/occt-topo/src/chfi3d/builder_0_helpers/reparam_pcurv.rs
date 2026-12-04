@@ -77,7 +77,7 @@ pub fn ch_fi3d_reparam_pcurv(
     if (uf - pc.first_parameter()).abs() > PCONFUSION
         || (ul - pc.last_parameter()).abs() > PCONFUSION
     {
-        let mut kn = pc.knots.clone();
+        let mut kn = pc.flat_knots().to_vec();
         reparametrize(uf, ul, &mut kn);
         let degree = pc.degree();
         pc = Geom2dBSplineCurve::from_flat(

@@ -627,7 +627,7 @@ impl MinimalVariation {
                 .collect();
             self.batten.mults = mults;
             self.batten.knots = knots;
-            self.batten.flatknots = new_bs.knots.clone();
+            self.batten.flatknots = new_bs.flat_knots().to_vec();
         }
 
         ok_compute

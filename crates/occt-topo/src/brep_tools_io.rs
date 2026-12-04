@@ -90,12 +90,33 @@ pub fn write_brep_file_ex(
     with_normals: bool,
     format_nb: i32,
 ) -> std::io::Result<()> {
-    let body = write_shape_to_string_ex(shape, with_triangles, with_normals, format_nb);
-    let mut text = String::new();
+    let diag = std::env::var_os("DOGS_BREP_TIME").is_some();
+    let t_add = std::time::Instant::now();
+    let mut ss = BRepShapeSet::new()
+        .with_triangles(with_triangles)
+        .with_normals(with_normals);
+    ss.set_format_nb(format_nb);
+    ss.add(shape);
+    let add_s = t_add.elapsed().as_secs_f64();
+    let t_write = std::time::Instant::now();
+    let mut text = String::with_capacity(128 * 1024 * 1024);
     text.push_str(DBREP_HEADER);
     text.push('\n');
-    text.push_str(&body);
-    fs::write(path, text)
+    ss.write(&mut text);
+    ss.write_root_ref(shape, &mut text);
+    let body_s = t_write.elapsed().as_secs_f64();
+    let t_fs = std::time::Instant::now();
+    let res = fs::write(path, &text);
+    if diag {
+        eprintln!(
+            "DOGS_BREP_WRITE add={:.2}s stream={:.2}s bytes={} write={:.2}s",
+            add_s,
+            body_s,
+            text.len(),
+            t_fs.elapsed().as_secs_f64()
+        );
+    }
+    res
 }
 
 /// `BRepTools::Read` from a string (`cxx:621-629`).

@@ -24,14 +24,14 @@ pub struct BezierSegment2d {
 pub fn split_bspline2d_to_beziers(curve: &Geom2dBSplineCurve) -> Vec<BezierSegment2d> {
     let deg = curve.degree;
     let np = curve.nb_poles();
-    if np == 0 || curve.knots.len() < 2 {
+    if np == 0 || curve.flat_knots().len() < 2 {
         return Vec::new();
     }
 
     let mut poles: Vec<GpPnt2d> = (0..np)
         .map(|i| GpPnt2d::new(curve.xs[i], curve.ys[i]))
         .collect();
-    let mut knots = curve.knots.clone();
+    let mut knots = curve.flat_knots().to_vec();
 
     // Distinct interior knots (strictly between first and last parameter).
     let first = knots[deg];
@@ -89,7 +89,7 @@ pub fn split_bspline2d_to_beziers(curve: &Geom2dBSplineCurve) -> Vec<BezierSegme
 pub fn bspline2d_bezier_count(curve: &Geom2dBSplineCurve) -> usize {
     let mut count = 0usize;
     let mut last: Option<f64> = None;
-    for &k in &curve.knots {
+    for &k in curve.flat_knots() {
         if last.map_or(true, |p| (p - k).abs() > 1e-15) {
             count += 1;
             last = Some(k);

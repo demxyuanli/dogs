@@ -134,7 +134,8 @@ fn scale_bspline_owned(
 ) -> Option<Arc<dyn Curve2d>> {
     let xs: Vec<f64> = b.xs.iter().map(|x| x * u_fact).collect();
     let ys: Vec<f64> = b.ys.iter().map(|y| y * v_fact).collect();
-    Geom2dBSplineCurve::from_flat(xs, ys, b.weights, b.knots, b.degree, b.periodic)
+    let flat = b.flat_knots().to_vec();
+    Geom2dBSplineCurve::from_flat(xs, ys, b.weights, flat, b.degree, b.periodic)
         .ok()
         .map(|c| Arc::new(c) as Arc<dyn Curve2d>)
 }

@@ -57,11 +57,13 @@ pub fn check_self_intersecting_edge(
     num: usize,
 ) -> SelfIntersectingEdgeCheck {
     let mut out = SelfIntersectingEdgeCheck::default();
+    let t0 = std::time::Instant::now();
     // `ShapeAnalysis_Wire::Edge(n)` indexes `WireData()` (`ShapeExtend_WireData`
     // built by `Init`, which prepends the edges when the wire itself is
     // `REVERSED`, `ShapeExtend_WireData.cxx:92-124`), i.e.
     // [`stored_manifold_edges`], not `TopoDS_Iterator` child order.
     let edges = stored_manifold_edges(wire);
+    sic_time::add(&sic_time::T_EDGES, t0);
     let nb = edges.len();
     if nb == 0 || num > nb {
         return out;
@@ -70,7 +72,13 @@ pub fn check_self_intersecting_edge(
     let edge = edges[if num > 0 { num } else { nb } - 1].clone();
 
     // `cxx:1286-1292`: `sae.PCurve(edge, myFace, Crv, a, b, false)`.
-    let Some((crv, a, b)) = curve_on_surface_oriented(&edge, face, false) else {
+    let t_pc = std::time::Instant::now();
+    let pcurve = curve_on_surface_oriented(&edge, face, false);
+    sic_time::add(&sic_time::T_PCURVE, t_pc);
+    if sic_time::on() {
+        sic_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let Some((crv, a, b)) = pcurve else {
         out.fail1 = true;
         return out;
     };
@@ -82,7 +90,9 @@ pub fn check_self_intersecting_edge(
     // and the intersector is the *single-curve* overload.
     let domain = IntRes2dDomain::bounded(&crv.d0(a), a, TOLINT, &crv.d0(b), b, TOLINT);
     let mut inter = Geom2dIntGInter::new();
+    let t_i = std::time::Instant::now();
     inter.perform_curve(crv.as_ref(), &domain, TOLINT, TOLINT);
+    sic_time::add(&sic_time::T_INTER, t_i);
     if crate::debug_flags::zz_si() {
         eprintln!(
             "ZZ_SI num={num} range=({a:.9},{b:.9}) done={} nbp={} nbs={}",

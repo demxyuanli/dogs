@@ -42,8 +42,18 @@ impl Geom2dIntIntPolyPolyGen {
             nbsamples_on_c2 = (5 * (nbsamples_on_c2 * nb_iter as usize)) / 4;
         }
 
+        let t_build = std::time::Instant::now();
         let mut poly1 = Geom2dIntPolygon2d::new(c1, nbsamples_on_c1, d1, tol);
         let mut poly2 = Geom2dIntPolygon2d::new(c2, nbsamples_on_c2, d2, tol);
+        let pp_on = pp_time::on();
+        if pp_on {
+            use std::sync::atomic::Ordering;
+            pp_time::N_PAIR[pp_time::level(nb_iter)].fetch_add(1, Ordering::Relaxed);
+            pp_time::SAMPLES.fetch_add(
+                (nbsamples_on_c1 + nbsamples_on_c2) as u64,
+                Ordering::Relaxed,
+            );
+        }
         let zz_pp = std::env::var_os("ZZ_PP").is_some()
             && (d1.first_parameter() - 1.928090194_f64).abs() < 1.0e-9
             && (d2.first_parameter() - 0.809299141_f64).abs() < 1.0e-9;
@@ -125,7 +135,8 @@ impl Geom2dIntIntPolyPolyGen {
         let is_full_representation = poly1.nb_segments() == nbsamples_on_c1
             && poly2.nb_segments() == nbsamples_on_c2;
 
-        if !self.find_intersect(
+        let t_find = std::time::Instant::now();
+        let found = self.find_intersect(
             c1,
             d1,
             c2,
@@ -138,8 +149,8 @@ impl Geom2dIntIntPolyPolyGen {
             &poly1,
             &poly2,
             is_full_representation,
-        ) && !is_full_representation
-        {
+        );
+        if !found && !is_full_representation {
             if poly1.nb_segments() < nbsamples_on_c1 {
                 poly1 = Geom2dIntPolygon2d::new(c1, nbsamples_on_c1, d1, tol);
             }
@@ -150,6 +161,10 @@ impl Geom2dIntIntPolyPolyGen {
             self.find_intersect(
                 c1, d1, c2, d2, tol_conf, tol, nb_iter, delta_u, delta_v, &poly1, &poly2, true,
             );
+        }
+        if pp_on {
+            pp_time::add(&pp_time::T_FIND, t_find);
+            pp_time::add(&pp_time::T_BUILD, t_build);
         }
 
         self.base.done = true;
@@ -185,8 +200,18 @@ impl Geom2dIntIntPolyPolyGen {
         if nb_iter > 0 {
             nbsamples = (3 * (nbsamples * nb_iter as usize)) / 2;
         }
+        let pp_on = pp_time::on();
+        let t_build = std::time::Instant::now();
         let poly1 = Geom2dIntPolygon2d::new(c1, nbsamples, d1, tol);
+        if pp_on {
+            use std::sync::atomic::Ordering;
+            pp_time::N_SELF[pp_time::level(nb_iter)].fetch_add(1, Ordering::Relaxed);
+            pp_time::SAMPLES.fetch_add(nbsamples as u64, Ordering::Relaxed);
+        }
         if !poly1.auto_intersection_is_possible() {
+            if pp_on {
+                pp_time::add(&pp_time::T_SELF_BUILD, t_build);
+            }
             self.base.done = true;
             return;
         }
@@ -200,7 +225,14 @@ impl Geom2dIntIntPolyPolyGen {
             poly1.set_deflection_over_estimation(tol_conf);
         }
 
+        if pp_on {
+            pp_time::add(&pp_time::T_SELF_BUILD, t_build);
+        }
+        let t_inter = std::time::Instant::now();
         let inter_pp = IntfInterferencePolygon2d::self_intersection(&poly1);
+        if pp_on {
+            pp_time::add(&pp_time::T_SELF_INTER, t_inter);
+        }
     if std::env::var_os("ZZ_POLY").is_some() {
         eprintln!(
             "ZZ_POLY nbsamples={nbsamples} segs={} defl={:.17e} sec={} tz={} tol={:.17e} tol_conf={:.17e}",
@@ -298,6 +330,7 @@ impl Geom2dIntIntPolyPolyGen {
                     let (_, mut seg_index2, mut param_on2) = spnt.info_second();
 
                     if (seg_index1 - seg_index2).abs() > 1 {
+                        let t_e = std::time::Instant::now();
                         eip.perform(
                             &poly1,
                             &poly1,
@@ -306,6 +339,11 @@ impl Geom2dIntIntPolyPolyGen {
                             &mut param_on1,
                             &mut param_on2,
                         );
+                        if pp_time::on() {
+                            use std::sync::atomic::Ordering;
+                            pp_time::N_SELF_EXACT.fetch_add(1, Ordering::Relaxed);
+                            pp_time::add(&pp_time::T_SELF_EXACT, t_e);
+                        }
                         if eip.nb_roots() >= 1 {
                             //--------------------------------------------------------------------
                             //-- It is checked if the found point is a root

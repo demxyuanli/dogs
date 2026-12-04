@@ -76,11 +76,13 @@ fn is_cn_1(s: &dyn Surface) -> bool {
     if !s.is_bspline_surface() {
         return true;
     }
-    let Some(b) = s.osculating_bspline() else {
+    // Only the knot vectors and degrees are read, so the borrowed accessor
+    // replaces a clone of the whole control net on every `getLine` call.
+    let Some((knots_u, knots_v, deg_u, deg_v)) = s.bspline_knots_degrees() else {
         return true;
     };
     let cn = |flat: &[f64], deg: usize| (deg as i32 - max_internal_mult(flat)) >= 1;
-    cn(b.knots_u(), b.deg_u()) && cn(b.knots_v(), b.deg_v())
+    cn(knots_u, deg_u) && cn(knots_v, deg_v)
 }
 
 /// The projection of `p` (with its residue, OCCT's `SurfaceProjector::Gap`).
@@ -118,12 +120,13 @@ fn is_cn_1(s: &dyn Surface) -> bool {
 /// (`cxx:531-575`) come straight from the edge, so the sample point lands
 /// ~1e-11 off the sphere's principal plane and `atan2` (`ElSLib.cxx:1640-1643`)
 /// no longer returns the exact `0.`.
-pub(crate) fn line_pcurve_from_points(
-    s: &dyn Surface,
+pub(crate) fn line_pcurve_from_points<'a>(
+    s: &'a dyn Surface,
     points: &[GpPnt],
     params: &[f64],
     tol: f64,
-    cache: &ProjectorCache,
+    cache: &mut ProjectorCache,
+    state: &mut ProjectorReuse<'a>,
     out: &mut GetLineOut,
 ) -> Option<Arc<dyn Curve2d>> {
     let nb = points.len();
@@ -202,6 +205,7 @@ pub(crate) fn line_pcurve_from_points(
                     tol_working,
                     tol2,
                     tol_working,
+                    state,
                 );
                 p2d[i] = uv;
                 gap = g;
@@ -212,7 +216,7 @@ pub(crate) fn line_pcurve_from_points(
                 }
             }
             None => {
-                let (uv, g) = projector.value_of_uv(s, &p[i], tol_working, tol2);
+                let (uv, g) = projector.value_of_uv(s, &p[i], tol_working, tol2, state);
                 p2d[i] = uv;
                 gap = g;
             }
@@ -256,6 +260,7 @@ pub(crate) fn line_pcurve_from_points(
                         tol_working,
                         tol2,
                         tol_working,
+                        state,
                     );
                     p2d[i] = uv;
                     gap = g;
@@ -263,7 +268,7 @@ pub(crate) fn line_pcurve_from_points(
                     saved_point = cache_pnt.second;
                 }
                 None => {
-                    let (uv, g) = projector.value_of_uv(s, &p[i], tol_working, tol2);
+                    let (uv, g) = projector.value_of_uv(s, &p[i], tol_working, tol2, state);
                     p2d[i] = uv;
                     gap = g;
                 }

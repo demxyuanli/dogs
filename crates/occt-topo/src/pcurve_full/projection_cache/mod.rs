@@ -35,7 +35,10 @@
 //!   itself (`cxx:1432`) stays ported, in
 //!   `surface_projector::project_curve_on_surface_perform`.
 
-use super::surface_projector::{bspline_from_samples, next_value_of_uv, value_of_uv_with_gap};
+use super::surface_projector::{
+    bspline_from_samples, next_value_of_uv, next_value_of_uv_reuse, value_of_uv_with_gap,
+    value_of_uv_with_gap_reuse, ProjectorReuse,
+};
 use crate::shhealing::adjust_by_period;
 use occt_core::precision::{CONFUSION, PCONFUSION, SQUARE_CONFUSION};
 

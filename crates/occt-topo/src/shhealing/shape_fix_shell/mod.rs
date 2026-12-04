@@ -31,6 +31,47 @@ use multi_conn::{
     add_multi_conexity_faces, create_closed_shell, create_non_manifold_shells,
 };
 
+// Diagnostic only (DOGS_FIX_TIME): `ShapeFix_Shell::Perform` (`cxx:101-173`)
+// splits into the per-face `myFixFace` loop (`cxx:112-129`), the
+// `FixFaceOrientation` call (`cxx:139-143`) and the closed-flag rewrite
+// (`cxx:145-163`). The shape-fix budget must be attributed before any branch is
+// rewritten, so the three stages are counted separately.
+mod sfs_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static FACES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_FACELOOP: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_ORIENT: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_CLOSED: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn dump() {
+        if !crate::debug_flags::do_s_fix_time() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "DOGS_FIXS shells={} faces={} faceloop={:.2}s orient={:.2}s closed={:.2}s total={:.2}s",
+            N.load(Ordering::Relaxed),
+            FACES.load(Ordering::Relaxed),
+            s(&T_FACELOOP),
+            s(&T_ORIENT),
+            s(&T_CLOSED),
+            s(&T_TOTAL)
+        );
+    }
+}
+
+/// Print the `ShapeFix_Shell::Perform` stage totals.
+pub fn dump_fix_shell_time() {
+    sfs_time::dump();
+}
+
 /// Result branch of `ShapeFix_Shell::FixFaceOrientation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellFaceOrientationStatus {
@@ -102,8 +143,11 @@ impl ShapeFixShell {
     /// orientation and closed-flag write-back.
     pub fn perform(&mut self) -> bool {
         let mut status = false;
+        let ft = crate::debug_flags::do_s_fix_time();
+        let t_all = std::time::Instant::now();
         self.fix_face.set_context(self.context.clone());
 
+        let mut d_faceloop = 0.0f64;
         if self.modes.need_fix_face() {
             let Some(shell) = self.shell.clone() else {
                 return false;
@@ -134,12 +178,19 @@ impl ShapeFixShell {
                     }
                 }
             }
+            d_faceloop = t_loop.elapsed().as_secs_f64();
+            if ft {
+                sfs_time::FACES.fetch_add(nb_face as u64, std::sync::atomic::Ordering::Relaxed);
+                sfs_time::T_FACELOOP
+                    .fetch_add((d_faceloop * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
+            }
         }
 
         let Some(shell) = self.shell.clone() else {
             return status;
         };
         let newsh = self.context.apply(&shell);
+        let t_orient = std::time::Instant::now();
         if self.modes.need_fix_orientation() && newsh.shape_type() == ShapeType::Shell {
             // `FixFaceOrientation(TopoDS::Shell(newsh), true, myNonManifold)`
             // (`cxx:139-143`). `myNbShells` is written even when orientation
@@ -153,14 +204,26 @@ impl ShapeFixShell {
             self.nb_shells = nb;
             let _ = changed;
         }
+        if ft {
+            sfs_time::add(&sfs_time::T_ORIENT, t_orient);
+        }
 
         // `cxx:145-163`: closed shells that still expose free edges clear the flag.
+        let t_closed = std::time::Instant::now();
         let a_newsh = self.context.apply(&newsh);
         if a_newsh.shape_type() == ShapeType::Shell {
             clear_shell_closed_if_analysis_free(&a_newsh);
         } else {
             for sh in explorer_shapes(&a_newsh, ShapeType::Shell) {
                 clear_shell_closed_if_analysis_free(&sh);
+            }
+        }
+        if ft {
+            sfs_time::add(&sfs_time::T_CLOSED, t_closed);
+            let n = sfs_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            sfs_time::add(&sfs_time::T_TOTAL, t_all);
+            if n % 50 == 0 {
+                sfs_time::dump();
             }
         }
 

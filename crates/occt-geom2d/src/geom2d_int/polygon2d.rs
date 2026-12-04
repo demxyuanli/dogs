@@ -58,6 +58,13 @@ pub struct Geom2dIntPolygon2d {
 impl Geom2dIntPolygon2d {
     /// `IntCurve_Polygon2dGen(C, tNbPts, D, Tol)` (`gxx:38-117`).
     pub fn new(c: &dyn Curve2d, t_nb_pts: usize, d: &IntRes2dDomain, tol: f64) -> Self {
+        let _bs = if crate::bspline_curve::bs_time::on() {
+            Some(crate::bspline_curve::bs_time::scope(
+                crate::bspline_curve::bs_time::POLY_NEW,
+            ))
+        } else {
+            None
+        };
         let nb_pts = if t_nb_pts < 3 { 3 } else { t_nb_pts };
         let alloc = if t_nb_pts < 3 { 6 } else { t_nb_pts + t_nb_pts };
         let mut p = Self {
@@ -213,6 +220,13 @@ impl Geom2dIntPolygon2d {
 
     /// `ComputeWithBox(C, BoxOtherPolygon)` (`gxx:122-266`).
     pub fn compute_with_box(&mut self, c: &dyn Curve2d, box_other_polygon: &BndBox2d) {
+        let _bs = if crate::bspline_curve::bs_time::on() {
+            Some(crate::bspline_curve::bs_time::scope(
+                crate::bspline_curve::bs_time::POLY_BOX,
+            ))
+        } else {
+            None
+        };
         if self.bnd_box.is_out_box(box_other_polygon) {
             self.nb_pnt_in = 2;
             self.bnd_box.set_void();

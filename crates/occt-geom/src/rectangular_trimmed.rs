@@ -565,6 +565,12 @@ impl Surface for GeomRectangularTrimmedSurface {
         Some(self.basis.clone())
     }
 
+    /// The basis surface's knots: a `Geom_RectangularTrimmedSurface` keeps the
+    /// basis parameterization, and `osculating_bspline` already forwards.
+    fn bspline_knots_degrees(&self) -> Option<(&[f64], &[f64], usize, usize)> {
+        self.basis.bspline_knots_degrees()
+    }
+
     fn rectangular_trimmed_spec(&self) -> Option<(f64, f64, f64, f64, bool, bool)> {
         Some((
             self.utrim1,

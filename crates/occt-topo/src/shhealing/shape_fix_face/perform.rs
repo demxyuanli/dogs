@@ -136,6 +136,8 @@ impl ShapeFixFace {
         let mut reorder_done5 = false;
 
         let t_first = std::time::Instant::now();
+        let _bs_first =
+            occt_geom2d::bspline_curve::bs_time::enter(occt_geom2d::bspline_curve::bs_time::FIX_FIRST);
         if self.modes.need_fix_wire() {
             // `cxx:388-395`: Apply then EmptyCopied tmpFace FORWARD.
             let mut s = face.0.clone();
@@ -245,6 +247,7 @@ impl ShapeFixFace {
         }
 
         let d_first = t_first.elapsed().as_secs_f64();
+        drop(_bs_first);
         self.dump_pcurves("after-wires");
         // `cxx:493-494`.
         self.result = Some(face.0.clone());
@@ -255,12 +258,18 @@ impl ShapeFixFace {
         }
         let d_periodic = t_periodic.elapsed().as_secs_f64();
         let t_seam = std::time::Instant::now();
+        let _bs_seam =
+            occt_geom2d::bspline_curve::bs_time::enter(occt_geom2d::bspline_curve::bs_time::FIX_SEAM);
         if self.modes.need_fix_missing_seam() && self.fix_missing_seam() {
             self.status |= DONE3;
         }
+        drop(_bs_seam);
         let d_seam = t_seam.elapsed().as_secs_f64();
 
         let t_second = std::time::Instant::now();
+        let _bs_second = occt_geom2d::bspline_curve::bs_time::enter(
+            occt_geom2d::bspline_curve::bs_time::FIX_SECOND,
+        );
         let root = self.result.clone().unwrap_or_else(|| face.0.clone());
         let second_modes = self.wire_modes.second_wire_round();
         let wire_precision = self.precision;
@@ -397,6 +406,7 @@ impl ShapeFixFace {
         }
 
         let d_second = t_second.elapsed().as_secs_f64();
+        drop(_bs_second);
         self.precision = saved_precision;
 
         let t_tail = std::time::Instant::now();

@@ -58,7 +58,7 @@ pub fn mult_num_and_denom(
     }
     let degree = (bs.degree() + a.degree()) as i32;
     let res_flat = flat_knot_sequence(&res_knots, &res_mults, degree);
-    let bs_flat = bs.knots.clone();
+    let bs_flat = bs.flat_knots().to_vec();
 
     let mut bs_num = Vec::with_capacity(bs.nb_poles() * 2);
     for i in 0..bs.nb_poles() {

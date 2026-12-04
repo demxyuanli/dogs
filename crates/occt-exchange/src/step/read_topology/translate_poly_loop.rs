@@ -162,7 +162,7 @@ impl<'a> Resolver<'a> {
         // `cxx:191`: W.Closed(BRep_Tool::IsClosed(W)).
         wire.set_closed(BRepTool::is_closed(&wire));
         // `cxx:192-195`: Bind + Done.
-        self.shape_cache.borrow_mut().insert(pl_id, wire.clone());
+        self.bind_shape(pl_id, wire.clone());
         Ok(wire)
     }
 }

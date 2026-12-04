@@ -1202,7 +1202,7 @@ fn face_uv_census(shape: &TopoShape, want: &[f64; 6], tol: f64, pt: Option<[f64;
                         "    BS deg={} poles={} knots={}",
                         bs.degree,
                         bs.nb_poles(),
-                        bs.knots.len()
+                        bs.flat_knots().len()
                     );
                     for k in 0..bs.nb_poles() {
                         println!("    P{} {:.17} {:.17}", k + 1, bs.xs[k], bs.ys[k]);

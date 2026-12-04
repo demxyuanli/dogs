@@ -13,6 +13,56 @@
 
 use std::collections::HashMap;
 
+// Diagnostic only (DOGS_STEP_TIME / DOGS_FIX_TIME): `EncodeRegularity` costs
+// 13.99 s of the Ai-14R read, so the face/edge walk (`cxx:2428-2492`), the
+// per-edge `ContinuityOfFaces` (`cxx:2105-2202`) and the per-pair surface
+// transform inside it are counted apart before any branch is rewritten.
+mod er_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PAIRS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_WALK: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_EDGE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_TRSF: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_PCURVE: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            std::env::var_os("DOGS_STEP_TIME").is_some()
+                || std::env::var_os("DOGS_FIX_TIME").is_some()
+        })
+    }
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        if on() {
+            c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "DOGS_ENCREG reps={} pairs={} walk={:.2}s edge={:.2}s trsf={:.2}s pcurve={:.2}s",
+            N.load(Ordering::Relaxed),
+            PAIRS.load(Ordering::Relaxed),
+            s(&T_WALK),
+            s(&T_EDGE),
+            s(&T_TRSF),
+            s(&T_PCURVE)
+        );
+    }
+}
+
+/// Print the `EncodeRegularity` stage totals.
+pub fn dump_encode_regularity_time() {
+    er_time::dump();
+}
+
 use occt_core::cslib::normal::{normal_d1_mag, CSLibNormalStatus};
 use occt_core::gp::{GpDir, GpPnt, GpPnt2d, GpTrsf, GpVec, GpVec2d};
 use occt_core::math_direct_poly_roots::DirectPolynomialRoots;
@@ -333,10 +383,12 @@ fn continuity_of_faces(
 ) -> Option<AbsShape> {
     // `BRepLib.cxx:2202`: `isSeam = theFace1.IsEqual(theFace2)`.
     let is_seam = is_equal(&face1.0, &face2.0);
+    let t_pcurve = std::time::Instant::now();
     let (c1, c2) = match face_pcurves(edge, face1, face2) {
         Some(v) => v,
         None => return Some(AbsShape::C0),
     };
+    er_time::add(&er_time::T_PCURVE, t_pcurve);
     let s1 = unwrap_trimmed(BRepTool::face_surface(face1)?);
     let s2 = unwrap_trimmed(BRepTool::face_surface(face2)?);
     let elementary = is_elementary(s1.as_ref()) && is_elementary(s2.as_ref());
@@ -368,7 +420,12 @@ fn continuity_of_faces(
     // way), so the basis surface is transformed here. The adaptor window is
     // the shrunk `[f, l]` of `cxx:2287-2288`; `Initialize` is stateless, so
     // re-initializing per sample replays `cxx:2347` exactly.
-    let s2_world: std::sync::Arc<dyn Surface> = std::sync::Arc::from(s2.transformed(&trsf2));
+    let s2_world: std::sync::Arc<dyn Surface> = {
+        let t = std::time::Instant::now();
+        let out: std::sync::Arc<dyn Surface> = std::sync::Arc::from(s2.transformed(&trsf2));
+        er_time::add(&er_time::T_TRSF, t);
+        out
+    };
     let cos2 = CurveOnSurface::new(c2.clone(), s2_world, f, l);
     let angle_tol2 = angle_tol * angle_tol;
     let mut cont = if elementary {
@@ -512,6 +569,7 @@ pub fn encode_regularity(shape: &TopoShape, tol_ang: f64) {
         return;
     }
     let mut uses: HashMap<usize, (Edge, Vec<Face>)> = HashMap::new();
+    let t_walk = std::time::Instant::now();
     for face in faces_of(shape) {
         for wire in wires_of_face(&face) {
             for edge in edges_of_wire(&wire) {
@@ -529,9 +587,32 @@ pub fn encode_regularity(shape: &TopoShape, tol_ang: f64) {
     }
     for (_key, (edge, faces)) in &uses {
         if faces.len() >= 2 {
+            let t_edge = std::time::Instant::now();
+            let _bs_edge = occt_geom2d::bspline_curve::bs_time::enter(
+                occt_geom2d::bspline_curve::bs_time::ENC_REG,
+            );
             encode_one(edge, &faces[0], &faces[1], tol_ang);
+            drop(_bs_edge);
+            er_time::add(&er_time::T_EDGE, t_edge);
+            if er_time::on() {
+                er_time::PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         } else if faces.len() == 1 && sewing_edge(edge, &faces[0]) {
+            let t_edge = std::time::Instant::now();
+            let _bs_edge = occt_geom2d::bspline_curve::bs_time::enter(
+                occt_geom2d::bspline_curve::bs_time::ENC_REG,
+            );
             encode_one(edge, &faces[0], &faces[0], tol_ang);
+            drop(_bs_edge);
+            er_time::add(&er_time::T_EDGE, t_edge);
+            if er_time::on() {
+                er_time::PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
+    }
+    er_time::add(&er_time::T_WALK, t_walk);
+    if er_time::on() {
+        er_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        er_time::dump();
     }
 }

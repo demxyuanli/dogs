@@ -157,11 +157,26 @@ impl<'a> Resolver<'a> {
         self.resolving.borrow_mut().remove(&id);
         match shape {
             Ok(s) => {
-                self.shape_cache.borrow_mut().insert(id, s.clone());
+                self.bind_shape(id, s.clone());
                 Ok(s)
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// `StepToTopoDS_TranslateTool::Bind` (`StepToTopoDS_TranslateTool.cxx:
+    /// 81-92`): the entity is bound once and keeps that position in the
+    /// binder map, so a re-bind of an already bound key does not append. The
+    /// append-only [`Resolver::shape_cache_order`] log is what makes the
+    /// `nbTPitems+1 .. NbMapped()` range of `MergeShapeTransferInfo`
+    /// (`XSAlgo_ShapeProcessor.cxx:141`) addressable.
+    pub(in crate::step) fn bind_shape(&self, id: usize, shape: TopoShape) {
+        if self.shape_cache.borrow().contains_key(&id) {
+            self.shape_cache.borrow_mut().insert(id, shape);
+            return;
+        }
+        self.shape_cache.borrow_mut().insert(id, shape);
+        self.shape_cache_order.borrow_mut().push(id);
     }
 
     /// `StepToTopoDS_TranslateVertex::Init` (`cxx:59-129`).

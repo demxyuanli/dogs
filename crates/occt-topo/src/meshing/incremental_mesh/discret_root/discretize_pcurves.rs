@@ -593,10 +593,10 @@ impl IncrementalMesh {
                         "PCDEF  degree={} npoles={} nknots={} periodic={} rational={} flatlen={}",
                         b.degree,
                         b.xs.len(),
-                        b.knots.len(),
+                        b.flat_knots().len(),
                         b.periodic as i32,
                         b.weights.is_some() as i32,
-                        b.knots.len()
+                        b.flat_knots().len()
                     );
                     for i in 0..b.xs.len() {
                         eprintln!(
@@ -617,7 +617,7 @@ impl IncrementalMesh {
                         }
                     }
                     let mut flat = String::new();
-                    for k in &b.knots {
+                    for k in b.flat_knots() {
                         flat.push_str(&format!("{k:.17e},"));
                     }
                     eprintln!("PCDEF  flat={flat}");

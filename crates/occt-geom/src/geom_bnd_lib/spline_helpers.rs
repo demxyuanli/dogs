@@ -221,7 +221,7 @@ pub fn bspline_curve_box2d(
     if u1_val - geom.first_parameter() > PCONFUSION || geom.last_parameter() - u2_val > PCONFUSION {
         return box_other_2d(geom, u1_val, u2_val, tol);
     }
-    let (uknots, umults) = bspl_knots::unique_knots_mults(&geom.knots);
+    let (uknots, umults) = bspl_knots::unique_knots_mults(geom.flat_knots());
     if uknots.len() < 2 {
         let mut box_ = BndBox2d::new();
         box_.add_point(&geom.d0(u1_val));

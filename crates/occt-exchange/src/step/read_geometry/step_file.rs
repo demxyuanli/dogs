@@ -10,6 +10,46 @@ use crate::step::dim_tol::parse_util::collect_refs_in_args;
 /// `XSTEP` default `0.01`).
 const ENCODE_REGULARITY_ANGLE: f64 = 0.01;
 
+// Diagnostic only (DOGS_STEP_TIME / DOGS_FIX_TIME): the root loop outside
+// `ShapeFix` -- `composer.rep_shape` (item translation), `shape_result`
+// (`ShapeFix::EncodeRegularity`, `cxx:447-452`) and `BRepModel::add`. The
+// shape-fix side has its own counters; these cover what is left of
+// `roots_done`.
+mod read_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static T_ENCODE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_NODES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            std::env::var_os("DOGS_STEP_TIME").is_some()
+                || std::env::var_os("DOGS_FIX_TIME").is_some()
+        })
+    }
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        if on() {
+            c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "STEP_ROOT_TIME roots={} encode={:.2}s nodes={:.2}s",
+            N.load(Ordering::Relaxed),
+            s(&T_ENCODE),
+            s(&T_NODES)
+        );
+    }
+}
+
 /// One `NbRootsForTransfer` entry (`STEPControl_Reader.cxx:327-604`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TransferRoot {
@@ -32,14 +72,17 @@ enum TransferRoot {
 /// `ShapeFix.cxx:280-283` forwards to `BRepLib::EncodeRegularity`.
 fn shape_result(shape: TopoShape) -> TopoShape {
     if ENCODE_REGULARITY_ANGLE > 0.0 {
-        if crate::step::read_topology::phase_on() {
+        if read_time::on() {
             let t = std::time::Instant::now();
             occt_topo::brep_lib_continuity::encode_regularity(&shape, ENCODE_REGULARITY_ANGLE);
-            eprintln!(
-                "PHASE encode item#{} {:.3}s",
-                crate::step::read_topology::current_item(),
-                t.elapsed().as_secs_f64()
-            );
+            read_time::add(&read_time::T_ENCODE, t);
+            if crate::step::read_topology::phase_on() {
+                eprintln!(
+                    "PHASE encode item#{} {:.3}s",
+                    crate::step::read_topology::current_item(),
+                    t.elapsed().as_secs_f64()
+                );
+            }
         } else {
             occt_topo::brep_lib_continuity::encode_regularity(&shape, ENCODE_REGULARITY_ANGLE);
         }
@@ -139,6 +182,9 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
                     root_time.get().elapsed().as_secs_f64()
                 );
                 root_time.set(std::time::Instant::now());
+            }
+            if read_time::on() {
+                read_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             match root {
                 TransferRoot::OrphanShape(id) => {
@@ -327,6 +373,15 @@ pub(in crate::step) fn read_step_impl(content: &str) -> Result<(BRepModel, Vec<S
     crate::step::read_topology::dump_face_time();
     occt_topo::shhealing::dump_pcchk_time();
     occt_topo::pcurve_full::dump_newton_time();
+    occt_topo::shhealing::dump_fix_shell_time();
+    occt_topo::shhealing::dump_fix_solid_time();
+    super::dump_rep_time();
+    read_time::dump();
+    occt_topo::brep_lib_continuity::dump_encode_regularity_time();
+    occt_topo::shhealing::dump_self_inter_check_time();
+    occt_geom2d::geom2d_int::dump_ginter_time();
+    occt_geom2d::geom2d_int::dump_poly_poly_time();
+    occt_geom2d::bspline_curve::dump_bspline2d_time();
 
     let warnings = resolver.warnings.into_inner();
     Ok((model, warnings))

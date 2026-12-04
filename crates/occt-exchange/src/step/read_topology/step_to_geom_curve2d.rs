@@ -281,7 +281,7 @@ impl<'a> Resolver<'a> {
             knots.len(),
             b.periodic as u8,
             b.weights.is_some() as u8,
-            b.knots.len()
+            b.flat_knots().len()
         );
         for i in 0..b.xs.len() {
             match b.weights.as_ref() {
@@ -292,7 +292,7 @@ impl<'a> Resolver<'a> {
         for (j, (k, m)) in knots.iter().zip(mults.iter()).enumerate() {
             eprintln!("PCRAW  knot[{}]={k:.17e} m={m}", j + 1);
         }
-        let flat: Vec<String> = b.knots.iter().map(|k| format!("{k:.17e}")).collect();
+        let flat: Vec<String> = b.flat_knots().iter().map(|k| format!("{k:.17e}")).collect();
         eprintln!("PCRAW  flat={}", flat.join(","));
     }
 
@@ -414,7 +414,8 @@ fn scale_pcurve_bspline_poles(
     let b = c2d.bspline_copy2d()?;
     let xs: Vec<f64> = b.xs.iter().map(|x| x * u_fact).collect();
     let ys: Vec<f64> = b.ys.iter().map(|y| y * v_fact).collect();
-    Geom2dBSplineCurve::from_flat(xs, ys, b.weights, b.knots, b.degree, b.periodic)
+    let flat = b.flat_knots().to_vec();
+    Geom2dBSplineCurve::from_flat(xs, ys, b.weights, flat, b.degree, b.periodic)
         .ok()
         .map(|c| Arc::new(c) as Arc<dyn Curve2d>)
 }

@@ -145,8 +145,8 @@ fn compute_domain_sinert(
                         arc.reversed
                     );
                     if let Some(bs) = pc.bspline_copy2d() {
-                        eprintln!("    PCBS knots={}", bs.knots.len());
-                        eprintln!("    KNOTS {:?}", bs.knots);
+                        eprintln!("    PCBS knots={}", bs.flat_knots().len());
+                        eprintln!("    KNOTS {:?}", bs.flat_knots());
                         for k in 0..bs.nb_poles().min(64) {
                             eprintln!("    P{} {:.17} {:.17}", k + 1, bs.xs[k], bs.ys[k]);
                         }

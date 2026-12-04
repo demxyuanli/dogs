@@ -1,8 +1,8 @@
 use super::*;
 
-pub fn project_curve_on_surface_perform(
-    curve: &dyn Curve,
-    surf: &dyn Surface,
+pub fn project_curve_on_surface_perform<'a>(
+    curve: &'a dyn Curve,
+    surf: &'a dyn Surface,
     first: f64,
     last: f64,
     preci: f64,
@@ -13,6 +13,15 @@ pub fn project_curve_on_surface_perform(
     let to = std::env::var_os("DOGS_PCCHECK_TIME").is_some() || crate::debug_flags::do_s_fix_time();
     let t_all = std::time::Instant::now();
     let mut acc = ProjTime::default();
+    // `ShapeAnalysis_Surface::myExtPS` (`ShapeAnalysis_Surface.cxx:1327-1358`):
+    // OCCT keeps one `ShapeAnalysis_Surface` per face, so the extrema grid built
+    // for the first curve on that surface seeds every later one. `cache` carries
+    // it between projections here; see `ProjectorCache::grid`. A curve that
+    // never reached `Extrema_ExtPS` leaves `state.grid` empty, so the snapshot
+    // taken above goes back to the cache instead of being dropped (OCCT keeps
+    // `myInit` in `myExtPS` across curves either way).
+    let mut state = ProjectorReuse::default();
+    state.grid_snap = cache.grid.take();
     let out = project_curve_on_surface_inner(
         curve,
         surf,
@@ -22,9 +31,14 @@ pub fn project_curve_on_surface_perform(
         tol_first,
         tol_last,
         cache,
+        &mut state,
         to,
         &mut acc,
     );
+    cache.grid = match state.grid.as_mut().and_then(|g| g.take_grid_snapshot()) {
+        Some(snap) => Some(snap),
+        None => state.grid_snap.take(),
+    };
     if to {
         pj_report(t_all.elapsed().as_secs_f64(), &acc);
     }
@@ -47,15 +61,16 @@ pub fn project_curve_on_surface_perform(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn project_curve_on_surface_inner(
-    curve: &dyn Curve,
-    surf: &dyn Surface,
+pub(super) fn project_curve_on_surface_inner<'a>(
+    curve: &'a dyn Curve,
+    surf: &'a dyn Surface,
     first: f64,
     last: f64,
     preci: f64,
     tol_first: f64,
     tol_last: f64,
     cache: &mut crate::pcurve_full::projection_cache::ProjectorCache,
+    state: &mut ProjectorReuse<'a>,
     to: bool,
     acc: &mut ProjTime,
 ) -> Option<Arc<dyn Curve2d>> {
@@ -119,7 +134,9 @@ pub(super) fn project_curve_on_surface_inner(
     if to {
         acc.prolog = t_start.elapsed().as_secs_f64();
     }
-    let hit = crate::pcurve_full::projection_cache::line_pcurve_from_points(surf, &pts3d, &t_vals, preci, cache, &mut gl);
+    let hit = crate::pcurve_full::projection_cache::line_pcurve_from_points(
+        surf, &pts3d, &t_vals, preci, cache, state, &mut gl,
+    );
     if to {
         acc.getline = t_start.elapsed().as_secs_f64() - acc.prolog;
     }
@@ -175,7 +192,7 @@ pub(super) fn project_curve_on_surface_inner(
     // `Geom_BezierSurface` / `Geom_BSplineSurface`. `DynamicType()`, not
     // `IsKind`, is what OCCT tests, so a `Geom_RectangularTrimmedSurface`
     // wrapping either patch stays analytic.
-    let is_analytic = !(surf.is_bspline_surface() || surf.osculating_bspline().is_some());
+    let is_analytic = !(surf.is_bspline_surface() || surf.is_bezier_surface());
     let (uf, ul) = surf.u_range();
     let (vf, vl) = surf.v_range();
     let mut iso_out = IsoParamOut::new(n);
@@ -318,6 +335,11 @@ pub(super) fn project_curve_on_surface_inner(
     // once here and shared by the latch, `correct_degenerated_points` and
     // `resolve_closed_surface_period_jump`.
     let singularities = crate::pcurve_full::singularities::compute_singularities(surf);
+    // `cxx:1436-1451`: the jump latch only applies to a `Geom_BSplineSurface`
+    // (`theSurf->GetType()`). The type is a property of `surf`, so it is read
+    // once here instead of per interior sample.
+    let surf_is_bspline = crate::geom_bnd_lib_surface3d::surface_kind(surf)
+        == crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType::BSplineSurface;
     // `cxx:1308-1310` `p2d`: loop-carried. OCCT leaves it uninitialized, but
     // every first-iteration arm assigns it before use.
     let mut p2d = GpPnt2d::zero();
@@ -329,11 +351,11 @@ pub(super) fn project_curve_on_surface_inner(
     // `ShapeAnalysis_Surface::myExtPS` (`ShapeAnalysis_Surface.cxx:1350-1358`):
     // one `Extrema_ExtPS` for the whole surface, initialized once, so
     // `Extrema_GenExtPS::BuildGrid`'s `myInit` grid (`cxx:531-536`) is built
-    // once per projected curve instead of once per sample. The same state
+    // once per projected curve instead of once per sample, and reused across
+    // curves of the same surface through the caller's `state`. The same state
     // carries `myIsoUF`..`myBndVL` (`cxx:612-623`, `:1898-1922`), the four
     // bound isos and their boxes that `UVFromIso` rebuilds per sample
     // otherwise (`cxx:1542`).
-    let mut state = ProjectorReuse::default();
     let t_loop = std::time::Instant::now();
     for ii in 1..=n {
         // `cxx:1313`: the sample order may be reversed.
@@ -374,7 +396,7 @@ pub(super) fn project_curve_on_surface_inner(
                         &p3d,
                         preci,
                         occt_core::precision::CONFUSION + 1000.0 * gap,
-                        &mut state,
+                        state,
                     );
                     p2d = q;
                     gap = g;
@@ -415,7 +437,7 @@ pub(super) fn project_curve_on_surface_inner(
                         &p3d,
                         preci,
                         occt_core::precision::CONFUSION + gap,
-                        &mut state,
+                        state,
                     );
                     p2d = q;
                     gap = g;
@@ -425,7 +447,7 @@ pub(super) fn project_curve_on_surface_inner(
                     }
                 }
                 None => {
-                    let (q, g) = value_of_uv_with_gap_reuse(surf, &p3d, preci, &mut state);
+                    let (q, g) = value_of_uv_with_gap_reuse(surf, &p3d, preci, state);
                     p2d = q;
                     gap = g;
                 }
@@ -438,7 +460,7 @@ pub(super) fn project_curve_on_surface_inner(
                 &p3d,
                 preci,
                 occt_core::precision::CONFUSION + 1000.0 * gap,
-                &mut state,
+                state,
             );
             p2d = q;
             gap = g;
@@ -454,9 +476,7 @@ pub(super) fn project_curve_on_surface_inner(
         // `Geom_BSplineSurface` with a singularity and is not already
         // U(V)-closed qualifies.
         if n > 23 && ii > 2 && ii < n {
-            let is_bspline = crate::geom_bnd_lib_surface3d::surface_kind(surf)
-                == crate::geom_bnd_lib_surface3d::GeomAbsSurfaceType::BSplineSurface;
-            if is_bspline
+            if surf_is_bspline
                 && prev_p3d.distance(&p3d) < preci
                 && crate::pcurve_full::singularities::nb_singularities(&singularities, preci) > 0
             {

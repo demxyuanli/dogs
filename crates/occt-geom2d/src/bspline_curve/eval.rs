@@ -15,18 +15,26 @@ impl Curve2d for Geom2dBSplineCurve {
         if self.xs.is_empty() {
             return GpPnt2d::zero();
         }
+        let on = super::bs_time::on();
+        let t0 = std::time::Instant::now();
         let (new_u, span, uknots, umults) = self.eval_span(u);
-        let p = occt_core::bspl::curve_eval::curve_d0(
+        let t1 = std::time::Instant::now();
+        let (x, y) = occt_core::bspl::curve_eval::curve_d0_xy(
             new_u,
             span,
             self.degree as i32,
             self.periodic,
-            &self.poles_3d(),
+            &self.xs,
+            &self.ys,
             self.weights.as_deref(),
-            &uknots,
-            Some(&umults),
+            uknots,
+            Some(umults),
         );
-        GpPnt2d::new(p.x(), p.y())
+        if on {
+            super::bs_time::record_sub(t0, t1, t1);
+            super::bs_time::record(t0, self.xs.len(), uknots.len());
+        }
+        GpPnt2d::new(x, y)
     }
 
     fn d1(&self, u: f64) -> (GpPnt2d, GpVec2d) {
@@ -158,6 +166,7 @@ impl Curve2d for Geom2dBSplineCurve {
             self.knots =
                 occt_core::bspl::banded_interp::knot_sequence(&uknots, &umults, self.degree as i32);
         }
+        self.refresh_knot_cache();
     }
 
     fn clone_dyn(&self) -> Box<dyn Curve2d> { Box::new(self.clone()) }

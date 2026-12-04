@@ -382,7 +382,7 @@ pub fn point_surface_extrema_box(
     v1: f64,
 ) -> ExtremaPair {
     let mut engine = None;
-    point_surface_extrema_box_reuse(s, p, u0, u1, v0, v1, &mut engine)
+    point_surface_extrema_box_reuse(s, p, u0, u1, v0, v1, &mut engine, &mut None)
 }
 
 /// [`point_surface_extrema_box`] with the `Extrema_ExtPS` instance carried by
@@ -401,6 +401,7 @@ pub fn point_surface_extrema_box_reuse<'a>(
     v0: f64,
     v1: f64,
     engine: &mut Option<ExtPs<'a>>,
+    grid: &mut Option<ExtPsGridSnapshot>,
 ) -> ExtremaPair {
     let ok = |a: f64, b: f64| a.is_finite() && b.is_finite() && b > a;
     if !ok(u0, u1) || !ok(v0, v1) {
@@ -413,6 +414,16 @@ pub fn point_surface_extrema_box_reuse<'a>(
     ex.set_flag(ExtremaExtFlag::Min);
     if !ex.matches_initialization(s, u0, u1, v0, v1, PCONFUSION, PCONFUSION) {
         ex.initialize(s, u0, u1, v0, v1, PCONFUSION, PCONFUSION);
+    }
+    // `myInit` survives the `Initialize` above only when the window did not
+    // change; when the caller carried the grid of an earlier `Perform` on this
+    // surface (`ShapeAnalysis_Surface::myExtPS`, `cxx:1327-1358`) it is
+    // reinstalled instead of rebuilt. Both are the same pure function of the
+    // surface, the window and the sample counts.
+    if !ex.grid_initialized() {
+        if let Some(snap) = grid.as_mut() {
+            ex.install_grid_snapshot(snap);
+        }
     }
     ex.perform(p);
     // `ShapeAnalysis_Surface.cxx:1359-1371`: the winner is the first entry of

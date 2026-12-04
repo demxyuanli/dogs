@@ -9,7 +9,18 @@ pub struct Geom2dBSplineCurve {
     pub xs: Vec<f64>,
     pub ys: Vec<f64>,
     pub weights: Option<Vec<f64>>,
-    pub knots: Vec<f64>,
+    /// The flat (multiplicity-expanded) knot sequence: `Geom2d_BSplineCurve`'s
+    /// `myFlatKnots`. Never written directly outside this module - every writer
+    /// also rebuilds [`Self::uknots`] / [`Self::umults`] through
+    /// [`Self::update_flat_knots`] or [`Self::refresh_knot_cache`], because the
+    /// evaluations (`BSplCLib::D0/D1/D2`) consume the *distinct* arrays, which
+    /// OCCT keeps in `myKnots` / `myMults` instead of recompressing per call.
+    pub(super) knots: Vec<f64>,
+    /// `Geom2d_BSplineCurve::myKnots`: the distinct knots of the current
+    /// segment (`Geom2d_BSplineCurve.cxx:1280-1324` `updateKnots`).
+    uknots: Vec<f64>,
+    /// `Geom2d_BSplineCurve::myMults`.
+    umults: Vec<i32>,
     pub degree: usize,
     /// `Geom2d_BSplineCurve::IsPeriodic()`: with `true` the flat knot vector is
     /// the periodic `BSplCLib::KnotSequence` (extended by one period each side).
@@ -24,7 +35,7 @@ impl Geom2dBSplineCurve {
             return Err("Geom2dBSplineCurve: xs/ys length mismatch");
         }
         knots::check_degree(xs.len(), degree, knots.len())?;
-        Ok(Self { xs, ys, weights: None, knots, degree, periodic: false })
+        Ok(Self::assemble(xs, ys, None, knots, degree, false))
     }
 
     /// Build a rational 2D B-spline (`Geom2d_BSplineCurve(Poles, Weights, Knots,
@@ -43,7 +54,7 @@ impl Geom2dBSplineCurve {
             return Err("Geom2dBSplineCurve: weights/poles length mismatch");
         }
         knots::check_degree(xs.len(), degree, knots.len())?;
-        Ok(Self { xs, ys, weights: Some(weights), knots, degree, periodic: false })
+        Ok(Self::assemble(xs, ys, Some(weights), knots, degree, false))
     }
 
     /// Internal constructor mirroring OCCT's
@@ -71,7 +82,71 @@ impl Geom2dBSplineCurve {
         if !periodic {
             knots::check_degree(xs.len(), degree, knots.len())?;
         }
-        Ok(Self { xs, ys, weights, knots, degree, periodic })
+        Ok(Self::assemble(xs, ys, weights, knots, degree, periodic))
+    }
+
+    /// Common constructor tail: store the fields and build the
+    /// `myKnots` / `myMults` cache that OCCT's `updateKnots()` maintains.
+    fn assemble(
+        xs: Vec<f64>,
+        ys: Vec<f64>,
+        weights: Option<Vec<f64>>,
+        knots: Vec<f64>,
+        degree: usize,
+        periodic: bool,
+    ) -> Self {
+        let mut c = Self {
+            xs,
+            ys,
+            weights,
+            knots,
+            uknots: Vec::new(),
+            umults: Vec::new(),
+            degree,
+            periodic,
+        };
+        c.refresh_knot_cache();
+        c
+    }
+
+    /// Recompute `myKnots` / `myMults` from the flat knot sequence
+    /// (`Geom2d_BSplineCurve.cxx:1280-1324` `updateKnots`). The periodic
+    /// representation stores one period extension at each end, which
+    /// `myKnots` excludes (`Geom2d_BSplineCurve::Knots()` never reports them).
+    pub(super) fn refresh_knot_cache(&mut self) {
+        let (uknots, umults) = knots::unique_knots_mults(&self.knots);
+        if !self.periodic || uknots.is_empty() || self.knots.len() <= 2 * self.degree {
+            self.uknots = uknots;
+            self.umults = umults;
+            return;
+        }
+        let (first, last) = (self.first_parameter(), self.last_parameter());
+        let mut out_knots = Vec::with_capacity(uknots.len());
+        let mut out_mults = Vec::with_capacity(umults.len());
+        for (k, m) in uknots.iter().zip(umults.iter()) {
+            if *k < first || *k > last {
+                continue;
+            }
+            out_knots.push(*k);
+            out_mults.push(*m);
+        }
+        if out_knots.is_empty() {
+            self.uknots = uknots;
+            self.umults = umults;
+        } else {
+            self.uknots = out_knots;
+            self.umults = out_mults;
+        }
+    }
+
+    /// The distinct knots (`myKnots`) - the evaluation path's knot array.
+    pub(super) fn distinct_knots(&self) -> &[f64] {
+        &self.uknots
+    }
+
+    /// The multiplicities (`myMults`).
+    pub(super) fn distinct_mults(&self) -> &[i32] {
+        &self.umults
     }
 
     /// `Geom2d_BSplineCurve::IsRational()`.
@@ -82,26 +157,10 @@ impl Geom2dBSplineCurve {
     /// `Geom2d_BSplineCurve::Knots()` / `Multiplicities()`: stored distinct knots
     /// and multiplicities (see `GeomBSplineCurve::distinct_knots_and_mults` in
     /// `occt-geom` for why the periodic period-extension knots are excluded).
+    /// They are kept in `myKnots` / `myMults` and only rebuilt when the knot
+    /// sequence changes, exactly like `updateKnots()`.
     pub fn distinct_knots_and_mults(&self) -> (Vec<f64>, Vec<i32>) {
-        let (uknots, umults) = knots::unique_knots_mults(&self.knots);
-        if !self.periodic || uknots.is_empty() {
-            return (uknots, umults);
-        }
-        let (first, last) = (self.first_parameter(), self.last_parameter());
-        let mut out_knots = Vec::new();
-        let mut out_mults = Vec::new();
-        for (k, m) in uknots.iter().zip(umults.iter()) {
-            if *k < first || *k > last {
-                continue;
-            }
-            out_knots.push(*k);
-            out_mults.push(*m);
-        }
-        if out_knots.is_empty() {
-            (uknots, umults)
-        } else {
-            (out_knots, out_mults)
-        }
+        (self.uknots.clone(), self.umults.clone())
     }
 
     /// `Geom2d_BSplineCurve::SetKnots(K)` (`Geom2d_BSplineCurve.cxx:...`):
@@ -125,6 +184,7 @@ impl Geom2dBSplineCurve {
                 self.degree as i32,
             )
         };
+        self.refresh_knot_cache();
         Ok(())
     }
 
@@ -157,6 +217,14 @@ impl Geom2dBSplineCurve {
         } else {
             occt_core::bspl::banded_interp::knot_sequence(uknots, umults, self.degree as i32)
         };
+        self.refresh_knot_cache();
+    }
+
+    /// The flat (multiplicity-expanded) knot sequence, `Geom2d_BSplineCurve`'s
+    /// `myFlatKnots` / `KnotSequence()` output. Read-only: writes go through
+    /// [`Self::update_flat_knots`] so the distinct-knot cache cannot go stale.
+    pub fn flat_knots(&self) -> &[f64] {
+        &self.knots
     }
 
     pub fn nb_poles(&self) -> usize { self.xs.len() }
@@ -384,14 +452,15 @@ impl Geom2dBSplineCurve {
     /// `Geom2d_BSplineCurve::EvalD0` span resolution, mirroring
     /// `GeomBSplineCurve::eval_span` in `occt-geom`
     /// (`Geom_BSplineCurve_1.cxx:174-194` -> `BSplCLib::D0`). Returns the
-    /// parameter mapped into the period, the span index, and the stored
-    /// distinct knots/multiplicities that `BSplCLib` consumes.
-    pub(super) fn eval_span(&self, u: f64) -> (f64, i32, Vec<f64>, Vec<i32>) {
-        let (uknots, umults) = self.distinct_knots_and_mults();
+    /// parameter mapped into the period, the span index, and `myKnots` /
+    /// `myMults` borrowed from the curve - `BSplCLib::D0` reads them, it does
+    /// not rebuild them.
+    pub(super) fn eval_span(&self, u: f64) -> (f64, i32, &[f64], &[i32]) {
+        let (uknots, umults) = (self.distinct_knots(), self.distinct_mults());
         let (mut span, new_u) = occt_core::bspl::locate::locate_parameter(
             self.degree as i32,
-            &uknots,
-            Some(&umults),
+            uknots,
+            Some(umults),
             u,
             self.periodic,
             0,

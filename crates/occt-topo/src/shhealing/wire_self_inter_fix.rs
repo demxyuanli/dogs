@@ -17,6 +17,11 @@ static SI_EDGE: AtomicU64 = AtomicU64::new(0);
 static SI_ADJ: AtomicU64 = AtomicU64::new(0);
 static SI_TAIL: AtomicU64 = AtomicU64::new(0);
 static SI_TOTAL: AtomicU64 = AtomicU64::new(0);
+// Call counts, so the totals above become a per-call cost: `edge` runs once per
+// wire edge (`cxx:1098-1102`), `adj` once per pair plus each revisit
+// (`cxx:1123-1192`), `tail` once per `FixSelfIntersection`.
+static SI_N_EDGE: AtomicU64 = AtomicU64::new(0);
+static SI_N_ADJ: AtomicU64 = AtomicU64::new(0);
 
 use occt_core::convert::ParameterisationType;
 use occt_core::gp::{GpAx3, GpPln};
@@ -475,22 +480,33 @@ pub fn fix_self_intersection(
 
     // `cxx:1096-1119`: `myRemoveLoopMode < 1`.
     let t_edge = std::time::Instant::now();
+    let _bs_si_edge =
+        occt_geom2d::bspline_curve::bs_time::enter(occt_geom2d::bspline_curve::bs_time::SI_EDGE);
     let mut num = 1usize;
     while num <= nb {
+        if ft {
+            SI_N_EDGE.fetch_add(1, Ordering::Relaxed);
+        }
         if fix_self_intersecting_edge(wire, face, num, preci) {
             done_any = true;
         }
         num += 1;
     }
     let d_edge = t_edge.elapsed().as_secs_f64();
+    drop(_bs_si_edge);
 
     // `cxx:1121-1197`: adjacent-edge self-intersections.
     // `Perform` forces this mode off when `ReorderOK` is false (`cxx:430-434`).
     let closed_mode = true; // `ShapeFix_Wire.cxx:171`
     let t_adj = std::time::Instant::now();
+    let _bs_si_adj =
+        occt_geom2d::bspline_curve::bs_time::enter(occt_geom2d::bspline_curve::bs_time::SI_ADJ);
     if intersecting_edges {
         let mut num = if closed_mode { 1usize } else { 2 };
         while nb > 1 && num <= nb {
+            if ft {
+                SI_N_ADJ.fetch_add(1, Ordering::Relaxed);
+            }
             let st = fix_intersecting_edges(wire, face, num, preci, topo_mode, ctx.as_deref_mut());
             if !st.is_done() {
                 num += 1;
@@ -523,6 +539,7 @@ pub fn fix_self_intersection(
     }
 
     let d_adj = t_adj.elapsed().as_secs_f64();
+    drop(_bs_si_adj);
     // `cxx:1199-1223`: the non-adjacent tail. The gate
     // `NeedFix(myFixNonAdjacentIntersectingEdgesMode = -1)` takes the default
     // `need = true` (`ShapeFix_Root.lxx:101-104`), so it always runs.
@@ -548,13 +565,17 @@ pub fn fix_self_intersection(
         let secs = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         if n % 250 == 0 {
             eprintln!(
-                "DOGS_FIX3 wires={} edge={:.2}s adj={:.2}s tail={:.2}s total={:.2}s",
+                "DOGS_FIX3 wires={} edge={:.2}s adj={:.2}s tail={:.2}s total={:.2}s n_edge={} n_adj={}",
                 n,
                 secs(&SI_EDGE),
                 secs(&SI_ADJ),
                 secs(&SI_TAIL),
-                secs(&SI_TOTAL)
+                secs(&SI_TOTAL),
+                SI_N_EDGE.load(Ordering::Relaxed),
+                SI_N_ADJ.load(Ordering::Relaxed)
             );
+            crate::shhealing::wire_self_inter::sic_time::dump();
+            crate::shhealing::wire_self_inter::ie_time::dump();
         }
     }
     if st.done {

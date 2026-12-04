@@ -138,7 +138,7 @@ impl Batten {
                 .collect(),
             // `.cxx:115-122`: `Flatknots = BSplCLib::KnotSequence(Knots, Mults,
             // Degree, false)`.
-            flatknots: curve.knots.clone(),
+            flatknots: curve.flat_knots().to_vec(),
             knots,
             mults,
         })
@@ -654,7 +654,7 @@ impl Batten {
             self.mults = mults;
             self.knots = knots;
             // `.cxx:509`: `Flatknots = NewBS->KnotSequence()`.
-            self.flatknots = new_bs.knots.clone();
+            self.flatknots = new_bs.flat_knots().to_vec();
         }
 
         ok_compute

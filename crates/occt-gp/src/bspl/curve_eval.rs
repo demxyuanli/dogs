@@ -133,6 +133,97 @@ pub fn prepare_curve_eval(
     }
 }
 
+/// `BSplCLib_BuildEval` over flat pole arrays (`BSplCLib_1.cxx:258-266`),
+/// i.e. [`build_eval`] for a holder that keeps `x` and `y` in separate slices
+/// (the port's `Geom2d_BSplineCurve`). `z` is identically `0`, so the filled
+/// buffer matches `build_eval` bit for bit.
+fn build_eval_xy(
+    degree: i32,
+    index: i32,
+    xs: &[f64],
+    ys: &[f64],
+    weights: Option<&[f64]>,
+) -> (i32, Vec<f64>) {
+    let p_lower = 1i32;
+    let p_upper = xs.len() as i32;
+    let mut ip = p_lower + index - 1;
+    if weights.is_none() {
+        let mut lp = vec![0.0; ((degree + 1) * 3).max(0) as usize];
+        let mut pole = 0usize;
+        for _ in 0..=degree {
+            ip += 1;
+            if ip > p_upper {
+                ip = p_lower;
+            }
+            let i = (ip - 1) as usize;
+            lp[pole] = xs[i];
+            lp[pole + 1] = ys[i];
+            lp[pole + 2] = 0.0;
+            pole += 3;
+        }
+        (3, lp)
+    } else {
+        let wts = weights.unwrap();
+        let mut lp = vec![0.0; ((degree + 1) * 4).max(0) as usize];
+        let mut pole = 0usize;
+        for _ in 0..=degree {
+            ip += 1;
+            if ip > p_upper {
+                ip = p_lower;
+            }
+            let i = (ip - 1) as usize;
+            let w = wts[i];
+            lp[pole + 3] = w;
+            lp[pole] = xs[i] * w;
+            lp[pole + 1] = ys[i] * w;
+            lp[pole + 2] = 0.0 * w;
+            pole += 4;
+        }
+        (4, lp)
+    }
+}
+
+/// `BSplCLib::D0` (`pxx:843-882`) for a 2D curve whose poles are held as
+/// separate `x` / `y` slices. Equivalent to [`curve_d0`] on the `(x, y, 0)`
+/// poles, without materializing them: `Geom2d_BSplineCurve::D0` reads
+/// `myPoles` directly and never lifts them to 3D.
+pub fn curve_d0_xy(
+    u: f64,
+    index: i32,
+    degree: i32,
+    periodic: bool,
+    xs: &[f64],
+    ys: &[f64],
+    weights: Option<&[f64]>,
+    knots: &[f64],
+    mults: Option<&[i32]>,
+) -> (f64, f64) {
+    let (mut knot_index, uu) = locate_parameter(degree, knots, mults, u, periodic, index);
+    let local_knots = build_knots(degree, knot_index, periodic, knots, mults);
+    if mults.is_none() {
+        knot_index -= 1 + degree;
+    } else if let Some(m) = mults {
+        knot_index = pole_index(degree, knot_index, periodic, m);
+    }
+    let mut rational = weights.is_some();
+    if rational {
+        let w_lower = 1 + knot_index;
+        rational = is_rational_span(weights.unwrap(), w_lower, w_lower + degree);
+    }
+    let (dim, mut poles) = if rational {
+        build_eval_xy(degree, knot_index, xs, ys, weights)
+    } else {
+        build_eval_xy(degree, knot_index, xs, ys, None)
+    };
+    eval(uu, degree, &local_knots, dim, &mut poles);
+    if rational {
+        let w = poles[3];
+        (poles[0] / w, poles[1] / w)
+    } else {
+        (poles[0], poles[1])
+    }
+}
+
 /// `BSplCLib::D0` (`pxx:843-882`).
 pub fn curve_d0(
     u: f64,

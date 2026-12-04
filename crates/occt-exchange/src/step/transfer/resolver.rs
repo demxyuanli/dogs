@@ -79,6 +79,19 @@ pub(in crate::step) struct Resolver<'a> {
     /// `TP->NbMapped()` count captured before a root is transferred. The
     /// closing `MergeTransferInfo(TP, nbTPitems)` (`cxx:1943`) walks only the
     /// items mapped *after* that point, i.e. the entities this root bound, so
-    /// the stack keeps the `shape_cache` key set of each open pass.
-    pub(in crate::step) heal_baseline: RefCell<Vec<std::collections::HashSet<usize>>>,
+    /// the stack keeps the `shape_cache` bind-order length of each open pass.
+    ///
+    /// The positional walk is the `cxx:141` loop `nbTPitems+1 .. NbMapped()`:
+    /// [`Self::shape_cache_order`] is the append-only bind log that makes that
+    /// index range addressable, so the cost is one root's bindings instead of
+    /// the whole file's key set.
+    pub(in crate::step) heal_baseline: RefCell<Vec<usize>>,
+    /// Append-only bind order of [`Self::shape_cache`], parallel to
+    /// `TP->myMap` in `MergeShapeTransferInfo` (`XSAlgo_ShapeProcessor.cxx:
+    /// 133-197`): position `i` is the entity bound by the `i`-th `Bind`, so
+    /// `heal_baseline .. len()` is exactly the `nbTPitems+1 .. NbMapped()`
+    /// range the closing merge walks. Keys are never removed from
+    /// `shape_cache`, and a re-`Bind` of an already bound key keeps its
+    /// original position (`aTool.Bind` on a bound entity is a no-op).
+    pub(in crate::step) shape_cache_order: RefCell<Vec<usize>>,
 }

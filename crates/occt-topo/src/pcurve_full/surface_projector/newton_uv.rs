@@ -14,9 +14,47 @@ mod nv_time {
     pub(super) static N_NEWTON_ISO: AtomicU64 = AtomicU64::new(0);
     pub(super) static N_KNOT: AtomicU64 = AtomicU64::new(0);
     pub(super) static N_GENERAL: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_GATE_FALSE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static N_NEWTON_FAIL: AtomicU64 = AtomicU64::new(0);
     pub(super) static T_NEWTON: AtomicU64 = AtomicU64::new(0);
     pub(super) static T_KNOT: AtomicU64 = AtomicU64::new(0);
     pub(super) static T_GENERAL: AtomicU64 = AtomicU64::new(0);
+
+    /// `SurfaceNewton` `break` reasons (`ShapeAnalysis_Surface.cxx:1091-1143`),
+    /// in the order the loop checks them. Only the reason of the iteration that
+    /// actually left the loop is counted.
+    pub(super) static F_NRM: AtomicU64 = AtomicU64::new(0);
+    pub(super) static F_DESC: AtomicU64 = AtomicU64::new(0);
+    pub(super) static F_OUT_U: AtomicU64 = AtomicU64::new(0);
+    pub(super) static F_OUT_V: AtomicU64 = AtomicU64::new(0);
+    pub(super) static F_DIVERGE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static F_TANGENT: AtomicU64 = AtomicU64::new(0);
+    pub(super) static F_MAXIT: AtomicU64 = AtomicU64::new(0);
+    /// Iteration index at which the failing call left the loop (bucket `it`).
+    pub(super) static F_IT: [AtomicU64; 25] = [
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    /// How far the incoming seed `p2dPrev` sat from the window it is allowed
+    /// to leave (`[uf - du, ul + du] x [vf - dv, vl + dv]`): the seed is already
+    /// outside when the first step can only leave it. Counted on every entry.
+    pub(super) static SEED_OUT_U: AtomicU64 = AtomicU64::new(0);
+    pub(super) static SEED_OUT_V: AtomicU64 = AtomicU64::new(0);
+    /// `SurfaceNewton` entries split by whether the surface has a spline behind
+    /// it, so the failure reasons above can be attributed to a surface family.
+    pub(super) static E_SPLINE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static E_NONSPLINE: AtomicU64 = AtomicU64::new(0);
+    /// The failing seeds themselves, binned by where the incoming `p2dPrev`
+    /// sat relative to the surface window. Only the `next_value_of_uv_reuse`
+    /// call site contributes (the `value_of_uv` polish arm is not a sample
+    /// walk), so the totals match `newton_fail`.
+    pub(super) static FAILS: std::sync::Mutex<Vec<(u8, u8, f64, f64, f64, f64)>> =
+        std::sync::Mutex::new(Vec::new());
 
     pub(super) fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -33,16 +71,78 @@ mod nv_time {
         }
         let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         eprintln!(
-            "STEP_NEWTON_TIME calls={} newton={} newton_iso={} knot={} general={} t_newton={:.3}s t_knot={:.3}s t_general={:.3}s",
+            "STEP_NEWTON_TIME calls={} newton={} newton_iso={} knot={} general={} gate_false={} newton_fail={} t_newton={:.3}s t_knot={:.3}s t_general={:.3}s",
             N.load(Ordering::Relaxed),
             N_NEWTON.load(Ordering::Relaxed),
             N_NEWTON_ISO.load(Ordering::Relaxed),
             N_KNOT.load(Ordering::Relaxed),
             N_GENERAL.load(Ordering::Relaxed),
+            N_GATE_FALSE.load(Ordering::Relaxed),
+            N_NEWTON_FAIL.load(Ordering::Relaxed),
             s(&T_NEWTON),
             s(&T_KNOT),
             s(&T_GENERAL)
         );
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        let it: Vec<String> = F_IT
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.load(Ordering::Relaxed) > 0)
+            .map(|(i, c)| format!("{i}:{}", c.load(Ordering::Relaxed)))
+            .collect();
+        eprintln!(
+            "STEP_NEWTON_FAIL nrm={} desc={} out_u={} out_v={} diverge={} tangent={} maxit={} seed_out_u={} seed_out_v={} entry_spline={} entry_nonspline={} by_it=[{}]",
+            g(&F_NRM),
+            g(&F_DESC),
+            g(&F_OUT_U),
+            g(&F_OUT_V),
+            g(&F_DIVERGE),
+            g(&F_TANGENT),
+            g(&F_MAXIT),
+            g(&SEED_OUT_U),
+            g(&SEED_OUT_V),
+            g(&E_SPLINE),
+            g(&E_NONSPLINE),
+            it.join(" ")
+        );
+        // Position of the failing seeds inside the surface window: 10 bins per
+        // axis over the normalized `(u - uf)/(ul - uf)` / `(v - vf)/(vl - vf)`.
+        if let Ok(v) = FAILS.lock() {
+            if !v.is_empty() {
+                let mut hist = [[0u64; 10]; 10];
+                let mut below = 0u64;
+                let mut above = 0u64;
+                let mut spline = 0u64;
+                for &(k, _, un, vn, _, _) in v.iter() {
+                    spline += k as u64;
+                    let bin = |x: f64| -> Option<usize> {
+                        if !x.is_finite() || x < 0.0 || x > 1.0 {
+                            return None;
+                        }
+                        Some(((x * 10.0) as usize).min(9))
+                    };
+                    if un < 0.0 || vn < 0.0 {
+                        below += 1;
+                    } else if un > 1.0 || vn > 1.0 {
+                        above += 1;
+                    }
+                    if let (Some(iu), Some(iv)) = (bin(un), bin(vn)) {
+                        hist[iv][iu] += 1;
+                    }
+                }
+                eprintln!(
+                    "STEP_NEWTON_FAIL_SEEDS n={} spline={} outside_u_or_v={} below0={} above1={}",
+                    v.len(),
+                    spline,
+                    below + above,
+                    below,
+                    above
+                );
+                for (iv, row) in hist.iter().enumerate() {
+                    eprintln!("STEP_NEWTON_FAIL_HIST v{iv:<2} {}", row.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "));
+                }
+            }
+        }
     }
 }
 
@@ -60,6 +160,10 @@ pub fn dump_newton_time() {
 pub(crate) struct ProjectorReuse<'a> {
     pub grid: Option<occt_geom::extrema_surf::ExtPs<'a>>,
     pub iso: IsoCache,
+    /// Grid of an earlier projection on this surface, installed into `grid` on
+    /// its first `Extrema_ExtPS::Perform` instead of rebuilding `myInit`
+    /// (`ShapeAnalysis_Surface.cxx:1327-1358`).
+    pub grid_snap: Option<occt_geom::extrema_surf::ExtPsGridSnapshot>,
 }
 
 impl Default for ProjectorReuse<'_> {
@@ -67,6 +171,7 @@ impl Default for ProjectorReuse<'_> {
         Self {
             grid: None,
             iso: IsoCache::default(),
+            grid_snap: None,
         }
     }
 }
@@ -265,6 +370,7 @@ pub(crate) fn value_of_uv_reuse<'a>(
         vf - dv,
         vl + dv,
         &mut state.grid,
+        &mut state.grid_snap,
     );
     let dbg_vou = crate::debug_flags::zz_vou_hit(p.x(), p.y(), p.z());
     if dbg_vou {
@@ -456,7 +562,27 @@ pub(crate) fn surface_newton(
             u, v, u_f, u_l, v_f, v_l, rs_first.square_magnitude()
         );
     }
+    // Diagnostic only (`DOGS_NEWTON_TIME`): whether the seed is already outside
+    // the widened window and whether this is a spline surface. Inert when unset.
+    let nv_on = nv_time::on();
+    if nv_on {
+        if u < u_f || u > u_l {
+            nv_time::SEED_OUT_U.fetch_add(1, Ordering::Relaxed);
+        }
+        if v < v_f || v > v_l {
+            nv_time::SEED_OUT_V.fetch_add(1, Ordering::Relaxed);
+        }
+        if bspline_behind(s).is_some() {
+            nv_time::E_SPLINE.fetch_add(1, Ordering::Relaxed);
+        } else {
+            nv_time::E_NONSPLINE.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    // Counted per `break` below; `F_MAXIT` takes the `for` falling through.
+    let mut fail_it = 24usize;
+    let mut broke = false;
     for it in 0..25 {
+        fail_it = it;
         // `cxx:1088` `SurfAdapt.D2(U, V, pnt, ru, rv, ruu, rvv, ruv)`.
         let (_, ru, rv, ruu, rvv, ruv) = adapt.d2(u, v);
         // `cxx:1090-1096`.
@@ -468,6 +594,11 @@ pub(crate) fn surface_newton(
             if nvdbg {
                 eprintln!("ZZ_NEWT it={it} break nrm2={nrm2:.9e}");
             }
+            if nv_on {
+                nv_time::F_NRM.fetch_add(1, Ordering::Relaxed);
+                nv_time::F_IT[it].fetch_add(1, Ordering::Relaxed);
+            }
+            broke = true;
             break;
         }
         // `cxx:1098` `gp_Vec rs = P3D.XYZ() - Value(U, V).XYZ();`: OCCT calls the
@@ -486,6 +617,11 @@ pub(crate) fn surface_newton(
             if nvdbg {
                 eprintln!("ZZ_NEWT it={it} break d={d:.9e} nrm2={nrm2:.9e}");
             }
+            if nv_on {
+                nv_time::F_DESC.fetch_add(1, Ordering::Relaxed);
+                nv_time::F_IT[it].fetch_add(1, Ordering::Relaxed);
+            }
+            broke = true;
             break;
         }
         // `cxx:1110-1115`.
@@ -507,6 +643,16 @@ pub(crate) fn surface_newton(
             if nvdbg {
                 eprintln!("ZZ_NEWT it={it} break outside uv=({u:.17},{v:.17})");
             }
+            if nv_on {
+                if u < u_f || u > u_l {
+                    nv_time::F_OUT_U.fetch_add(1, Ordering::Relaxed);
+                }
+                if v < v_f || v > v_l {
+                    nv_time::F_OUT_V.fetch_add(1, Ordering::Relaxed);
+                }
+                nv_time::F_IT[it].fetch_add(1, Ordering::Relaxed);
+            }
+            broke = true;
             break;
         }
         // `cxx:1126-1130`.
@@ -525,6 +671,11 @@ pub(crate) fn surface_newton(
             if nvdbg {
                 eprintln!("ZZ_NEWT it={it} break rs2={rs2:.9e} > rsfirst2");
             }
+            if nv_on {
+                nv_time::F_DIVERGE.fetch_add(1, Ordering::Relaxed);
+                nv_time::F_IT[it].fetch_add(1, Ordering::Relaxed);
+            }
+            broke = true;
             break;
         }
         // `cxx:1140-1143`.
@@ -536,11 +687,22 @@ pub(crate) fn surface_newton(
                     rs2 - r_sn * r_sn / nrm2
                 );
             }
+            if nv_on {
+                nv_time::F_TANGENT.fetch_add(1, Ordering::Relaxed);
+                nv_time::F_IT[it].fetch_add(1, Ordering::Relaxed);
+            }
+            broke = true;
             break;
         }
         // `cxx:1147-1153`.
         let res = if nrm2 < 0.01 * ru2 * rv2 { 2 } else { 1 };
         return Some((GpPnt2d::new(u, v), res));
+    }
+    if nv_on && !broke {
+        // The `for` ran all 25 iterations without converging or breaking: the
+        // `continue` arm of `cxx:1126-1130` never got below the resolution.
+        nv_time::F_MAXIT.fetch_add(1, Ordering::Relaxed);
+        nv_time::F_IT[fail_it].fetch_add(1, Ordering::Relaxed);
     }
     None
 }
@@ -570,14 +732,17 @@ pub(crate) fn bspline_c0(direction_knots: &[f64], degree: usize, first: f64, las
 /// The `Geom_BSplineSurface` behind `s`, peeling `Geom_RectangularTrimmedSurface`
 /// wrappers (`GeomAdaptor_Surface::load` dispatches a trimmed surface to its
 /// basis type, so `SurfAdapt.BSpline()` is the basis, `Surface.cxx:423-430`).
-pub(crate) fn bspline_behind(s: &dyn Surface, depth: usize) -> Option<occt_geom::bspline_surface::GeomBSplineSurface> {
-    if let Some(basis) = s.rectangular_trimmed_basis() {
-        if depth < 8 {
-            return bspline_behind(basis.as_ref(), depth + 1);
-        }
-        return None;
-    }
-    s.osculating_bspline()
+///
+/// Only the flat knot vectors and degrees of the spline are ever read here, so
+/// the borrowed [`Surface::bspline_knots_degrees`] answers instead of the owned
+/// [`Surface::osculating_bspline`] clone of the control net (this runs on every
+/// Newton-eligible sample). A `Geom_BezierSurface` answers `None`: it is a
+/// single span, and the C0-knot test it would feed (`bspline_c0`) requires at
+/// least three distinct knots.
+pub(crate) fn bspline_behind(
+    s: &dyn Surface,
+) -> Option<(&[f64], &[f64], usize, usize)> {
+    s.bspline_knots_degrees()
 }
 
 /// `ShapeAnalysis_Surface::NextValueOfUV` (`ShapeAnalysis_Surface.cxx:1164-1243`):
@@ -639,21 +804,22 @@ pub(crate) fn next_value_of_uv_reuse<'a>(
     let nv = nv_time::on();
     if nv {
         nv_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !takes_newton {
+            nv_time::N_GATE_FALSE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     if takes_newton {
         // `cxx:1182-1213`: near a C0 knot the Newton step is unreliable, so the
         // global solve is used instead.
-        if let Some(bs) = bspline_behind(s, 0) {
+        if let Some((knots_u, knots_v, deg_u, deg_v)) = bspline_behind(s) {
             let (uf, ul) = s.u_range();
             let (vf, vl) = s.v_range();
-            let on_u_knot = bspline_c0(bs.knots_u(), bs.deg_u(), uf, ul)
-                && bs
-                    .knots_u()
+            let on_u_knot = bspline_c0(knots_u, deg_u, uf, ul)
+                && knots_u
                     .iter()
                     .any(|k| (k - p2d_prev.x()).abs() < occt_core::precision::CONFUSION);
-            let on_v_knot = bspline_c0(bs.knots_v(), bs.deg_v(), vf, vl)
-                && bs
-                    .knots_v()
+            let on_v_knot = bspline_c0(knots_v, deg_v, vf, vl)
+                && knots_v
                     .iter()
                     .any(|k| (k - p2d_prev.y()).abs() < occt_core::precision::CONFUSION);
             if on_u_knot || on_v_knot {
@@ -697,6 +863,24 @@ pub(crate) fn next_value_of_uv_reuse<'a>(
                 eprintln!("ZZ_VOU2 newton -> ({:.17},{:.17}) gap={gap:.9e} res={res}", sol.x(), sol.y());
             }
             return (sol, gap);
+        }
+        if nv {
+            nv_time::N_NEWTON_FAIL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Diagnostic only: record where this sample sat when Newton gave up,
+            // as `(u - uf) / (ul - uf)` and `(v - vf) / (vl - vf)` in `[0, 1]`
+            // plus the raw seed, so the failures can be binned by position in
+            // the surface window. Capped so a pathological run cannot grow it
+            // without bound.
+            let (uf, ul) = s.u_range();
+            let (vf, vl) = s.v_range();
+            let un = if ul > uf { (p2d_prev.x() - uf) / (ul - uf) } else { 0.0 };
+            let vn = if vl > vf { (p2d_prev.y() - vf) / (vl - vf) } else { 0.0 };
+            let kind = if bspline_behind(s).is_some() { 1u8 } else { 0u8 };
+            if let Ok(mut v) = nv_time::FAILS.lock() {
+                if v.len() < 20000 {
+                    v.push((kind, 0, un, vn, p2d_prev.x(), p2d_prev.y()));
+                }
+            }
         }
     }
     // `cxx:1240`.

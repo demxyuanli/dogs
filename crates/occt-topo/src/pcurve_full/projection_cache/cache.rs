@@ -25,6 +25,13 @@ pub struct ProjectorCache {
     /// `AdjustOverDegenMode() = false` (`ShapeFix_Wire.cxx:852`): pin `ul`/`vl`
     /// instead of `uf`/`vf`. Default false keeps the constructor mode 1.
     pub adjust_over_degen_off: bool,
+    /// `ShapeAnalysis_Surface::myExtPS` (`ShapeAnalysis_Surface.cxx:1327-1358`):
+    /// the `myInit` extrema grid of the last `ValueOfUV` on this surface. OCCT
+    /// keeps one `ShapeAnalysis_Surface` per face, so every curve on the face
+    /// reuses that grid; the port hands the grid across projections through this
+    /// field, keyed on the surface identity and window by
+    /// [`occt_geom::extrema_surf::ExtPsGridSnapshot`].
+    pub grid: Option<occt_geom::extrema_surf::ExtPsGridSnapshot>,
 }
 
 impl ProjectorCache {
@@ -33,6 +40,7 @@ impl ProjectorCache {
             entries: Vec::new(),
             done4: false,
             adjust_over_degen_off: false,
+            grid: None,
         }
     }
 
@@ -181,26 +189,34 @@ impl SurfaceProjectorWithCache {
     }
 
     /// `SurfaceProjectorWithCache::ValueOfUV` (`cxx:106-115`).
-    pub(crate) fn value_of_uv(&self, s: &dyn Surface, p: &GpPnt, tol: f64, tol_sq: f64) -> (GpPnt2d, f64) {
+    pub(crate) fn value_of_uv<'a>(
+        &self,
+        s: &'a dyn Surface,
+        p: &GpPnt,
+        tol: f64,
+        tol_sq: f64,
+        state: &mut ProjectorReuse<'a>,
+    ) -> (GpPnt2d, f64) {
         if let Some(uv) = self.find(p, tol_sq) {
-            return next_value_of_uv(s, &uv, p, tol, tol);
+            return next_value_of_uv_reuse(s, &uv, p, tol, tol, state);
         }
-        value_of_uv_with_gap(s, p, tol)
+        value_of_uv_with_gap_reuse(s, p, tol, state)
     }
 
     /// `SurfaceProjectorWithCache::NextValueOfUV` (`cxx:125-138`).
-    pub(crate) fn next_value_of_uv(
+    pub(crate) fn next_value_of_uv<'a>(
         &self,
-        s: &dyn Surface,
+        s: &'a dyn Surface,
         hint: &GpPnt2d,
         p: &GpPnt,
         tol: f64,
         tol_sq: f64,
         step: f64,
+        state: &mut ProjectorReuse<'a>,
     ) -> (GpPnt2d, f64) {
         if let Some(uv) = self.find(p, tol_sq) {
-            return next_value_of_uv(s, &uv, p, tol, tol);
+            return next_value_of_uv_reuse(s, &uv, p, tol, tol, state);
         }
-        next_value_of_uv(s, hint, p, tol, step)
+        next_value_of_uv_reuse(s, hint, p, tol, step, state)
     }
 }

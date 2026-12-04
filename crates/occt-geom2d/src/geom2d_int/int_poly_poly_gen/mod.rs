@@ -101,3 +101,75 @@ mod geometry;
 mod get_intersection;
 mod perform;
 mod perform_poly;
+
+/// Diagnostic only (`DOGS_GINT_TIME`): inside the polygon engine (`gxx:390-870`
+/// / `:1040-1146`) the cost is either building the two `Geom2dIntPolygon2d`
+/// discretizations or the `findIntersect` refinement walk, so both are timed
+/// per `nb_iter` level.
+pub mod pp_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub const ITER_LEVELS: usize = 8;
+
+    /// `Perform(C1,D1,C2,D2,...)` per `nb_iter` level.
+    pub static N_PAIR: [AtomicU64; ITER_LEVELS] = [const { AtomicU64::new(0) }; ITER_LEVELS];
+    pub static T_BUILD: AtomicU64 = AtomicU64::new(0);
+    pub static T_FIND: AtomicU64 = AtomicU64::new(0);
+    /// `Perform(C1,D1,...)` per `nb_iter` level.
+    pub static N_SELF: [AtomicU64; ITER_LEVELS] = [const { AtomicU64::new(0) }; ITER_LEVELS];
+    pub static T_SELF_BUILD: AtomicU64 = AtomicU64::new(0);
+    pub static T_SELF_INTER: AtomicU64 = AtomicU64::new(0);
+    pub static T_SELF_EXACT: AtomicU64 = AtomicU64::new(0);
+    pub static N_SELF_EXACT: AtomicU64 = AtomicU64::new(0);
+    /// Samples requested, summed, so the discretization density is visible.
+    pub static SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+    pub fn on() -> bool {
+        super::super::ginter::gi_time::on()
+    }
+
+    pub fn add(c: &AtomicU64, t: std::time::Instant) {
+        if on() {
+            c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub fn level(nb_iter: i32) -> usize {
+        let i = if nb_iter < 0 { 0 } else { nb_iter as usize };
+        i.min(ITER_LEVELS - 1)
+    }
+
+    pub fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        eprintln!(
+            "DOGS_PP pair_build={:.2}s pair_find={:.2}s self_build={:.2}s self_inter={:.2}s self_exact={} {:.2}s samples={}",
+            s(&T_BUILD),
+            s(&T_FIND),
+            s(&T_SELF_BUILD),
+            s(&T_SELF_INTER),
+            n(&N_SELF_EXACT),
+            s(&T_SELF_EXACT),
+            n(&SAMPLES)
+        );
+        let mut iters = String::new();
+        for i in 0..ITER_LEVELS {
+            if n(&N_PAIR[i]) != 0 || n(&N_SELF[i]) != 0 {
+                iters.push_str(&format!(
+                    " iter{i}=(pair {}, self {})",
+                    n(&N_PAIR[i]),
+                    n(&N_SELF[i])
+                ));
+            }
+        }
+        eprintln!("DOGS_PP iters{iters}");
+    }
+}
+
+/// Print the polygon-engine attribution.
+pub fn dump_poly_poly_time() {
+    pp_time::dump();
+}

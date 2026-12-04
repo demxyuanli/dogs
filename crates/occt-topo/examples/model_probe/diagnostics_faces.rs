@@ -131,7 +131,7 @@ pub(crate) fn run(ctx: &Ctx) -> bool {
                             "PCD2   q={q} deg={} np={} nk={}",
                             b.degree(),
                             b.xs.len(),
-                            b.knots.len()
+                            b.flat_knots().len()
                         );
                         for i in 0..b.xs.len() {
                             println!("PCD2   q={q} pole[{}]={:.17e},{:.17e}", i + 1, b.xs[i], b.ys[i]);

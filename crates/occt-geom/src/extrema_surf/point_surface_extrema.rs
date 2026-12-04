@@ -267,6 +267,26 @@ impl<'a> ExtPs<'a> {
         ExtPs::with_window(p, s, u0, u1, v0, v1, tolu, tolv)
     }
 
+    /// `myExtPS.myInit` grid handed over as an owned snapshot; see
+    /// [`ExtPsGridSnapshot`]. `None` before `BuildGrid` ran.
+    pub fn take_grid_snapshot(&mut self) -> Option<ExtPsGridSnapshot> {
+        self.gen.as_mut().and_then(|g| g.take_grid_snapshot())
+    }
+
+    /// `myInit` of the underlying `Extrema_GenExtPS`: the parametric grid is
+    /// already built for this initialization.
+    pub fn grid_initialized(&self) -> bool {
+        self.gen.as_ref().map_or(false, |g| g.grid_initialized())
+    }
+
+    /// Install a grid snapshot produced by [`Self::take_grid_snapshot`] so the
+    /// next `Perform` skips `BuildGrid`; see [`ExtPsGridSnapshot`].
+    pub fn install_grid_snapshot(&mut self, snap: &mut ExtPsGridSnapshot) -> bool {
+        self.gen
+            .as_mut()
+            .map_or(false, |g| g.install_grid_snapshot(snap))
+    }
+
     /// Whether this `Extrema_ExtPS` already holds exactly the initialization
     /// the caller would ask for, so `Perform` can keep the parametric grid that
     /// `Extrema_GenExtPS::BuildGrid` builds behind its `myInit` guard

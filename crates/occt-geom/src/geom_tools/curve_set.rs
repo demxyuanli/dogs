@@ -2,6 +2,7 @@
 //!
 //! Source: `GeomTools_CurveSet.cxx` (tags LINE=1 .. OFFSET=9).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_core::bspl::banded_interp;
@@ -40,6 +41,14 @@ const OFFSET: i32 = 9;
 #[derive(Default, Clone)]
 pub struct CurveSet {
     curves: Vec<Option<Arc<dyn Curve>>>,
+    /// `myMap` (`GeomTools_CurveSet.cxx`): handle identity -> 1-based index,
+    /// the same pointer key the `Arc::ptr_eq` scan answered.
+    by_ptr: HashMap<usize, usize>,
+}
+
+/// Handle identity key: the pointee address of an `Arc<dyn _>`.
+fn ptr_key<T: ?Sized>(c: &Arc<T>) -> usize {
+    Arc::as_ptr(c) as *const () as usize
 }
 
 impl CurveSet {
@@ -49,15 +58,30 @@ impl CurveSet {
 
     pub fn clear(&mut self) {
         self.curves.clear();
+        self.by_ptr.clear();
+    }
+
+    /// Rebuild [`Self::by_ptr`] after slots were pushed without going through
+    /// [`Self::add`] (the `Read` path preserves null slots verbatim).
+    fn reindex(&mut self) {
+        self.by_ptr.clear();
+        for (i, slot) in self.curves.iter().enumerate() {
+            if let Some(c) = slot {
+                self.by_ptr.insert(ptr_key(c), i + 1);
+            }
+        }
     }
 
     /// `GeomTools_CurveSet::Add` — 1-based index; identity by `Arc` pointer.
     pub fn add(&mut self, c: Arc<dyn Curve>) -> usize {
-        if let Some(i) = self.index(&c) {
+        let key = ptr_key(&c);
+        if let Some(&i) = self.by_ptr.get(&key) {
             return i;
         }
         self.curves.push(Some(c));
-        self.curves.len()
+        let i = self.curves.len();
+        self.by_ptr.insert(key, i);
+        i
     }
 
     /// Occupy the next 1-based slot with a null curve (`myMap.Add` of a null
@@ -75,7 +99,7 @@ impl CurveSet {
     }
 
     pub fn index(&self, c: &Arc<dyn Curve>) -> Option<usize> {
-        self.curves.iter().position(|x| matches!(x, Some(y) if Arc::ptr_eq(y, c))).map(|p| p + 1)
+        self.by_ptr.get(&ptr_key(c)).copied()
     }
 
     pub fn extent(&self) -> usize {
@@ -118,6 +142,7 @@ impl CurveSet {
                 }
             }
         }
+        self.reindex();
     }
 }
 

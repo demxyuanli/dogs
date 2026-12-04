@@ -206,14 +206,12 @@ pub(super) fn curve2d_transformed(curve: &Arc<dyn Curve2d>, t: &GpTrsf2d) -> Arc
             .collect();
         let (out_xs, out_ys): (Vec<f64>, Vec<f64>) =
             poles.iter().map(|p| (p.x(), p.y())).unzip();
-        return Arc::new(Geom2dBSplineCurve {
-            xs: out_xs,
-            ys: out_ys,
-            weights: None,
-            knots: knots.to_vec(),
-            degree,
-            periodic: curve.is_periodic(),
-        });
+        if let Ok(bs) =
+            Geom2dBSplineCurve::from_flat(out_xs, out_ys, None, knots.to_vec(), degree, curve.is_periodic())
+        {
+            return Arc::new(bs);
+        }
+        return Arc::from(curve.transformed(t));
     }
     Arc::from(curve.transformed(t))
 }

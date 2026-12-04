@@ -26,6 +26,46 @@ use crate::shhealing::shape_fix_shape_modes::ShapeFixSolidModes;
 use crate::shhealing::ShapeFixParameters;
 use crate::topo_tools::explorer_shapes;
 
+// Diagnostic only (DOGS_FIX_TIME): `ShapeFix_Solid::Perform` (`cxx:460-643`)
+// splits into the shell loop (`cxx:488-501`), the single-shell
+// `SolidFromShell` arm (`cxx:520-570`) or the multi-shell `CreateSolids` arm
+// (`cxx:577-640`), and the trailing `Context()->Apply` (`cxx:642-643`).
+mod sfso_time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static N: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_SHELLS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_ARM: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_TAIL: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_PRE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static T_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn add(c: &AtomicU64, t: std::time::Instant) {
+        c.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn dump() {
+        if !crate::debug_flags::do_s_fix_time() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "DOGS_FIXSO ngon={} pre={:.2}s shells={:.2}s arm={:.2}s tail={:.2}s total={:.2}s",
+            N.load(Ordering::Relaxed),
+            s(&T_PRE),
+            s(&T_SHELLS),
+            s(&T_ARM),
+            s(&T_TAIL),
+            s(&T_TOTAL)
+        );
+    }
+}
+
+/// Print the `ShapeFix_Solid::Perform` stage totals.
+pub fn dump_fix_solid_time() {
+    sfso_time::dump();
+}
+
 /// `ShapeFix_Solid` (`ShapeFix_Solid.hxx`).
 pub struct ShapeFixSolid {
     /// `myShape`.
@@ -174,6 +214,8 @@ impl ShapeFixSolid {
 
     /// `Perform` (`cxx:460-643`).
     pub fn perform(&mut self) -> bool {
+        let ft = crate::debug_flags::do_s_fix_time();
+        let t_all = std::time::Instant::now();
         let Some(my_shape) = self.shape.clone() else {
             return false;
         };
@@ -181,14 +223,19 @@ impl ShapeFixSolid {
         self.status = SHAPEEXTEND_OK;
 
         // `cxx:464-468`.
+        let t_pre = std::time::Instant::now();
         self.fix_shell.set_context(self.context.clone());
 
         let s = self.context.apply(&my_shape);
 
         // `cxx:474-478`.
         let a_nb_shells = explorer_shapes(&s, ShapeType::Shell).len() as i32;
+        if ft {
+            sfso_time::add(&sfso_time::T_PRE, t_pre);
+        }
 
         let mut nb_shells = 0i32;
+        let t_shells = std::time::Instant::now();
         if self.modes.need_fix_shell() {
             // `cxx:488-501`.
             for sh in explorer_shapes(&s, ShapeType::Shell) {
@@ -210,14 +257,28 @@ impl ShapeFixSolid {
         } else {
             nb_shells = a_nb_shells;
         }
+        if ft {
+            sfso_time::add(&sfso_time::T_SHELLS, t_shells);
+        }
 
         // `cxx:514-518`.
         if !self.modes.need_fix_shell_orientation() {
             let applied = self.context.apply(&my_shape);
             self.shape = Some(applied);
+            if ft {
+                let n = sfso_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                sfso_time::add(&sfso_time::T_TOTAL, t_all);
+                if n % 50 == 0 {
+                    sfso_time::dump();
+                }
+            }
             return status;
         }
 
+        let t_arm = std::time::Instant::now();
+        let _bs_arm = occt_geom2d::bspline_curve::bs_time::enter(
+            occt_geom2d::bspline_curve::bs_time::CREATE_SOLIDS,
+        );
         if nb_shells == 1 {
             if crate::debug_flags::record_phase() {
                 eprintln!("PHASE solid-arm one-shell");
@@ -259,8 +320,19 @@ impl ShapeFixSolid {
         }
 
         // `cxx:642-643`.
+        let t_tail = std::time::Instant::now();
+        drop(_bs_arm);
         let applied = self.context.apply(&my_shape);
         self.shape = Some(applied);
+        if ft {
+            sfso_time::add(&sfso_time::T_ARM, t_arm);
+            sfso_time::add(&sfso_time::T_TAIL, t_tail);
+            let n = sfso_time::N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            sfso_time::add(&sfso_time::T_TOTAL, t_all);
+            if n % 50 == 0 {
+                sfso_time::dump();
+            }
+        }
         status
     }
 

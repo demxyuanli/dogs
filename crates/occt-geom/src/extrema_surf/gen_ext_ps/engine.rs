@@ -109,6 +109,43 @@ pub struct ExtremaGenExtPs<'a> {
     grid_param: ExtremaPOnSurfParams,
 }
 
+/// Owned copy of the `myInit` state of an [`ExtremaGenExtPs`]: the parametric
+/// grid that `Extrema_GenExtPS::BuildGrid` fills behind its `myInit` guard
+/// (`Extrema_GenExtPS.cxx:528-753`).
+///
+/// `ShapeAnalysis_Surface` keeps one `Extrema_ExtPS myExtPS` member and calls
+/// `Initialize` only while `!myExtOK` (`ShapeAnalysis_Surface.cxx:1327-1358`),
+/// so every `ValueOfUV` on the same surface reuses that grid. This snapshot
+/// carries exactly the same state without borrowing the surface, so a caller
+/// that projects many curves on one surface (one `ShapeAnalysis_Surface` per
+/// face) can reinstall it instead of rebuilding. The grid is a pure function of
+/// the surface values, the window and the sample counts, so an install returns
+/// bit-identical results; the surface identity and the window are stored here
+/// and must match for the snapshot to be accepted.
+#[derive(Clone, Default)]
+pub struct ExtPsGridSnapshot {
+    /// `&dyn Surface` data pointer the grid was built for.
+    surface: usize,
+    umin: f64,
+    usup: f64,
+    vmin: f64,
+    vsup: f64,
+    tolu: f64,
+    tolv: f64,
+    usample: i32,
+    vsample: i32,
+    points: Vec<Vec<ExtremaPOnSurfParams>>,
+    sphere_array: Vec<BndSphere>,
+    sphere_uv: Vec<(i32, i32)>,
+    tree_built: bool,
+    u_params: Option<Vec<f64>>,
+    v_params: Option<Vec<f64>>,
+    face_pnt_params: Vec<Vec<ExtremaPOnSurfParams>>,
+    u_edge_pnt_params: Vec<Vec<ExtremaPOnSurfParams>>,
+    v_edge_pnt_params: Vec<Vec<ExtremaPOnSurfParams>>,
+    grid_param: ExtremaPOnSurfParams,
+}
+
 impl<'a> Default for ExtremaGenExtPs<'a> {
     fn default() -> Self {
         Self::new()
@@ -717,6 +754,80 @@ impl<'a> ExtremaGenExtPs<'a> {
     /// The algorithm set by [ExtremaGenExtPs::set_algo].
     pub fn algo(&self) -> ExtremaExtAlgo {
         self.algo
+    }
+
+    /// `myInit` (`Extrema_GenExtPS.cxx:531-536`): the parametric grid is built.
+    pub fn grid_initialized(&self) -> bool {
+        self.init
+    }
+
+    /// Install a [ExtPsGridSnapshot] built for the same surface and the same
+    /// initialization window, skipping `BuildGrid`. Returns `false` (and leaves
+    /// the engine untouched) when the snapshot does not belong to this
+    /// initialization, in which case the caller rebuilds the grid.
+    ///
+    /// The grid arrays are *moved* out of `snap`, which is why it is `&mut`: the
+    /// snapshot is the single owner of the grid between projections, so handing
+    /// it over costs no copy.
+    pub fn install_grid_snapshot(&mut self, snap: &mut ExtPsGridSnapshot) -> bool {
+        let Some(s) = self.s else {
+            return false;
+        };
+        if (s as *const dyn Surface as *const () as usize) != snap.surface
+            || self.umin != snap.umin
+            || self.usup != snap.usup
+            || self.vmin != snap.vmin
+            || self.vsup != snap.vsup
+            || self.tolu != snap.tolu
+            || self.tolv != snap.tolv
+        {
+            return false;
+        }
+        self.usample = snap.usample;
+        self.vsample = snap.vsample;
+        self.points = std::mem::take(&mut snap.points);
+        self.sphere_array = std::mem::take(&mut snap.sphere_array);
+        self.sphere_uv = std::mem::take(&mut snap.sphere_uv);
+        self.tree_built = snap.tree_built;
+        self.u_params = snap.u_params.take();
+        self.v_params = snap.v_params.take();
+        self.face_pnt_params = std::mem::take(&mut snap.face_pnt_params);
+        self.u_edge_pnt_params = std::mem::take(&mut snap.u_edge_pnt_params);
+        self.v_edge_pnt_params = std::mem::take(&mut snap.v_edge_pnt_params);
+        self.grid_param = snap.grid_param;
+        self.init = true;
+        true
+    }
+
+    /// Move the `myInit` grid out of the engine into an owned snapshot, or
+    /// `None` before it is built. See [`ExtPsGridSnapshot`].
+    pub fn take_grid_snapshot(&mut self) -> Option<ExtPsGridSnapshot> {
+        if !self.init {
+            return None;
+        }
+        let s = self.s?;
+        self.init = false;
+        Some(ExtPsGridSnapshot {
+            surface: s as *const dyn Surface as *const () as usize,
+            umin: self.umin,
+            usup: self.usup,
+            vmin: self.vmin,
+            vsup: self.vsup,
+            tolu: self.tolu,
+            tolv: self.tolv,
+            usample: self.usample,
+            vsample: self.vsample,
+            points: std::mem::take(&mut self.points),
+            sphere_array: std::mem::take(&mut self.sphere_array),
+            sphere_uv: std::mem::take(&mut self.sphere_uv),
+            tree_built: self.tree_built,
+            u_params: self.u_params.take(),
+            v_params: self.v_params.take(),
+            face_pnt_params: std::mem::take(&mut self.face_pnt_params),
+            u_edge_pnt_params: std::mem::take(&mut self.u_edge_pnt_params),
+            v_edge_pnt_params: std::mem::take(&mut self.v_edge_pnt_params),
+            grid_param: self.grid_param,
+        })
     }
 
     /// Extrema_GenExtPS::Perform (cxx:968-1151).

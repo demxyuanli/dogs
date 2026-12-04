@@ -32,6 +32,140 @@ use super::int_conic_conic::IntCurveIntConicConic;
 use super::int_conic_curve::IntConicCurveGen;
 use super::int_poly_poly_gen::Geom2dIntIntPolyPolyGen;
 
+/// Diagnostic only (`DOGS_GINT_TIME`): the `ShapeFix_Wire` self-intersection
+/// checks spend 23.57 s inside `Geom2dInt_GInter` on Ai-14R, so each call is
+/// attributed to the `InternalPerform` row it takes (`gxx:249-812`) and to the
+/// arm inside that row. OCCT runs the same rows for the same pcurves; a row that
+/// dominates here is a row whose port is slower, not extra control flow.
+pub mod gi_time {
+    use super::GeomAbsCurveType2d;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// `GeomAbsCurveType` order, 9 values.
+    pub const TYPES: usize = 9;
+
+    /// `internal_perform` arms (`gxx:249-812`).
+    pub const ARM_CONIC_CONIC: usize = 0;
+    pub const ARM_CONIC_CURVE: usize = 1;
+    pub const ARM_POLY_POLY: usize = 2;
+    pub const ARM_SELF_CONIC_SKIP: usize = 3;
+    pub const ARM_SELF_POLY_POLY: usize = 4;
+    pub const ARMS: usize = 5;
+
+    pub static N_ARM: [AtomicU64; ARMS] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    pub static T_ARM: [AtomicU64; ARMS] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+
+    pub static N_SELF: [AtomicU64; TYPES] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    /// Totals across `Perform(C1, D1, C2, D2, ...)` and `Perform(C, D, ...)`.
+    pub static N_PAIR_ALL: AtomicU64 = AtomicU64::new(0);
+    pub static T_PAIR_ALL: AtomicU64 = AtomicU64::new(0);
+    pub static N_SELF_ALL: AtomicU64 = AtomicU64::new(0);
+    pub static T_SELF_ALL: AtomicU64 = AtomicU64::new(0);
+    pub static N_PAIR: [AtomicU64; TYPES * TYPES] = [const { AtomicU64::new(0) }; TYPES * TYPES];
+
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("DOGS_GINT_TIME").is_some())
+    }
+
+    pub fn idx(t: GeomAbsCurveType2d) -> usize {
+        match t {
+            GeomAbsCurveType2d::Line => 0,
+            GeomAbsCurveType2d::Circle => 1,
+            GeomAbsCurveType2d::Ellipse => 2,
+            GeomAbsCurveType2d::Hyperbola => 3,
+            GeomAbsCurveType2d::Parabola => 4,
+            GeomAbsCurveType2d::BezierCurve => 5,
+            GeomAbsCurveType2d::BSplineCurve => 6,
+            GeomAbsCurveType2d::OffsetCurve => 7,
+            GeomAbsCurveType2d::OtherCurve => 8,
+        }
+    }
+
+    const NAMES: [&str; TYPES] = [
+        "line", "circle", "ellipse", "hyperbola", "parabola", "bezier", "bspline", "offset",
+        "other",
+    ];
+
+    pub fn arm(arm: usize, t: std::time::Instant) {
+        N_ARM[arm].fetch_add(1, Ordering::Relaxed);
+        T_ARM[arm].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub fn dump() {
+        if !on() {
+            return;
+        }
+        let s = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        eprintln!(
+            "DOGS_GINT pairs={} {:.2}s self={} {:.2}s",
+            n(&N_PAIR_ALL),
+            s(&T_PAIR_ALL),
+            n(&N_SELF_ALL),
+            s(&T_SELF_ALL)
+        );
+        eprintln!(
+            "DOGS_GINT cc={} {:.2}s conc={} {:.2}s poly={} {:.2}s selfskip={} {:.2}s selfpoly={} {:.2}s",
+            n(&N_ARM[ARM_CONIC_CONIC]),
+            s(&T_ARM[ARM_CONIC_CONIC]),
+            n(&N_ARM[ARM_CONIC_CURVE]),
+            s(&T_ARM[ARM_CONIC_CURVE]),
+            n(&N_ARM[ARM_POLY_POLY]),
+            s(&T_ARM[ARM_POLY_POLY]),
+            n(&N_ARM[ARM_SELF_CONIC_SKIP]),
+            s(&T_ARM[ARM_SELF_CONIC_SKIP]),
+            n(&N_ARM[ARM_SELF_POLY_POLY]),
+            s(&T_ARM[ARM_SELF_POLY_POLY])
+        );
+        for i in 0..TYPES {
+            if n(&N_SELF[i]) != 0 {
+                eprintln!("DOGS_GINT self type={} n={}", NAMES[i], n(&N_SELF[i]));
+            }
+        }
+        let mut pairs: Vec<(usize, usize, u64)> = Vec::new();
+        for t1 in 0..TYPES {
+            for t2 in 0..TYPES {
+                let c = n(&N_PAIR[t1 * TYPES + t2]);
+                if c != 0 {
+                    pairs.push((t1, t2, c));
+                }
+            }
+        }
+        pairs.sort_by_key(|p| std::cmp::Reverse(p.2));
+        for (t1, t2, c) in pairs {
+            eprintln!("DOGS_GINT pair {} x {} n={c}", NAMES[t1], NAMES[t2]);
+        }
+    }
+}
+
+/// Print the `Geom2dInt_GInter` row / arm attribution.
+pub fn dump_ginter_time() {
+    gi_time::dump();
+}
+
 /// `Geom2dInt_GInter` (`Geom2dInt_GInter.hxx:43-...`), holding the
 /// `IntRes2d_Intersection` result.
 #[derive(Clone, Debug)]
@@ -126,7 +260,18 @@ impl Geom2dIntGInter {
         if DEPTH.with(|d| d.get()) > 40 {
             panic!("Geom2dIntGInter::perform recursion depth");
         }
+        let on = gi_time::on();
+        let t0 = std::time::Instant::now();
         self.internal_perform(c1, d1, c2, d2, tol_conf, tol);
+        if on {
+            use std::sync::atomic::Ordering;
+            let t1 = gi_time::idx(curve_tool::geom2d_curve_type(c1));
+            let t2 = gi_time::idx(curve_tool::geom2d_curve_type(c2));
+            gi_time::N_PAIR[t1 * gi_time::TYPES + t2].fetch_add(1, Ordering::Relaxed);
+            gi_time::N_PAIR_ALL.fetch_add(1, Ordering::Relaxed);
+            gi_time::T_PAIR_ALL
+                .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
     }
 
     /// `Perform(C1, C2, D2, TolConf, Tol)` (`lxx:139-151`), the overload
@@ -164,7 +309,11 @@ impl Geom2dIntGInter {
         tol_conf: f64,
         tol: f64,
     ) {
-        match curve_tool::geom2d_curve_type(c) {
+        let on = gi_time::on();
+        let t0 = std::time::Instant::now();
+        let typ = curve_tool::geom2d_curve_type(c);
+        let mut arm = gi_time::ARM_SELF_CONIC_SKIP;
+        match typ {
             GeomAbsCurveType2d::Ellipse
             | GeomAbsCurveType2d::Circle
             | GeomAbsCurveType2d::Parabola
@@ -175,6 +324,7 @@ impl Geom2dIntGInter {
                 self.base.done = true;
             }
             _ => {
+                arm = gi_time::ARM_SELF_POLY_POLY;
                 // `gxx:108-113`.
                 let mut intcurvcurv = Geom2dIntIntPolyPolyGen::new();
                 intcurvcurv.set_min_nb_samples(self.min_nb_samples);
@@ -183,6 +333,14 @@ impl Geom2dIntGInter {
                 self.base.set_values(intcurvcurv.result());
                 self.base.done = true;
             }
+        }
+        if on {
+            use std::sync::atomic::Ordering;
+            gi_time::N_SELF[gi_time::idx(typ)].fetch_add(1, Ordering::Relaxed);
+            gi_time::N_SELF_ALL.fetch_add(1, Ordering::Relaxed);
+            gi_time::T_SELF_ALL
+                .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            gi_time::arm(arm, t0);
         }
     }
 
@@ -576,12 +734,17 @@ impl Geom2dIntGInter {
                     // `done = true`. This is the `IntCurve_IntPolyPolyGen`
                     // polygon-approximation intersector ported as
                     // `Geom2dIntIntPolyPolyGen`.
+                    let on = gi_time::on();
+                    let t0 = std::time::Instant::now();
                     let mut intcurvcurv = Geom2dIntIntPolyPolyGen::new();
                     intcurvcurv.set_min_nb_samples(self.min_nb_samples);
                     intcurvcurv.base.set_reversed_parameters(false);
                     intcurvcurv.perform(c1, d1, c2, d2, tol_conf, tol);
                     self.base.set_values(intcurvcurv.result());
                     self.base.done = true;
+                    if on {
+                        gi_time::arm(gi_time::ARM_POLY_POLY, t0);
+                    }
                 }
             },
         }
@@ -596,10 +759,15 @@ impl Geom2dIntGInter {
     where
         F: FnOnce(&mut IntCurveIntConicConic),
     {
+        let on = gi_time::on();
+        let t0 = std::time::Instant::now();
         let mut icc = IntCurveIntConicConic::new();
         icc.set_reversed_parameters(reversed);
         f(&mut icc);
         self.base.set_values(icc.result());
+        if on {
+            gi_time::arm(gi_time::ARM_CONIC_CONIC, t0);
+        }
     }
 
     /// One `intconicurv` arm of `IntCurve_IntCurveCurveGen::InternalPerform`
@@ -608,9 +776,14 @@ impl Geom2dIntGInter {
     where
         F: FnOnce(&mut IntConicCurveGen),
     {
+        let on = gi_time::on();
+        let t0 = std::time::Instant::now();
         let mut cc = IntConicCurveGen::new();
         cc.set_reversed_parameters(reversed);
         f(&mut cc);
         self.base.set_values(cc.result());
+        if on {
+            gi_time::arm(gi_time::ARM_CONIC_CURVE, t0);
+        }
     }
 }

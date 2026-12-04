@@ -100,7 +100,7 @@ impl GeometryRegistry {
         if crate::debug_flags::pc_set() {
             let info = curve
                 .bspline_copy2d()
-                .map(|b| format!("bs np={} nk={}", b.xs.len(), b.knots.len()))
+                .map(|b| format!("bs np={} nk={}", b.xs.len(), b.flat_knots().len()))
                 .unwrap_or_else(|| "nobs".to_string());
             let a = curve.first_parameter();
             let b = curve.last_parameter();
@@ -162,7 +162,7 @@ impl GeometryRegistry {
             for c in &curves {
                 let info = c
                     .bspline_copy2d()
-                    .map(|b| format!("bs np={} nk={}", b.xs.len(), b.knots.len()))
+                    .map(|b| format!("bs np={} nk={}", b.xs.len(), b.flat_knots().len()))
                     .unwrap_or_else(|| "nobs".to_string());
                 eprintln!(
                     "PCSET edge={:p} id={} face={face_key} key={} r=({rf:.9},{rl:.9}) [{:.17e},{:.17e}] {info}",

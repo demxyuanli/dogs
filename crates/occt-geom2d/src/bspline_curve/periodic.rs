@@ -45,6 +45,7 @@ impl Geom2dBSplineCurve {
         }
         self.knots = knots::knot_sequence_periodic(&uknots, &umults, degree);
         self.periodic = true;
+        self.refresh_knot_cache();
     }
 
     /// `Geom2d_BSplineCurve::SetNotPeriodic()` (`Geom2d_BSplineCurve.cxx:1087-…`):
@@ -72,6 +73,7 @@ impl Geom2dBSplineCurve {
         }
         self.knots = occt_core::bspl::unperiodize::flat_knots_from_mults(&new_knots, &new_mults);
         self.periodic = false;
+        self.refresh_knot_cache();
     }
 
     /// `Geom2d_BSplineCurve::SetOrigin(Index)` (`Geom2d_BSplineCurve.cxx:989-1084`):

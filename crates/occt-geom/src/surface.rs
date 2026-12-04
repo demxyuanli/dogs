@@ -60,6 +60,18 @@ pub trait Surface: Send + Sync {
     fn osculating_bspline(&self) -> Option<crate::bspline_surface::GeomBSplineSurface> {
         None
     }
+    /// Borrowed `(knots_u, knots_v, deg_u, deg_v)` of the spline behind this
+    /// surface, when it is a `Geom_BSplineSurface` (a trimmed / offset wrapper
+    /// forwards to its basis, like [`Self::osculating_bspline`]). `None` for a
+    /// `Geom_BezierSurface`, which is one span: the C0-knot tests that use this
+    /// accessor can never fire on it.
+    ///
+    /// Same values as [`Self::osculating_bspline`], without the owned clone of
+    /// the control net that the readers above the projection loop only ever
+    /// inspect.
+    fn bspline_knots_degrees(&self) -> Option<(&[f64], &[f64], usize, usize)> {
+        None
+    }
     /// `Geom_Surface::IsUClosed`.
     fn is_u_closed(&self) -> bool { self.is_u_periodic() }
     /// `Geom_Surface::IsVClosed`.

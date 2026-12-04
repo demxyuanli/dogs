@@ -5,13 +5,19 @@
 //! Per-link `FirstPower` is retained on [`TopLocLocation`] (`LocNode::power`)
 //! so Read of `Power=2/3` round-trips on Write (audit S-03).
 
+use std::collections::HashMap;
+
 use crate::gp::GpTrsf;
-use crate::toploc::TopLocLocation;
+use crate::toploc::{LocationKey, TopLocLocation};
 
 /// Indexed location table (`TopTools_LocationSet`).
 #[derive(Default, Clone)]
 pub struct LocationSet {
     locs: Vec<TopLocLocation>,
+    /// `myMap` (`TopTools_LocationSet.cxx:36-50`): location -> 1-based index.
+    /// [`TopLocLocation::key`] is exactly `IsEqual`'s identity (datum handles
+    /// plus powers), so the map answers what the linear `is_equal` scan did.
+    by_key: HashMap<LocationKey, usize>,
 }
 
 impl LocationSet {
@@ -21,6 +27,7 @@ impl LocationSet {
 
     pub fn clear(&mut self) {
         self.locs.clear();
+        self.by_key.clear();
     }
 
     /// `TopTools_LocationSet::Add` (`cxx:36-50`). Identity → 0.
@@ -46,11 +53,14 @@ impl LocationSet {
         if l.is_identity() {
             return 0;
         }
-        if let Some(i) = self.index_non_id(l) {
+        let key = l.key();
+        if let Some(&i) = self.by_key.get(&key) {
             return i;
         }
         self.locs.push(l.clone());
-        self.locs.len()
+        let i = self.locs.len();
+        self.by_key.insert(key, i);
+        i
     }
 
     pub fn location(&self, i: usize) -> TopLocLocation {
@@ -69,10 +79,7 @@ impl LocationSet {
     }
 
     fn index_non_id(&self, l: &TopLocLocation) -> Option<usize> {
-        self.locs
-            .iter()
-            .position(|x| x.is_equal(l))
-            .map(|p| p + 1)
+        self.by_key.get(&l.key()).copied()
     }
 
     pub fn extent(&self) -> usize {
@@ -147,6 +154,11 @@ impl LocationSet {
             if !l.is_identity() {
                 self.locs.push(l);
             }
+        }
+        // Rebuild the lookup: first occurrence wins, like the old scan.
+        self.by_key.clear();
+        for (i, l) in self.locs.iter().enumerate() {
+            self.by_key.entry(l.key()).or_insert(i + 1);
         }
     }
 }

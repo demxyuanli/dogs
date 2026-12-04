@@ -2,6 +2,7 @@
 //!
 //! Source: `GeomTools_SurfaceSet.cxx` (tags PLANE=1 .. OFFSET=11, OCCT 8.0.1).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_core::bspl::banded_interp::knot_sequence;
@@ -45,6 +46,14 @@ const OFFSET: i32 = 11;
 #[derive(Default, Clone)]
 pub struct SurfaceSet {
     surfaces: Vec<Option<Arc<dyn Surface>>>,
+    /// `myMap` (`GeomTools_SurfaceSet.cxx`): handle identity -> 1-based index,
+    /// the same pointer key the `Arc::ptr_eq` scan answered.
+    by_ptr: HashMap<usize, usize>,
+}
+
+/// Handle identity key: the pointee address of an `Arc<dyn _>`.
+fn ptr_key<T: ?Sized>(c: &Arc<T>) -> usize {
+    Arc::as_ptr(c) as *const () as usize
 }
 
 impl SurfaceSet {
@@ -54,14 +63,29 @@ impl SurfaceSet {
 
     pub fn clear(&mut self) {
         self.surfaces.clear();
+        self.by_ptr.clear();
+    }
+
+    /// Rebuild [`Self::by_ptr`] after slots were pushed without going through
+    /// [`Self::add`] (the `Read` path preserves null slots verbatim).
+    fn reindex(&mut self) {
+        self.by_ptr.clear();
+        for (i, slot) in self.surfaces.iter().enumerate() {
+            if let Some(s) = slot {
+                self.by_ptr.insert(ptr_key(s), i + 1);
+            }
+        }
     }
 
     pub fn add(&mut self, s: Arc<dyn Surface>) -> usize {
-        if let Some(i) = self.index(&s) {
+        let key = ptr_key(&s);
+        if let Some(&i) = self.by_ptr.get(&key) {
             return i;
         }
         self.surfaces.push(Some(s));
-        self.surfaces.len()
+        let i = self.surfaces.len();
+        self.by_ptr.insert(key, i);
+        i
     }
 
     pub fn add_null(&mut self) -> usize {
@@ -77,10 +101,7 @@ impl SurfaceSet {
     }
 
     pub fn index(&self, s: &Arc<dyn Surface>) -> Option<usize> {
-        self.surfaces
-            .iter()
-            .position(|x| matches!(x, Some(y) if Arc::ptr_eq(y, s)))
-            .map(|p| p + 1)
+        self.by_ptr.get(&ptr_key(s)).copied()
     }
 
     pub fn extent(&self) -> usize {
@@ -117,6 +138,7 @@ impl SurfaceSet {
                 None => self.surfaces.push(None),
             }
         }
+        self.reindex();
     }
 }
 
