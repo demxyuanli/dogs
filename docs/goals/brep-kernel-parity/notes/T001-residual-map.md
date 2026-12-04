@@ -1,5 +1,11 @@
 # T001 Scout — BRep residual map (2026-11-17)
 
+> **Read `../../goal.md` -> `## Method lessons from the record-parity rung` first.**
+> It records why the 109 `REAL` record-parity cells are six physical causes and
+> not 109 defects, which four pcurve families they belong to, the harness trap
+> (the script does not build), and the dead ends that must not be re-walked.
+> This file is the per-cause evidence ledger; it is not a to-do list.
+
 ## CLOSED: G0 `modeling_gates` was red on `prim-prism` (mesh only) — 2026-12-04
 
 `cargo test --offline --test modeling_gates` used to report
@@ -1542,6 +1548,15 @@ is attributable yet:
   `DIRECTION`. The two shapes hold different curve types on that edge, so the
   divergence is on the read side.
 
+  `TDB`'s row is a stale-binary artifact: the whole delta
+  (`B_SPLINE_CURVE_WITH_KNOTS` 4863/4862, `LINE` 10065/10066, `DIRECTION`
+  18886/18887) is `FACE[278]`'s `u=0` pcurve, and a fresh `--rt step` of
+  `data/occ/TDB.stp` writes 4863 `B_SPLINE_CURVE_WITH_KNOTS` and 10065 `LINE`
+  with that 2-pole `LINE` present, i.e. OCCT's counts exactly. The `4862/10066`
+  measured here came from a stale `debug` binary that dropped the pcurve from its
+  own output; with a built binary `TDB`'s entity census is identical on both
+  sides (see the build note in the `FACE[278]`/`[313]` section).
+
 The `T0M` case is now measured down to the entity class, and it is a **pcurve**
 difference, not a 3D-curve one. STEP writes a 2D pcurve through the same
 `LINE` / `B_SPLINE_CURVE_WITH_KNOTS` entity types as a 3D curve, so the raw type
@@ -2175,6 +2190,88 @@ Not a control-flow gap. Checked and cleared, in this order:
 So the 1e-8 relative gap is the arithmetic of two deviation integrals, and the
 `tol_pr < tol` tie lands on a different sample on each engine. Registered as the
 `end4-xs-pcurve-pick` family (2 cells: `rt-step` + `x-step`).
+
+## `TDB` `rt-step` `FACE[278]`/`[313]` area: the `Init2d` window on a stored 2D line
+
+`TDB` `rt-step` carried two `REAL` area cells that no other mode reports; `x-step`
+is clean, so both readers agree on each file and the split is decided by the
+file text, not by the reader. Both are registered as `KNIFE`
+(`edgeproj-window-tilt`) below, and the same run has one open `REAL` bbox cell.
+
+| cell | occ (own file) | port (own file) | rel |
+|---|---|---|---|
+| `FACE[278]` | `37.042790923868303` | `37.0675792208565937` | `6.7e-4` |
+| `FACE[313]` | `54.807487482971013` | `54.793146847752126` | `2.6e-4` |
+
+`read` / `rt-brep` / `x-step` agree on both (`read`: `37.067579220828279` and
+`54.807487483006184` on both sides).
+
+Both faces are deg-3/deg-3 strips whose `u ~ 0` boundary is a degenerate row. The
+exact UV image of that boundary is a shallow bow (~`2e-3`), and both writers store
+it as an infinite `Geom2d_Line`; the two lines differ only in the X residue:
+
+| | `FACE[278]` edge 3 | `FACE[313]` edge 4 |
+|---|---|---|
+| port | `Pnt=(-1.672918216262E-13, 3.996802888651E-15)` `Dir=(9.492688592931E-14, 1.)` | `Pnt=(-5.051519210909E-14, -6.28318530718)` `Dir=(8.152590153898E-15, 1.)` |
+| occ | `Pnt=(-7.126237303482E-14, 6.661338147751E-16)` `Dir=(5.687633133692E-14, 1.)` | `Pnt=(-4.239827581943E-14, -6.28318530718)` `Dir=(6.626577086256E-15, 1.)` |
+
+`ShapeFix_EdgeProjAux::Init2d` (`ShapeFix_EdgeProjAux.cxx:285-350`) cuts such a
+line by the surface range with `cfi = (uf - Pnt.X()) / Dir.X()`, so the `~1e-14`
+X residue decides where the written window starts. When that start excludes one
+end of the edge, `XSAlgo_ShapeProcessor::CheckPCurve` (`cxx:393-412`) measures a
+multi-unit distance between `Curve3d()->Value(start)` and
+`Surface()->Value(pcurve(start))`, removes the pcurve, and
+`ShapeFix_Edge::FixAddPCurve` reprojects the 25-pole deg-3 interpolate; when it
+does not, the line survives with its COS range.
+
+Measured with `PCSET=1` on the port's own file and on the same file with only the
+two line numbers replaced by the OCCT ones:
+
+| file text | the cell's own drop (`PCDIST`) |
+|---|---|
+| port numbers | none - no `PCDIST` line carries the edge's UV pair, the edge stays registered `np=2` |
+| OCCT numbers | `d1=1.308075e1 d2=2.137749e-11 uv1=(0,1.252935472) uv2=(0,1.571073360) rr=Some((1.2529354717462522,1.5710733596709994)) 3d=(0.834623415,1.571073360)`, and the edge re-registers `np=25` |
+
+The swapped text reads back as `FACE[278] area = 37.0427909238627677` against
+OCCT's `37.042790923868303` (`5e-12`), so the stored numbers alone reproduce the
+cell; the `PCCHK-ADD` list is byte-identical, i.e. no re-projection accept moved.
+The direction is opposite on the two faces (`FACE[313]` keeps its line in OCCT's
+file and loses it in the port's), which is why the pair sits on opposite sides.
+
+So this is the already registered `edgeproj-window-tilt` family
+(`specs/record_parity/knife_edge.txt`), not a control-flow gap: the port's
+`edge_pcurve_check` mirrors the cxx span test, the endpoint budget and the
+`tol_pr < tol` accept, and both engines agree on every one of the four readings.
+
+Build note, measured while keying these two: the harness never builds, it runs
+`target\<profile>\examples\record_dump.exe`, and a stale `debug` binary
+(2026-12-03 19:16) was in place when these cells were first measured tonight. That
+binary wrote `FACE[278]`'s `u=0` edge without the 2-pole `LINE` (whole-file census
+`B_SPLINE_CURVE_WITH_KNOTS` 4862 against 4863), so its own round trip reported
+`37.0428` where the current build reports `37.0676`, and its `FACE[313]` read
+`54.793146847752084`. After `cargo build --example record_dump` the two profiles
+agree exactly on the same file (`debug` and `release` both read the current port
+file as `54.793146847752126` and `37.0675792208565937`), and the current port file
+now carries `B_SPLINE_CURVE_WITH_KNOTS` 4863 / `LINE` 10065, i.e. OCCT's counts, so
+`TDB`'s entity residual of `4863/4862` in the census section is also a stale-binary
+artifact. Build the profile before a run.
+
+Re-run on the current tree (`78610339`, `-Profile release` and `debug` identical),
+`TDB` `rt-step` keeps the three cells above as `KNIFE` and adds one `REAL` cell that
+the earlier baseline did not have:
+
+```text
+FACE[214] bbox  occ=10.776808583 14.806384670 -289.325141176 16.822898315 16.848157109 -283.593497344
+                port=10.776808583014001 14.556944769974001 -289.32514097910001 ...
+```
+
+Only `ymin` differs (`14.556944769974` against `14.80638467`, `0.2494`), the other
+five bounds agree to `1e-9`, and the face is a `BSpline` one. That is the
+`uv-clamp-equality` / window shape (`GeomBndLib_BSplineSurface::Box` hull vs 20x20
+grid), so it is a window cell rather than a surface difference - but it is a real
+deviation from the recorded baseline and is left open, not registered, because the
+window pair has not been measured. Three more `TINY` face areas
+(`FACE[185]`/`[205]`/`[316]`, `1e-8`..`1.3e-6` relative) also appear on this tree.
 
 ## Record-parity rung `occ` (2026-12-02, release, OCCT 8.0.0 probe)
 

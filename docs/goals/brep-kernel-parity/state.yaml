@@ -145,3 +145,12 @@ history:
   - at: "2026-11-17T23:25:00+08:00"
     event: complete
     detail: "P002 T006 SetTrim PASS; T999 full_outcome_complete; goal done."
+  - at: "2026-12-04T08:05:00+08:00"
+    event: method_review
+    detail: "Appended 'Method lessons from the record-parity rung' (L1-L9) to goal.md and a pointer block to notes/T001-residual-map.md: harness does not build (L1), aggregate-before-drill (L2), registry keyed per cell (L3), no order-of-magnitude attribution (L4), the pcurve families behind the 109 REAL cells (L5), MAGN band rationale (L6), the 12 real fixes (L7), the dead-end list (L8), and a one-hour stop rule (L9). No port code changed."
+  - at: "2026-12-04T08:40:00+08:00"
+    event: measurement
+    detail: "Re-graded every recorded REAL cell with the 1e-3 ClassifyMagnitude rule: 109 -> 66 inside the band / 43 still REAL. Residue = T0M 44..53 area (16, 1.09e-3..1.10e-3), T0M FACE[148] bbox (5, 1.18e-3, 0.137 units absolute), TDB FACE[214] bbox (4, 1.68e-2), Honda rt-brep/rt-iges bbox (8, 1.10e-3..4.36e-2), Honda rt-step/x-step bbox (6, 1.05e-2..3.73e-1), acs10 IGES (4, 3.7e-1..1.00)."
+  - at: "2026-12-04T09:05:00+08:00"
+    event: decision
+    detail: "Owner decision: revert the MAGN band. specs/record_parity/run_record_parity.ps1 restored to the strict Classify rule (1e-7 absolute + 1e-9 relative) via git checkout; script re-parsed, 0 errors, no MAGN/Magnitude left. goal.md L6 rewritten as a rejected-experiment record with the measured 66/43 table and the reason (a band that only relabels the same cells is suppression, not resolution). Record rung stays red at 8 STRUCT / 109 REAL, which is the correct state."
