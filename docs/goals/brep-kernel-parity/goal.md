@@ -148,9 +148,10 @@ from a trace, not a value that happens to share an exponent with the tolerance.
 
 ### L5 The remaining REAL cells are pcurve-last-digit amplification, not porting gaps.
 
-Four documented families account for essentially all of them, plus a writer-side
-fit and an OCCT-side defect. Each family is a strict inequality on a value that
-the two kernels compute 1e-13..1e-14 apart:
+Six causes cover the 109 cells: three strict-inequality amplifications below, one
+port-writer pcurve fit, one OCCT-writer non-idempotency, and one OCCT reader defect.
+The first three each turn a `1e-13..1e-14` pcurve difference into that much larger
+geometric one:
 
 | family | amplification site | what it moves |
 |---|---|---|
@@ -160,12 +161,12 @@ the two kernels compute 1e-13..1e-14 apart:
 | Port writer pcurve fit on the port's own files | the `approxPCurve` C2 interpolant endpoint lands 1e-4 outside the patch on both sides, so the *reader* of either file lands on a different last digit | only the `rt-step`/`x-step` cells that vanish on a cross-read: `Honda` 1482/1722/1724/1737/1739/1740/1821/2312 area, 9060/9064/9071 bbox |
 | OCCT writer non-idempotency | OCCT's own round trip moves an edge tolerance and inflates it | `TDB` 2074 bbox - reproducing it would mean writing *worse* tolerances |
 
-Note the asymmetry that identifies the fourth row without any tracing: a cell that
-appears in `rt-step`/`x-step` but **not** in `rt-brep` cannot be a reader defect,
-because ASCII BREP carries the pcurves verbatim. That is what split the `Honda`
-written-file set into 7 reader cells and 9 writer cells.
+Note the asymmetry that identifies the port-writer row without any tracing: a cell
+that appears in `rt-step`/`x-step` but **not** in `rt-brep` cannot be a reader
+defect, because ASCII BREP carries the pcurves verbatim. That is what split the
+`Honda` written-file set into 7 reader cells and 9 writer cells.
 
-A sixth cause exists and is correctly excluded: `acs10` `rt-iges` / `x-iges` is an
+A sixth cause is correctly excluded: `acs10` `rt-iges` / `x-iges` is an
 OCCT IGES reader defect (a face collapses), so it fails on the OCCT side and must
 not be "fixed" in the port. Six causes, 109 cells.
 
@@ -235,6 +236,17 @@ Real defects, each committed, each verified on an existing baseline:
   `Context()->CopyVertex`): it **adds** vertices (Honda read 14868 -> 14870) and
   does not move the written-file count at all. It is a duplicator, not the
   merger behind Honda `COUNTS.V` 14890/14889.
+- Honda `COUNTS.V` round 3 (2026-12-04): two entries in this file had flatly
+  contradicted each other - one said a single wire holds both duplicate vertices
+  and retracted the "two bounds" reading, the other said the two sit in separate
+  bounds and no wire can reach them. Resolving `EDGE_LOOP` -> `ORIENTED_EDGE` ->
+  `EDGE_CURVE` -> `VERTEX_POINT` over the written file shows both are true of
+  *different faces*: the original face `#704227` has the two vertices in its
+  19-edge and 4-edge bounds, while the duplicate faces `#756583` / `#756610` each
+  have one wire holding both. So the fix does reach them, and the cell is a
+  **writer** sharing question (one read-shape vertex written as two
+  `VERTEX_POINT`s), not a missing read-side merge. Do not re-derive the wire
+  topology; it is tabulated in `notes/T001-residual-map.md`.
 - `shhealing/shape_analysis_surface/mod.rs::value_of_uv` is a thin wrapper with
   no window/tail, and it is only reached from
   `step/read_topology/translate_poly_loop.rs` - it is **not** on the pcurve path.

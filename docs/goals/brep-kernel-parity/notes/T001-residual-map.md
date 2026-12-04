@@ -839,19 +839,41 @@ ZZREPL old=000001DFBF8B0900 t6 new=000001DFC0E70D00 t6 fv=...5719A0 lv=...5714A0
  ZZW m=4 e=...0900 ori=0 fv=...572580 lv=...5714A0
 ```
 
-So a **single** wire does hold both vertices, and the earlier "the two vertices
-sit in the two different bounds of `#704079`, so no per-wire fix can reach them"
-reading is **retracted**: OCCT's DONE1 arm does span them. What actually differs
-is the *binding* upstream, not the fix. On the same file the port's `ZZ_PORT_FC`
-trace reports `same=true` at the matching junction (`v1 == v2`, one vertex,
-`tol = 8.515147361e-4`), i.e. the port's translation already put the same vertex
-on both sides there, and the port keeps the `1e-7` vertex in the *other* bound
-where OCCT uses the `8.515e-4` one. Both engines hold the same two vertices; the
-port assigns them one-per-wire (each internally consistent), OCCT assigns the
-`8.515e-4` one to both wires and leaves the `1e-7` one orphaned at a split
-junction, which is what its DONE1 arm then removes. With no split junction on the
-port side there is nothing for the port's own DONE1 arm to merge, so the count
-stays two.
+So OCCT's DONE1 arm does span the two vertices, and the earlier "no per-wire fix
+can reach them" reading is wrong as stated. **But it is only wrong about which
+wire**: this 5-edge wire is not one of the two bounds of the original face, it is
+the single bound of a *duplicate* face. The topology was resolved from the written
+text on 2026-12-04 (one pass over
+`.target-gate/record/Honda GX390 horizontal shaft.port.rt-step.step`, resolving
+`EDGE_LOOP` -> `ORIENTED_EDGE` -> `EDGE_CURVE` -> `VERTEX_POINT`), with
+`A = #702549` (tol `1e-7`) and `B = #703570` (tol `8.515147360956e-4`):
+
+| face | bound | loop | edges | holds |
+|---|---|---|---|---|
+| `#704227` (original) | `#703566` | `#703565` | 19 | `A` |
+| `#704227` (original) | `#703870` | `#703869` | 4 | `B` |
+| `#704227` (original) | `#704226` | `#704225` | 5 | neither |
+| `#756583` (duplicate) | `#756582` | `#756581` | 5 | **`A` and `B`** |
+| `#756610` (duplicate) | `#756609` | `#756608` | 4 | **`A` and `B`** |
+
+Both statements on file are therefore true of *different* faces and the
+contradiction between them was only a missing qualifier:
+
+- in the original face the two vertices are in **separate** bounds (19-edge outer,
+  4-edge hole), so nothing inside that face can merge them;
+- in the two duplicate faces each wire holds **both**, which is where OCCT's
+  DONE1 replace actually fires (the `ZZW` trace above is the `#756581` shape).
+
+That also explains the `ZZ_PORT_FC same=true` reading without a second theory: the
+port's translation had already unified that junction in the duplicate wire, so its
+own DONE1 arm had no split to fix there, while `A` and `B` both survive in the
+original face's two bounds. The count therefore stays two on the port side.
+
+This is a structural map only. It does **not** reopen the cell: the duplication is
+produced by the writer from a read shape that holds a single vertex, and deciding
+whether the writer may share one `VERTEX_POINT` across the two bounds of one face
+is a scope decision, not a ported-branch gap - no graded cell outside Honda
+`COUNTS.V` depends on it (verified on `hammer`/`bearing`/`a3n00` below).
 
 Duplicate `VERTEX_POINT`s are not themselves the problem. Scanning the 74
 port-written `.rt-step` / `.x-step` files of the small and medium rungs for
@@ -883,7 +905,17 @@ all five edge-endpoint slots at that point, the port with **two** (3+2, toleranc
 `#704079`: `#703417` is its 19-edge outer bound and `#703721` its 4-edge hole
 bound, and each `EDGE_CURVE` that ends there is shared with a duplicate face further
 down the shell. Both engines create the second vertex before the bind that would
-have suppressed it, and no per-wire `FixConnected` can reach across the two bounds.
+have suppressed it. (The parenthetical ids in this paragraph are the ones the
+2026-12-02 `--vertexrep` census printed; the 2026-12-04 topology table above keys
+the same structure to `#704227` / `#703566` / `#703870` / `A = #702549` /
+`B = #703570` in the current written file, so read them as "the original face and
+its two bounds", not as stable entity numbers.)
+
+Within that face nothing can merge the two, but a wire that holds both does exist:
+the single bounds of the duplicate faces `#756583` and `#756610` each contain both
+vertices, and that is the wire on which OCCT's DONE1 arm fires. So the cell is not
+"a fix that cannot reach them"; it is a writer that puts one read-shape vertex on
+two different `VERTEX_POINT`s and lets a duplicate face's wire carry both.
 
 The one named candidate, the `ShapeFix_Edge::FixVertexTolerance` /
 `FixIntersectingEdges` `Context()->CopyVertex` arm behind `ZZ_IE_CTX`, is now
@@ -900,16 +932,22 @@ before raising the tolerance); a merge would have to move the written-file count
 14889/14888, and it does not move at all. So the arm is a duplicator, not the
 collapse.
 
-Residual position, honest: the collapse is not attributable to any ported branch.
-The port reproduces both `cxx` translation steps (per-loop `MakeVertex` at
-`TranslateVertex.cxx:108`, and the `cxx:466-477` `aTool.Bind` that only redirects
-later lookups), no pre-index-79 face of shell `#781749` binds either
+Residual position, honest: the collapse is not attributable to any ported branch
+on the **read** side. The port reproduces both `cxx` translation steps (per-loop
+`MakeVertex` at `TranslateVertex.cxx:108`, and the `cxx:466-477` `aTool.Bind` that
+only redirects later lookups), no pre-index-79 face of shell `#781749` binds either
 `VERTEX_POINT` (verified with `ZZ_VBIND`, the only bind is at loop `#756433`), and
-no per-wire fix can span the two bounds. Settling it needs per-entity tracing on
-the OCCT side, which `occt_probe` does not have. One vertex, one 86 MB written file,
-no small or medium rung affected — and the read side is verified equal on files that
-are full of coincident `VERTEX_POINT`s (table above), so nothing systematic is
-hidden behind this cell. It stays parked as `honda-write-counts-v1`.
+the port's own reader agrees with OCCT on every other file that carries coincident
+`VERTEX_POINT`s. Because a wire holding both vertices **does** exist (the duplicate
+faces' single bounds, table above), the remaining explanation is on the write side:
+one read-shape vertex became two `VERTEX_POINT`s, so the two bounds of the original
+face were written from two different writer bindings while a duplicate face's wire
+carries both. Settling who is right needs a decision on that writer sharing rule
+(`TopoDSToStep_MakeStepVertex` reuses its `myVertexMap` per vertex+root), not more
+read-side tracing.
+
+Parked as `honda-write-counts-v1`: one vertex, one 66 MB written file, no small or
+medium rung affected.
 
 One earlier premise of this entry is **retracted** by the 2026-12-02 census: the
 port's read shape does share located instances. `SHARING_CENSUS=1 record_dump` on
