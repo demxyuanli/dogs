@@ -279,10 +279,31 @@ pub(crate) fn add_ext_pave(ds: &mut BopdsDS, n_e: usize, t: f64, n_v: usize) {
 
 /// Collect every interfering pair of shapes of the two given types from the DS,
 /// using the inter-argument [`BopdsIterator`].
-pub(crate) fn collect_pairs(ds: &BopdsDS, t1: ShapeType, t2: ShapeType) -> Vec<(usize, usize)> {
-    let mut iter = BopdsIterator::new();
+///
+/// `self_intersection` selects the candidate-pair source the way OCCT selects
+/// `myIterator`: `false` is `BOPDS_Iterator`
+/// (`BOPAlgo_PaveFiller.cxx:205-209`), `true` is `BOPDS_IteratorSI`
+/// (`BOPAlgo_CheckerSI.cxx:142-147`). See
+/// [`crate::pave_filler::PaveFiller::set_self_intersection_mode`].
+pub(crate) fn collect_pairs_with(
+    ds: &BopdsDS,
+    t1: ShapeType,
+    t2: ShapeType,
+    self_intersection: bool,
+    level_of_check: Option<i32>,
+) -> Vec<(usize, usize)> {
+    let mut iter = if self_intersection {
+        BopdsIterator::new_self_intersection()
+    } else {
+        BopdsIterator::new()
+    };
     iter.set_ds(ds);
     iter.prepare();
+    // `myIterator->UpdateByLevelOfCheck(myLevelOfCheck)`
+    // (`BOPAlgo_CheckerSI.cxx:145`).
+    if let Some(level) = level_of_check {
+        iter.update_by_level_of_check(level);
+    }
     iter.initialize(t1, t2);
     let mut out = Vec::new();
     while iter.more() {

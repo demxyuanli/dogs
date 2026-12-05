@@ -6,6 +6,8 @@ use occt_topo::abs::ShapeType;
 use occt_topo::shape::TopoShape;
 use occt_topo::topo_tools::shapes_of;
 
+use occt_core::message::ProgressRange;
+
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
 use crate::transfer::process::FinderProcess;
@@ -29,6 +31,7 @@ impl MakeFacetedBrep {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tessellated: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let shells = shapes_of(a_solid, ShapeType::Shell);
         let Some(outer) = shells
@@ -45,7 +48,24 @@ impl MakeFacetedBrep {
         };
         let mut tool = Tool::new(true, write_surface_curve_mode);
         let mut step_b = Builder::new();
-        step_b.init(&outer, &mut tool, fp, write_tessellated, factors, 0);
+        // `cxx:116-122` (Solid ctor) / `cxx:56-60` (Shell ctor): `StepB(..., theProgress)`
+        // then `if (theProgress.UserBreak()) return;`.
+        step_b.init_with_progress(
+            &outer,
+            &mut tool,
+            fp,
+            write_tessellated,
+            factors,
+            0,
+            the_progress,
+        );
+        if the_progress.user_break() {
+            return Self {
+                root: TopoDsToStepRoot::new(),
+                value: None,
+                tessellated: step_b.tessellated_value(),
+            };
+        }
         add_tool_map(fp, &tool);
         if !step_b.is_done() {
             return Self {

@@ -35,6 +35,18 @@ mod brep_prim_sphere;
 mod brep_prim_cone;
 mod brep_prim_torus;
 
+pub mod gwedge;
+mod brep_prim_wedge;
+pub use brep_prim_wedge::{BRepPrimWedge, MakeWedge, WedgeDirection};
+pub use gwedge::{Direction as GWedgeDirection, GWedge};
+
+pub mod one_axis;
+mod revolution;
+mod make_half_space;
+pub use one_axis::{OneAxis, OneAxisMeridian};
+pub use revolution::{MakeRevolution, Revolution, RevolutionMeridian};
+pub use make_half_space::MakeHalfSpace;
+
 
 #[cfg(test)]
 mod tests {

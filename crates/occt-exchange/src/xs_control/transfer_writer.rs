@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
+use occt_core::message::ProgressRange;
 use occt_topo::shape::TopoShape;
 
 use crate::if_select::enums::ReturnStatus;
@@ -134,6 +135,16 @@ impl TransferWriter {
         model: Arc<dyn InterfaceModel>,
         shape: &TopoShape,
     ) -> ReturnStatus {
+        self.transfer_write_shape_with_progress(model, shape, &ProgressRange::default())
+    }
+
+    /// `TransferWriteShape(theModel, theShape, theProgress)` (`cxx:147-193`).
+    pub fn transfer_write_shape_with_progress(
+        &self,
+        model: Arc<dyn InterfaceModel>,
+        shape: &TopoShape,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
         let Some(ctl) = self.controller() else {
             return ReturnStatus::RetError;
         };
@@ -144,7 +155,15 @@ impl TransferWriter {
             "******        Transferring Shape, ShapeType = {:?}                      ******",
             shape.shape_type()
         );
-        ctl.transfer_write_shape(shape, fp.as_ref(), model, self.transfer_mode())
+        // `myController->TransferWriteShape(aShape, myTransferWriter, theModel,
+        // myTransferMode, theProgress)` (`cxx:179-183`).
+        ctl.transfer_write_shape_with_progress(
+            shape,
+            fp.as_ref(),
+            model,
+            self.transfer_mode(),
+            the_progress,
+        )
     }
 
     /// `CheckList` (`cxx:197-229`).

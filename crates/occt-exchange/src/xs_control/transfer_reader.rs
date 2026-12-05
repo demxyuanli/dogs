@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_topo::shape::TopoShape;
 
 use crate::if_select::graph::{EntityId, GraphView};
@@ -522,6 +523,16 @@ impl TransferReader {
 
     /// `TransferOne` (`cxx:972-1048`).
     pub fn transfer_one(&self, ent: EntityId, rec: bool) -> i32 {
+        self.transfer_one_with_progress(ent, rec, &ProgressRange::default())
+    }
+
+    /// `TransferOne(ent, rec, theProgress)` (`cxx:972-1048`).
+    pub fn transfer_one_with_progress(
+        &self,
+        ent: EntityId,
+        rec: bool,
+        the_progress: &ProgressRange,
+    ) -> i32 {
         if self.actor().is_none() || self.model().is_none() {
             return 0;
         }
@@ -540,7 +551,11 @@ impl TransferReader {
             tp.set_graph(g.clone());
         }
         let out = TransferOutput::new(tp.clone(), model);
-        out.transfer(ent);
+        out.transfer_with_progress(ent, the_progress);
+        // `if (theProgress.UserBreak()) return res;` (`cxx:1024-1027`).
+        if the_progress.user_break() {
+            return 0;
+        }
         tp.set_root(ent);
         let binder = tp.find(ent);
         if binder.is_none() {
@@ -558,6 +573,19 @@ impl TransferReader {
 
     /// `TransferList` (`cxx:1052-1132`).
     pub fn transfer_list(&self, list: &[EntityId], rec: bool) -> i32 {
+        self.transfer_list_with_progress(list, rec, &ProgressRange::default())
+    }
+
+    /// `TransferList(list, rec, theProgress)` (`cxx:1052-1132`).
+    ///
+    /// `Message_ProgressScope aPS(theProgress, nullptr, nb)` (`cxx:1107`), loop
+    /// `aPS.More()` (`cxx:1108`), `TP.Transfer(obj, aPS.Next())` (`cxx:1111`).
+    pub fn transfer_list_with_progress(
+        &self,
+        list: &[EntityId],
+        rec: bool,
+        the_progress: &ProgressRange,
+    ) -> i32 {
         if self.actor().is_none() || self.model().is_none() {
             return 0;
         }
@@ -576,9 +604,13 @@ impl TransferReader {
             tp.set_graph(g.clone());
         }
         let out = TransferOutput::new(tp.clone(), model);
+        let a_ps = ProgressScope::new(the_progress, None, list.len() as f64, false);
         let mut res = 0;
         for &obj in list {
-            out.transfer(obj);
+            if !a_ps.more() {
+                break;
+            }
+            out.transfer_with_progress(obj, &a_ps.next_step());
             tp.set_root(obj);
             let binder = tp.find(obj);
             if binder.is_none() {
@@ -596,6 +628,11 @@ impl TransferReader {
 
     /// `TransferRoots` (`cxx:1138-1208`).
     pub fn transfer_roots(&self, g: &GraphView) -> i32 {
+        self.transfer_roots_with_progress(g, &ProgressRange::default())
+    }
+
+    /// `TransferRoots(G, theProgress)` (`cxx:1138-1208`).
+    pub fn transfer_roots_with_progress(&self, g: &GraphView, the_progress: &ProgressRange) -> i32 {
         let Some(model) = self.model() else {
             return -1;
         };
@@ -615,7 +652,12 @@ impl TransferReader {
             tp.set_graph(gr.clone());
         }
         let out = TransferOutput::new(tp.clone(), model);
-        out.transfer_roots(Some(g));
+        // `TP.TransferRoots(G, theProgress)` (`cxx:1181`).
+        out.transfer_roots_graph_with_progress(g, the_progress);
+        // `if (theProgress.UserBreak()) return -1;` (`cxx:1182-1185`).
+        if the_progress.user_break() {
+            return -1;
+        }
         let n = tp.nb_mapped();
         for i in 1..=n {
             let ent = tp.mapped(i);

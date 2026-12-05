@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_core::poly::poly_triangulation::PolyTriangulation;
 use occt_core::poly::Triangulation;
 use occt_topo::brep_tool::BRepTool;
@@ -52,9 +53,34 @@ impl MakeTessellatedItem {
         prefer_surface_set: bool,
         factors: &StepDataFactors,
     ) {
+        self.init_face_with_progress(
+            face,
+            tool,
+            fp,
+            prefer_surface_set,
+            factors,
+            &ProgressRange::default(),
+        )
+    }
+
+    /// `Init(Face, …, theProgress)` (`cxx:118-195`).
+    pub fn init_face_with_progress(
+        &mut self,
+        face: &Face,
+        tool: &Tool,
+        fp: &FinderProcess,
+        prefer_surface_set: bool,
+        factors: &StepDataFactors,
+        the_progress: &ProgressRange,
+    ) {
         let _ = fp;
         self.root.done = false;
         self.value = None;
+
+        // `if (theProgress.UserBreak()) return;` (`cxx:126-129`).
+        if the_progress.user_break() {
+            return;
+        }
 
         let Some(mesh) = BRepTool::face_triangulation(face) else {
             // OCCT: `Face not mapped to TessellatedItem` warning on FinderProcess.
@@ -114,16 +140,44 @@ impl MakeTessellatedItem {
         fp: &FinderProcess,
         factors: &StepDataFactors,
     ) {
+        self.init_shell_with_progress(shell, tool, fp, factors, &ProgressRange::default())
+    }
+
+    /// `Init(Shell, …, theProgress)` (`cxx:201-271`).
+    pub fn init_shell_with_progress(
+        &mut self,
+        shell: &Shell,
+        tool: &Tool,
+        fp: &FinderProcess,
+        factors: &StepDataFactors,
+        the_progress: &ProgressRange,
+    ) {
         self.root.done = false;
         self.value = None;
 
+        // `if (theProgress.UserBreak()) return;` (`cxx:210-213`).
+        if the_progress.user_break() {
+            return;
+        }
+
+        // `for (anExp.Init(theShell, TopAbs_FACE); anExp.More(); anExp.Next(), ++aNbFaces)`
+        // (`cxx:217-219`) — the face count sizes the scope below.
+        let face_shapes = explorer_shapes(&shell.0, occt_topo::abs::ShapeType::Face);
+        // `Message_ProgressScope aPS(theProgress, nullptr, aNbFaces)` (`cxx:221`).
+        let a_ps = ProgressScope::new(the_progress, None, face_shapes.len() as f64, false);
+
         let mut tess_faces: Vec<Arc<StepGeomItem>> = Vec::new();
-        for fsh in explorer_shapes(&shell.0, occt_topo::abs::ShapeType::Face) {
+        for fsh in face_shapes {
+            // `anExp.More() && aPS.More()`, `anExp.Next(), aPS.Next()` (`cxx:224`).
+            if !a_ps.more() {
+                break;
+            }
+            let a_face_range = a_ps.next_step();
             let Some(face) = Face::wrap(fsh) else {
                 continue;
             };
             let mut mk = MakeTessellatedItem::new();
-            mk.init_face(&face, tool, fp, false, factors);
+            mk.init_face_with_progress(&face, tool, fp, false, factors, &a_face_range);
             if mk.is_done() {
                 if let Some(v) = mk.value() {
                     tess_faces.push(v);
@@ -224,9 +278,10 @@ pub fn make_tessellated_face(
     fp: &FinderProcess,
     prefer_surface_set: bool,
     factors: &StepDataFactors,
+    the_progress: &ProgressRange,
 ) -> Option<Arc<StepGeomItem>> {
     let mut mk = MakeTessellatedItem::new();
-    mk.init_face(face, tool, fp, prefer_surface_set, factors);
+    mk.init_face_with_progress(face, tool, fp, prefer_surface_set, factors, the_progress);
     mk.value()
 }
 
@@ -236,8 +291,9 @@ pub fn make_tessellated_shell(
     tool: &Tool,
     fp: &FinderProcess,
     factors: &StepDataFactors,
+    the_progress: &ProgressRange,
 ) -> Option<Arc<StepGeomItem>> {
     let mut mk = MakeTessellatedItem::new();
-    mk.init_shell(shell, tool, fp, factors);
+    mk.init_shell_with_progress(shell, tool, fp, factors, the_progress);
     mk.value()
 }

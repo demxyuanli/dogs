@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use occt_core::message::ProgressRange;
 use occt_topo::shape::TopoShape;
 
 use crate::if_select::enums::ReturnStatus;
@@ -88,10 +89,29 @@ pub trait Controller: Send + Sync {
         model: Arc<dyn InterfaceModel>,
         modetrans: i32,
     ) -> ReturnStatus {
+        self.transfer_write_transient_with_progress(
+            obj,
+            fp,
+            model,
+            modetrans,
+            &ProgressRange::default(),
+        )
+    }
+
+    /// `TransferWriteTransient(obj, FP, model, modetrans, theProgress)`
+    /// (`XSControl_Controller.cxx:302-319`).
+    fn transfer_write_transient_with_progress(
+        &self,
+        obj: EntityId,
+        fp: &FinderProcess,
+        model: Arc<dyn InterfaceModel>,
+        modetrans: i32,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
         let Some(actor) = self.adaptor_write() else {
             return ReturnStatus::RetError;
         };
-        transfer_finder(actor, TransientMapper::new(obj), fp, model, modetrans)
+        transfer_finder(actor, TransientMapper::new(obj), fp, model, modetrans, the_progress)
     }
 
     fn recognize_write_shape(&self, shape: &TopoShape, modetrans: i32) -> bool {
@@ -109,10 +129,29 @@ pub trait Controller: Send + Sync {
         model: Arc<dyn InterfaceModel>,
         modetrans: i32,
     ) -> ReturnStatus {
+        self.transfer_write_shape_with_progress(
+            shape,
+            fp,
+            model,
+            modetrans,
+            &ProgressRange::default(),
+        )
+    }
+
+    /// `TransferWriteShape(shape, FP, model, modetrans, theProgress)`
+    /// (`XSControl_Controller.cxx:335-354`).
+    fn transfer_write_shape_with_progress(
+        &self,
+        shape: &TopoShape,
+        fp: &FinderProcess,
+        model: Arc<dyn InterfaceModel>,
+        modetrans: i32,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
         let Some(actor) = self.adaptor_write() else {
             return ReturnStatus::RetError;
         };
-        transfer_finder(actor, ShapeMapper::new(shape.clone()), fp, model, modetrans)
+        transfer_write_shape_via_actor(actor, shape, fp, model, modetrans, the_progress)
     }
 
     fn add_session_item(&self, name: &str, item: SessionNamedItem, to_apply: bool);
@@ -140,12 +179,14 @@ fn transfer_finder(
     fp: &FinderProcess,
     model: Arc<dyn InterfaceModel>,
     modetrans: i32,
+    the_progress: &ProgressRange,
 ) -> ReturnStatus {
     // `Transfer_FinderProcess::SetModel` so ActorWrite can AddWithRefs.
     fp.set_model(Some(model));
     actor.set_mode_trans(modetrans);
     fp.set_actor(Some(actor));
-    let _ = fp.transfer(mapper.clone());
+    // 	heFP->Transfer(theMapper, theProgress) (XSControl_Controller.cxx:279).
+    let _ = fp.transfer_with_progress(mapper.clone(), the_progress);
 
     let mut stat = ReturnStatus::RetFail;
     let mut binder = fp.find(mapper.as_ref());
@@ -158,6 +199,29 @@ fn transfer_finder(
         binder = b.next_result();
     }
     stat
+}
+
+/// `XSControl_Controller::TransferWriteShape(shape, FP, model, modetrans,
+/// theProgress)` (`cxx:335-354`) for a shape mapper. The default trait method
+/// and `STEPControl_Controller`'s override
+/// (`STEPControl_Controller.cxx:452-487`) both end here, the latter after its
+/// non-manifold location removal.
+pub(crate) fn transfer_write_shape_via_actor(
+    actor: Arc<dyn ActorOfFinderProcess>,
+    shape: &TopoShape,
+    fp: &FinderProcess,
+    model: Arc<dyn InterfaceModel>,
+    modetrans: i32,
+    the_progress: &ProgressRange,
+) -> ReturnStatus {
+    transfer_finder(
+        actor,
+        ShapeMapper::new(shape.clone()),
+        fp,
+        model,
+        modetrans,
+        the_progress,
+    )
 }
 
 /// `Record` (`cxx:107-123`).

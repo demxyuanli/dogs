@@ -9,11 +9,12 @@
 //! | `FilterPavesOnCurves`         | [`filter_paves_on_curves`]             |
 //! | `MakeSplitEdges`              | [`blocks_make_split_edges`]                   |
 //! | `MakePCurves`                 | [`make_pcurves`]                       |
-//! | `FindPaveBlocks`              | [`find_pave_blocks`]                   |
-//! | `FillPaves`                   | [`fill_paves`]                         |
 //! | `SplitEdge`                   | [`make_split_edge`]                    |
-//! | `MakeSplitEdge` (ProcessDE)   | [`make_split_edge_de`]                 |
-//! | `ProcessDE`                   | [`process_de`]                         |
+//!
+//! `ProcessDE` (`FindPaveBlocks` / `FillPaves` / `MakeSplitEdge` of the
+//! degenerated-edge branch, `BOPAlgo_PaveFiller_8.cxx:98-360`) lives in
+//! [`crate::pave_de`] — the live port. An older duplicate used to sit here;
+//! it has been removed so the unfaithful variant cannot drift back in.
 //!
 //! `MakeBlocks` in OCCT builds the face/face section edges (the `PerformFF`
 //! step). That step is **not** part of this phase, so [`make_blocks`] is the
@@ -30,10 +31,9 @@ mod prelude {
 
 pub(crate) use std::sync::Arc;
 
-pub(crate) use occt_core::gp::{GpPnt, GpPnt2d};
+pub(crate) use occt_core::gp::GpPnt2d;
 pub(crate) use occt_core::precision::{CONFUSION, PCONFUSION};
 pub(crate) use occt_geom2d::curve::Curve2d;
-pub(crate) use occt_geom2d::geom2d_api::{intersect_curves, project_point_on_curve_2d as project_point_on_curve};
 pub(crate) use occt_geom2d::Geom2dBSplineCurve;
 
 pub(crate) use crate::abs::{Orientation, ShapeType};
@@ -42,7 +42,6 @@ pub(crate) use crate::bopds::{BopdsDS, BopdsPave, BopdsPaveBlock, BopdsShapeInfo
 pub(crate) use crate::boptools_2d;
 pub(crate) use crate::brep_projection::project_point_on_face;
 pub(crate) use crate::brep_tool::BRepTool;
-pub(crate) use crate::builder::TopoBuilder;
 pub(crate) use crate::pcurve_full;
 pub(crate) use crate::shape::{Edge, Face, TopoShape, Vertex};
 pub(crate) use crate::tgeometry::GeometryRegistry;
@@ -59,6 +58,7 @@ use prelude::*;
 mod tests {
     use super::*;
     use crate::brep_extrema::test_box::unit_box;
+    use occt_core::gp::GpPnt;
 
     /// Minimal filler satisfying [`PaveFillerLike`] for isolated tests.
     #[derive(Debug, Default)]

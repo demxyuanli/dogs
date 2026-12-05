@@ -3,6 +3,8 @@
 
 use std::sync::{Arc, Mutex, RwLock};
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use crate::if_select::graph::EntityId;
 
 use super::super::actor::ActorOfFinderProcess;
@@ -208,6 +210,16 @@ impl ProcessForFinder {
         finder: FinderHandle,
         fp: &FinderProcess,
     ) -> Option<BinderHandle> {
+        self.transferring_with_progress(finder, fp, &ProgressRange::default())
+    }
+
+    /// `Transferring(start, theProgress)` (`Transfer_ProcessForFinder_0.cxx:909-985`).
+    pub fn transferring_with_progress(
+        &self,
+        finder: FinderHandle,
+        fp: &FinderProcess,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
         let former = self.find_and_mask(finder.clone());
         let mut has_dead_loop = false;
         if let Some(ref former) = former {
@@ -241,8 +253,13 @@ impl ProcessForFinder {
             binder.add_fail("Transfer in dead Loop");
             Some(binder)
         } else {
-            self.transfer_product(finder.clone(), fp)
+            self.transfer_product(finder.clone(), fp, the_progress)
         };
+
+        // `if (theProgress.UserBreak()) return occ::handle<Transfer_Binder>();` (`cxx:938-941`).
+        if the_progress.user_break() {
+            return None;
+        }
 
         if let Some(ref binder) = binder {
             if former.is_none() {
@@ -261,16 +278,20 @@ impl ProcessForFinder {
         &self,
         finder: FinderHandle,
         fp: &FinderProcess,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
         {
             let mut lev = self.level.write().unwrap_or_else(|e| e.into_inner());
             *lev += 1;
         }
+        // `Message_ProgressScope aScope(theProgress, nullptr, 1, true)` (`cxx:997`).
+        let a_scope = ProgressScope::new(the_progress, None, 1.0, true);
         let mut binder = None;
         let mut actor = self.actor.read().ok().and_then(|a| a.clone());
         while let Some(a) = actor {
             if a.recognize(finder.as_ref()) {
-                binder = a.transfer(finder.clone(), fp);
+                // `actor->Transferring(start, this, aScope.Next())` (`cxx:1002`).
+                binder = a.transfer(finder.clone(), fp, &a_scope.next_step());
             } else {
                 binder = None;
             }
@@ -278,6 +299,14 @@ impl ProcessForFinder {
                 break;
             }
             actor = a.next();
+        }
+        // `if (aScope.UserBreak()) return occ::handle<Transfer_Binder>();` (`cxx:1014-1017`).
+        if a_scope.user_break() {
+            let mut lev = self.level.write().unwrap_or_else(|e| e.into_inner());
+            if *lev > 0 {
+                *lev -= 1;
+            }
+            return None;
         }
         {
             let mut lev = self.level.write().unwrap_or_else(|e| e.into_inner());

@@ -26,7 +26,7 @@ use crate::inttools_data::{CommonPartType, IntRange};
 use crate::pave_common::update_vertex_sd;
 use crate::pave_force_ve::{force_interf_ve, pave_block_box, update_vertices_of_cb};
 use crate::pave_filler::PaveFiller;
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::pave_split_blocks;
 use crate::pave_new::{perform_new_vertices, NewVertexCpb};
 use crate::shape::{Edge, Vertex};
@@ -71,7 +71,7 @@ fn curve_kind_line_or_circle(edge: &Edge) -> (bool, bool) {
 /// `BOPAlgo_PaveFiller::PerformEE`.
 pub fn perform_ee(f: &mut PaveFiller) -> Result<(), String> {
     crate::pave_shrunk::fill_shrunk_data_ee(f)?;
-    let pairs = collect_pairs(f.ds(), ShapeType::Edge, ShapeType::Edge);
+    let pairs = collect_pairs_with(f.ds(), ShapeType::Edge, ShapeType::Edge, f.self_intersection_mode(), f.level_of_check());
     if pairs.is_empty() {
         return Ok(());
     }

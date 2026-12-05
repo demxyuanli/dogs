@@ -5,7 +5,9 @@ use occt_core::gp::GpAx2;
 
 use crate::step::construct::{scale_measure_value, UnitContext};
 use crate::step::dim_tol::{parse_util::type_upper, GdtEntityIndex};
-use crate::step_caf_control::gdt_property::get_datum_target_type;
+use crate::step_caf_control::gdt_property::{
+    datum_target_type_code, get_datum_target_type, DatumTargetType,
+};
 use crate::xcaf_doc::attrs::dim_tol::{DatumData, DgtAttr};
 use crate::xcaf_doc::{DimTolTool, ShapeTool, XcafDocument};
 
@@ -27,6 +29,7 @@ pub struct DatumToXcafInput {
     pub datum_target_length: Option<f64>,
     pub datum_target_width: Option<f64>,
     pub datum_target_axis: Option<GpAx2>,
+    pub datum_target_type: i32,
     pub modifiers: Vec<i32>,
     pub modifier_with_value: Option<(i32, f64)>,
 }
@@ -266,6 +269,7 @@ impl CafReader {
             datum_target_length: input.datum_target_length,
             datum_target_width: input.datum_target_width,
             datum_target_axis: input.datum_target_axis.clone(),
+            datum_target_type: input.datum_target_type,
             modifiers: input.modifiers.clone(),
             modifier_with_value: input.modifier_with_value,
             ..Default::default()
@@ -316,6 +320,7 @@ impl CafReader {
         let mut datum_target_length = None;
         let mut datum_target_width = None;
         let mut datum_target_axis = None;
+        let mut datum_target_type = datum_target_type_code(DatumTargetType::Area);
 
         for &sa in &sas {
             let ty = idx.type_name(sa).map(type_upper).unwrap_or_default();
@@ -324,6 +329,11 @@ impl CafReader {
                 if let Some(dt) = idx.datum_targets.get(&sa) {
                     datum_target_description = dt.description.clone();
                     datum_target_number = dt.target_id.parse().unwrap_or(0);
+                }
+                if let Some(ref desc) = datum_target_description {
+                    if let Some(ty) = get_datum_target_type(desc) {
+                        datum_target_type = datum_target_type_code(ty);
+                    }
                 }
                 let params = collect_datum_target_srwp(idx, sa, 1.0);
                 if params.valid {
@@ -364,6 +374,7 @@ impl CafReader {
             datum_target_length,
             datum_target_width,
             datum_target_axis,
+            datum_target_type,
             modifiers: modifiers.simple.clone(),
             modifier_with_value: modifiers.with_value,
         })

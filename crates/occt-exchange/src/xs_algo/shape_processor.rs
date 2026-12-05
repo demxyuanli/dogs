@@ -11,9 +11,7 @@ use crate::shape_fix_parameters::{
 };
 use crate::transfer::binder::BinderHandle;
 use crate::transfer::process::{FinderProcess, TransientProcess};
-use crate::transfer_brep::{
-    result_from_shape, shape_result_from_binder, BinderOfShape, ShapeBinder,
-};
+use crate::transfer_brep::{shape_result_from_binder, BinderOfShape, ShapeBinder};
 
 use super::units_methods::{cascade_unit_code_from_static, set_cascade_length_unit};
 
@@ -241,7 +239,20 @@ fn merge_shape_transfer_info_fp(fp: &FinderProcess, map: &ShapeProcessMap) {
     if map.is_empty() {
         return;
     }
-    for (orig, res) in map.pairs() {
+    merge_shape_transfer_info_fp_pairs(fp, map.pairs());
+}
+
+/// `MergeShapeTransferInfo(FP, theModifiedShapesMap, theMessages)`
+/// (`XSAlgo_ShapeProcessor.cxx:218-...`) over an explicit `(original, result)`
+/// list. `STEPControl_Controller::TransferWriteShape`
+/// (`STEPControl_Controller.cxx:472-483`) feeds it
+/// `ShapeUpgrade_RemoveLocations::GetModifiedShapesMap`, which is not a
+/// `ShapeProcessMap` but has exactly this shape.
+pub fn merge_shape_transfer_info_fp_pairs<'a, I>(fp: &FinderProcess, pairs: I)
+where
+    I: IntoIterator<Item = (&'a TopoShape, &'a TopoShape)>,
+{
+    for (orig, res) in pairs {
         let result_mapper = crate::step::control::actor_write::helpers::shape_mapper(res.clone());
         let mut result_binder = fp.find(result_mapper.as_ref());
         if result_binder.is_none() {
@@ -267,6 +278,5 @@ fn merge_shape_transfer_info_fp(fp: &FinderProcess, map: &ShapeProcessMap) {
         } else {
             fp.bind(orig_mapper, result_binder);
         }
-        let _ = result_from_shape;
     }
 }

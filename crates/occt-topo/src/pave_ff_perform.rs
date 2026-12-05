@@ -37,7 +37,7 @@ use crate::iterator::ShapeIterator;
 use crate::pave_ff_make_blocks_helpers::check_planes;
 use crate::pave_ff_paves::ef_pnts;
 use crate::pave_filler::{GlueEnum, PaveFiller};
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::shape::{Edge, Face, Vertex};
 use crate::transform::translated;
 
@@ -347,7 +347,7 @@ fn plane_angle(f1: &Face, f2: &Face) -> Option<f64> {
 
 /// `BOPAlgo_PaveFiller::PerformFF` (`_6.cxx:285`).
 pub fn perform_ff(f: &mut PaveFiller) -> Result<(), String> {
-    let pairs = collect_pairs(f.ds(), ShapeType::Face, ShapeType::Face);
+    let pairs = collect_pairs_with(f.ds(), ShapeType::Face, ShapeType::Face, f.self_intersection_mode(), f.level_of_check());
 
     let mut fence: HashSet<usize> = HashSet::new();
     for &(n_f1, n_f2) in &pairs {

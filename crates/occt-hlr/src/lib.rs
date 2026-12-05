@@ -13,6 +13,7 @@
 
 pub mod contap;
 pub mod hlr;
+pub mod hlrappi_reflect_lines;
 pub mod hlr_algo;
 pub mod hlrbrep;
 pub mod hlrbrep_algo;

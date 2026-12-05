@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::TopoShape;
 
@@ -144,6 +145,12 @@ impl TransferBRepReader {
 
     /// `TransferRoots` (`cxx:162-173`).
     pub fn transfer_roots(&mut self) {
+        self.transfer_roots_with_progress(&ProgressRange::default())
+    }
+
+    /// `TransferRoots(theProgress)` (`cxx:162-173`): `TP.TransferRoots(theProto,
+    /// theProgress)` (`cxx:171`) hands the range to each root transfer.
+    pub fn transfer_roots_with_progress(&mut self, the_progress: &ProgressRange) {
         self.clear();
         if !self.begin_transfer() {
             return;
@@ -173,7 +180,7 @@ impl TransferBRepReader {
         for &root in flags.roots() {
             tp.set_root(root);
             if let Some(actor) = &self.actor {
-                let _ = actor.transfer(root, tp.as_ref());
+                let _ = actor.transfer(root, tp.as_ref(), the_progress);
             }
         }
         self.end_transfer();
@@ -181,6 +188,12 @@ impl TransferBRepReader {
 
     /// `Transfer(num)` (`cxx:175-199`).
     pub fn transfer_one(&mut self, num: i32) -> bool {
+        self.transfer_one_with_progress(num, &ProgressRange::default())
+    }
+
+    /// `Transfer(num, theProgress)` (`cxx:175-199`): `TP.Transfer(ent, theProgress)`
+    /// (`cxx:195`).
+    pub fn transfer_one_with_progress(&mut self, num: i32, the_progress: &ProgressRange) -> bool {
         if !self.begin_transfer() {
             return false;
         }
@@ -195,7 +208,7 @@ impl TransferBRepReader {
         };
         let ent = num as EntityId;
         if let Some(actor) = &self.actor {
-            let _ = actor.transfer(ent, tp.as_ref());
+            let _ = actor.transfer(ent, tp.as_ref(), the_progress);
         }
         tp.set_root(ent);
         self.end_transfer();
@@ -204,6 +217,12 @@ impl TransferBRepReader {
 
     /// `TransferList` (`cxx:201-241`).
     pub fn transfer_list(&mut self, list: &[EntityId]) {
+        self.transfer_list_with_progress(list, &ProgressRange::default())
+    }
+
+    /// `TransferList(theProgress)` (`cxx:201-241`): one scope over the list
+    /// length (`cxx:221`), one step per item (`cxx:224`).
+    pub fn transfer_list_with_progress(&mut self, list: &[EntityId], the_progress: &ProgressRange) {
         if !self.begin_transfer() {
             return;
         }
@@ -213,12 +232,20 @@ impl TransferBRepReader {
         let Some(tp) = self.process.clone() else {
             return;
         };
+        // `cxx:221`: `Message_ProgressScope aPS(theProgress, nullptr, nb)`.
+        let a_ps = ProgressScope::new(the_progress, None, list.len() as f64, false);
+        // `cxx:222`: `for (i = 1; i <= nb && aPS.More(); i++)`.
         for &ent in list {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:224`: `Message_ProgressRange aRange = aPS.Next()`.
+            let a_range = a_ps.next_step();
             if ent <= 0 || ent > model.nb_entities() {
                 continue;
             }
             if let Some(actor) = &self.actor {
-                let _ = actor.transfer(ent, tp.as_ref());
+                let _ = actor.transfer(ent, tp.as_ref(), &a_range);
             }
             tp.set_root(ent);
         }

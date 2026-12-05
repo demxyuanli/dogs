@@ -26,6 +26,18 @@ impl DimTolTool {
             if !d.dim_tol_users.contains(&shape_l) {
                 d.dim_tol_users.push(shape_l);
             }
+            // `GetRefShapeLabel` splits the references by GUID
+            // (`XCAFDoc_DimTolTool.cxx:507-523`), so the two dimension slots
+            // are recorded separately.
+            if guid == DIMENSION_REF_FIRST_GUID {
+                if !d.dim_tol_first_refs.contains(&shape_l) {
+                    d.dim_tol_first_refs.push(shape_l);
+                }
+            } else if guid == DIMENSION_REF_SECOND_GUID {
+                if !d.dim_tol_second_refs.contains(&shape_l) {
+                    d.dim_tol_second_refs.push(shape_l);
+                }
+            }
         }
     }
 

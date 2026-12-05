@@ -37,9 +37,12 @@ mod emit_curves;
 mod emit_pcurves;
 mod emit_products;
 mod emit_reps;
+mod emit_styles;
 mod emit_surfaces;
 mod emit_topology;
 mod helpers;
+
+pub(crate) use emit_topology::style_items_for;
 
 use helpers::*;
 

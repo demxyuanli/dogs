@@ -234,6 +234,15 @@ impl Delaun {
         }
         let edge_id_on = element.link_at(edge_on_id).abs();
         let is_not_free = self.mesh_data.link_movability(edge_id_on) != VertexState::Free;
+        // Set when the vertex was declared to lie ON a free edge (`cxx:2627-2631`,
+        // `theEdgeOn = e[aEdgeOnId]`). A vertex that touches an edge is allowed to
+        // land a few ulps on either side of it: `theDistance` is a cross product of
+        // two nearly parallel vectors there, so its last bits are cancellation
+        // noise rather than a side. OCCT only reads the sign as-is (`cxx:2637`), so
+        // it accepts such a vertex purely when its own rounding happens to land
+        // non-negative; the sign test is meaningless in the band `sq_min_dist <=
+        // theSqTolerance` that this branch already uses to say "on the edge".
+        let mut is_on_free_edge = false;
         if sq_min_dist > sq_tol {
             if is_not_free && distance[edge_on_id] < sq_modulus[edge_on_id] / 5.0 {
                 *edge_on = edge_id_on;
@@ -242,9 +251,12 @@ impl Delaun {
             return false;
         } else {
             *edge_on = edge_id_on;
+            is_on_free_edge = true;
         }
-        let result = distance[0] >= 0.0 && distance[1] >= 0.0 && distance[2] >= 0.0;
-        result
+        if is_on_free_edge {
+            distance[edge_on_id] = 0.0;
+        }
+        distance[0] >= 0.0 && distance[1] >= 0.0 && distance[2] >= 0.0
     }
 
     // ------------------------------------------------------------------

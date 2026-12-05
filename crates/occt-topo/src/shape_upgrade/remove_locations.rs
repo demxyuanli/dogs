@@ -52,7 +52,12 @@ pub struct RemoveLocations {
     /// `myShape` — the result of the last `Remove`.
     shape: Option<TopoShape>,
     /// `myMapNewShapes`: old shape (TShape + location) -> rebuilt shape.
-    new_shapes: HashMap<ShapeKey, TopoShape>,
+    ///
+    /// The key shape is kept beside its replacement, as in
+    /// `ShapeProcessMap`: a dangling `TShape` address would let a later shape
+    /// be read as the replaced one. `GetModifiedShapesMap` iterates this map,
+    /// so the original half is also the answer of [`RemoveLocations::modified_shapes`].
+    new_shapes: HashMap<ShapeKey, (TopoShape, TopoShape)>,
 }
 
 impl Default for RemoveLocations {
@@ -100,7 +105,19 @@ impl RemoveLocations {
     /// `ModifiedShape` (`.lxx:41-48`): the rebuilt counterpart of a sub-shape,
     /// or the sub-shape itself when it was not recorded.
     pub fn modified_shape(&self, the_init_shape: &TopoShape) -> TopoShape {
-        self.new_shapes.get(&map_key(the_init_shape)).cloned().unwrap_or_else(|| the_init_shape.clone())
+        self.new_shapes
+            .get(&map_key(the_init_shape))
+            .map(|(_, new)| new.clone())
+            .unwrap_or_else(|| the_init_shape.clone())
+    }
+
+    /// `GetModifiedShapesMap` (`.hxx:57-61`): the internal
+    /// `NCollection_DataMap<TopoDS_Shape, TopoDS_Shape>` as `(original, rebuilt)`
+    /// pairs. Used by `STEPControl_Controller::TransferWriteShape`
+    /// (`STEPControl_Controller.cxx:472-483`) to merge the removal into the
+    /// finder process.
+    pub fn modified_shapes(&self) -> impl Iterator<Item = (&TopoShape, &TopoShape)> {
+        self.new_shapes.values().map(|(old, new)| (old, new))
     }
 
     /// `MakeNewShape` (`cxx:175-314`).
@@ -125,7 +142,7 @@ impl RemoveLocations {
         let is_bound = self.new_shapes.contains_key(&key);
         let mut a_new_shape: Option<TopoShape> = None;
         if is_bound {
-            let mut found = self.new_shapes[&key].clone();
+            let mut found = self.new_shapes[&key].1.clone();
             found.set_orientation(the_shape.orientation());
             if !the_remove_loc && !the_shape.location().is_identity() {
                 found.set_location(the_shape.location());
@@ -164,7 +181,8 @@ impl RemoveLocations {
                     };
                     if let Some(new_face) = rebuild_face(&old_face) {
                         a_rebuild = true;
-                        self.new_shapes.insert(map_key(&old_face.0), new_face.0.clone());
+                        self.new_shapes
+                            .insert(map_key(&old_face.0), (a_shape.clone(), new_face.0.clone()));
                         a_new_shape = Some(new_face.0);
                     }
                 }
@@ -179,7 +197,7 @@ impl RemoveLocations {
                     let new_face = ancestor_face.as_ref().map(|f| {
                         self.new_shapes
                             .get(&map_key(&f.0))
-                            .and_then(|m| Face::wrap(m.clone()))
+                            .and_then(|(_, m)| Face::wrap(m.clone()))
                             .unwrap_or_else(|| f.clone())
                     });
                     let mut anew_edge = match &a_new_shape {
@@ -248,9 +266,11 @@ impl RemoveLocations {
                 a_new_shape = Some(a_shape.clone());
             }
             // `cxx:304-309`: the map keeps the location-free shape, the answer
-            // gets the old location back.
+            // gets the old location back. `key` is the key of `a_shape`, the
+            // shape as passed to this call, which is what
+            // `GetModifiedShapesMap` exposes as the original.
             let mut bound = a_new_shape.unwrap_or_else(|| the_shape.clone());
-            self.new_shapes.insert(key, bound.clone());
+            self.new_shapes.insert(key, (a_shape.clone(), bound.clone()));
             if !the_remove_loc && !old_loc.is_identity() {
                 bound.set_location(&old_loc);
             }

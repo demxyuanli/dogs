@@ -73,6 +73,11 @@ pub struct LabelData {
     pub dgt: Option<DgtAttr>,
     pub dim_tol_links: Vec<usize>,
     pub dim_tol_users: Vec<usize>,
+    /// `DimensionRefFirstGUID` / `DimensionRefSecondGUID` fathers, kept apart so
+    /// `GetRefShapeLabel(L, first, second)` can report the two slots
+    /// (`XCAFDoc_DimTolTool.cxx:507-523`).
+    pub dim_tol_first_refs: Vec<usize>,
+    pub dim_tol_second_refs: Vec<usize>,
     /// Note attribute.
     pub note: Option<NoteData>,
     pub note_links: Vec<usize>,
@@ -81,6 +86,11 @@ pub struct LabelData {
     pub volume: Option<f64>,
     pub area: Option<f64>,
     pub centroid: Option<(f64, f64, f64)>,
+    /// `TDataStd_NamedData` string entries. `ReadProductMetadata` fills
+    /// `ProductID` / `ProductName` / `Description` / `ProductDefinition`
+    /// (`STEPCAFControl_Reader.cxx:6940-6960`); `ReadMetadata` fills the
+    /// `PropertyDefinition` keys (`STEPCAFControl_Reader.cxx:7044-7186`).
+    pub named_data: super::attrs::named_data::NamedData,
     /// Length unit on the document root (`XCAFDoc_LengthUnit`).
     pub length_unit_name: Option<String>,
     pub length_unit_value: Option<f64>,

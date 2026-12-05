@@ -35,8 +35,11 @@ fn remap_one_arg(arg: &str, shared: &[i32], si: &mut usize) -> String {
                 s.push('#');
             }
         } else {
-            s.push(bytes[i] as char);
-            i += 1;
+            // Whole UTF-8 scalar, not one byte at a time: a STEP string may
+            // carry a non-ASCII character verbatim.
+            let ch = arg[i..].chars().next().unwrap_or('\u{fffd}');
+            s.push(ch);
+            i += ch.len_utf8();
         }
     }
     s

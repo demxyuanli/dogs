@@ -12,6 +12,8 @@ use occt_geom::{Curve, Surface};
 use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::{Edge, Face, TopoShape};
 
+use occt_core::message::ProgressRange;
+
 use crate::step::control::write_params::StepDataFactors;
 use crate::step::step_geom::decode_step_geom_handles;
 use crate::step::step_to_geom::{make_curve, make_surface, CurveInput, SurfaceInput};
@@ -151,10 +153,11 @@ impl Builder {
         type_name: &str,
         records: &HashMap<usize, Record>,
         factors: &StepDataFactors,
+        the_progress: &ProgressRange,
     ) {
         let ty = type_name.to_ascii_uppercase();
         if ty.contains("GEOMETRIC_SET") || ty.contains("GEOMETRIC_CURVE_SET") {
-            self.init_geometric_set(file_id, records, factors);
+            self.init_geometric_set(file_id, records, factors, the_progress);
             return;
         }
         if ty.contains("EDGE_BASED_WIREFRAME_MODEL") {
@@ -166,7 +169,7 @@ impl Builder {
             return;
         }
         if ty.contains("TESSELLATED_") {
-            self.init_tessellated(file_id, &ty, records, factors);
+            self.init_tessellated(file_id, &ty, records, factors, the_progress);
             return;
         }
 
@@ -188,6 +191,9 @@ impl Builder {
 
         let mut resolver = Resolver::new(records);
         self.configure_resolver(&mut resolver, factors);
+        // `Builder.cxx:140` / `:208` / `:342`: `TranslateShell::Init(..., theProgress)`
+        // and `TranslateSolid::Init(..., theProgress)` receive the same range.
+        resolver.set_progress(the_progress.clone());
         match resolver.resolve_shape(file_id) {
             Ok(shape) => {
                 self.value = Some(shape);
@@ -210,6 +216,7 @@ impl Builder {
         file_id: usize,
         records: &HashMap<usize, Record>,
         factors: &StepDataFactors,
+        the_progress: &ProgressRange,
     ) {
         self.value = None;
         self.done = false;
@@ -233,7 +240,18 @@ impl Builder {
         let b = TopoBuilder::new();
         let mut members: Vec<TopoShape> = Vec::new();
 
+        // `cxx:718`: `Message_ProgressScope aPS(theProgress, nullptr, nbElem)`.
+        let a_ps = {
+            let range = the_progress;
+            occt_core::message::ProgressScope::new(range, None, nb_elem as f64, false)
+        };
+        // `cxx:719`: `i <= nbElem && aPS.More()`.
         for (i, &eid) in elems.iter().enumerate() {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:721`: `Message_ProgressRange aRange = aPS.Next()`.
+            let _a_range = a_ps.next_step();
             let Some(ent_rec) = records.get(&eid) else {
                 self.warnings
                     .push(format!("Entity {} is a Null entity", i + 1));
@@ -325,7 +343,6 @@ impl Builder {
         // OCCT: `myError = BuilderDone; done = true` even for empty compound (`cxx:894-896`).
         self.error = BuilderError::BuilderDone;
         self.done = true;
-        let _ = nb_elem;
     }
 
     /// `Init(EdgeBasedWireframeModel)` (`cxx:490-571`).
@@ -505,6 +522,7 @@ impl Builder {
         type_name: &str,
         records: &HashMap<usize, Record>,
         factors: &StepDataFactors,
+        the_progress: &ProgressRange,
     ) {
         self.value = None;
         self.done = false;
@@ -515,7 +533,11 @@ impl Builder {
             return;
         }
         match super::translate_tessellated::init_tessellated_shape(
-            file_id, type_name, records, factors,
+            file_id,
+            type_name,
+            records,
+            factors,
+            the_progress,
         ) {
             Ok((shape, warns)) => {
                 self.warnings.extend(warns);

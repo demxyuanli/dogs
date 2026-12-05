@@ -134,9 +134,16 @@ fn set_style(
 
     // `bool anIsVisible = true; for (int si ...)` (`cxx:1262-1273`).
     let is_visible = !invis.contains(&style_id);
+    let trace = std::env::var_os("DOGS_STYLE_TRACE").is_some();
+    if trace {
+        eprintln!("TR id={style_id} type={:?}", rec.type_name);
+    }
 
     // `if (!theStyles.GetColors(...) && anIsVisible) return;` (`cxx:1276-1283`).
     let colors = styles.colors(style_id);
+    if trace {
+        eprintln!("TR id={style_id} defined={}", colors.is_defined());
+    }
     if !colors.is_defined() && is_visible {
         return;
     }

@@ -134,7 +134,12 @@ pub(super) fn transfer_nauo(
     nauo: EntityId,
     tp: &TransientProcess,
     factors: &StepDataFactors,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
+    // `cxx:938`: `Message_ProgressScope aPS(theProgress, nullptr, 2)`; step 1 is
+    // the ProductDefinition arm, step 2 belongs to the SRR fallback arm
+    // (`cxx:970`), which is not ported (see `mod.rs` note).
+    let a_ps = occt_core::message::ProgressScope::new(the_progress, None, 2.0, false);
     // Find related ProductDefinition via shareds and transfer it.
     let graph = tp.graph()?;
     let mut shareds = graph.shareds(nauo);
@@ -144,7 +149,8 @@ pub(super) fn transfer_nauo(
         let ty = actor.type_name(tp, sub).to_ascii_uppercase();
         if is_product_definition(&ty) {
             let binder = if tp.find(sub).is_none() {
-                transfer_product_definition(actor, sub, tp, factors, false)
+                // `cxx:945`: `TransferEntity(PD, TP, theLocalFactors, false, aPS.Next())`.
+                transfer_product_definition(actor, sub, tp, factors, false, &a_ps.next_step())
             } else {
                 tp.find(sub)
             };

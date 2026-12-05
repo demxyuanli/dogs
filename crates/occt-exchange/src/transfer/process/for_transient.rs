@@ -5,6 +5,8 @@
 
 use std::sync::{Arc, Mutex, RwLock};
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use crate::if_select::graph::EntityId;
 use crate::if_select::session::model_copier::CheckIterator;
 
@@ -501,10 +503,19 @@ impl ProcessForTransient {
     }
 
     /// `Transferring` (`cxx:813-971`).
-    pub fn transferring(
+    ///
+    /// Kept without a progress argument for the existing call sites; OCCT's default argument is
+    /// `Message_ProgressRange()` (`Transfer_ProcessForTransient.hxx`).
+    pub fn transferring(&self, start: EntityId, tp: &TransientProcess) -> Option<BinderHandle> {
+        self.transferring_with_progress(start, tp, &ProgressRange::default())
+    }
+
+    /// `Transferring(start, theProgress)` (`cxx:813-971`).
+    pub fn transferring_with_progress(
         &self,
         start: EntityId,
         tp: &TransientProcess,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
         let former = self.find_and_mask(start);
         let mut has_dead_loop = false;
@@ -553,7 +564,7 @@ impl ProcessForTransient {
             Some(binder)
         } else if self.error_handle() {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.transfer_product(start, tp)
+                self.transfer_product(start, tp, the_progress)
             })) {
                 Ok(b) => b,
                 Err(_) => {
@@ -573,8 +584,13 @@ impl ProcessForTransient {
                 }
             }
         } else {
-            self.transfer_product(start, tp)
+            self.transfer_product(start, tp, the_progress)
         };
+
+        // `if (theProgress.UserBreak()) return occ::handle<Transfer_Binder>();` (`cxx:930-933`).
+        if the_progress.user_break() {
+            return None;
+        }
 
         if !newbind {
             if let Some(ref binder) = binder {
@@ -619,16 +635,20 @@ impl ProcessForTransient {
         &self,
         start: EntityId,
         tp: &TransientProcess,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
         {
             let mut lev = self.level.write().unwrap_or_else(|e| e.into_inner());
             *lev += 1;
         }
+        // `Message_ProgressScope aScope(theProgress, nullptr, 1, true)` (`cxx:984`).
+        let a_scope = ProgressScope::new(the_progress, None, 1.0, true);
         let mut binder = None;
         let mut actor = self.actor.read().ok().and_then(|a| a.clone());
         while let Some(a) = actor {
             if a.recognize(start) {
-                binder = a.transfer(start, tp);
+                // `actor->Transferring(start, this, aScope.Next())` (`cxx:989`).
+                binder = a.transfer(start, tp, &a_scope.next_step());
             } else {
                 binder = None;
             }

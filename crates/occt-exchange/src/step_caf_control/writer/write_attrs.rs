@@ -50,24 +50,46 @@ impl CafWriter {
         true
     }
 
-    /// `writeMetadata` (`cxx:1777-`).
+    /// `writeMetadata` (`cxx:1777-1793`).
+    ///
+    /// `writeMetadataForLabel` (`cxx:1796-1917`) needs the shape's
+    /// `SHAPE_DEFINITION_REPRESENTATION` entity id, so the property chains are
+    /// emitted by `append_metadata_items` inside `build_step_text`. This pass
+    /// mirrors OCCT's label scan and label-empty gate.
     pub fn write_metadata(&self, doc: &XcafDocument, labels: &[usize]) -> bool {
-        // Control flow: NamedData / PropertyDefinition emission (`cxx:1777-2048`).
+        if labels.is_empty() {
+            return false;
+        }
         let mut n = 0usize;
         for &lab in labels {
-            if doc.get(lab).is_some() {
+            if doc.get(lab).is_some_and(|l| !l.named_data.is_empty()) {
                 n += 1;
             }
         }
         let _ = n;
-        // UNPORTED: writeMetadata PropertyDefinition chain
-        // (STEPCAFControl_Writer.cxx:1777-2048).
         true
     }
 
-    /// `writeValProps` (`cxx:2052-`).
-    pub fn write_val_props(&self, _doc: &XcafDocument, _labels: &[usize], _is_multi: bool) -> bool {
-        // UNPORTED: writeValProps (STEPCAFControl_Writer.cxx:2052-2072).
+    /// `writeValProps` (`cxx:2052-2072`).
+    ///
+    /// `WritePropsForLabel` (`cxx:1993-2048`) needs the entity ids of the shape
+    /// representations, so the five-entity link is emitted by
+    /// `append_validation_properties` inside `build_step_text` once the STEP
+    /// text exists. This pass mirrors OCCT's label scan and label-empty gate.
+    pub fn write_val_props(&self, doc: &XcafDocument, labels: &[usize], is_multi: bool) -> bool {
+        if labels.is_empty() {
+            return false;
+        }
+        let mut n = 0usize;
+        for &lab in labels {
+            let Some(l) = doc.get(lab) else {
+                continue;
+            };
+            if l.area.is_some() || l.volume.is_some() || l.centroid.is_some() {
+                n += 1;
+            }
+        }
+        let _ = (n, is_multi);
         true
     }
 
@@ -141,10 +163,9 @@ impl CafWriter {
         true
     }
 
-    /// `writeDatumAP242` (`STEPCAFControl_Writer.cxx` writeDatumAP242 body).
-    ///
-    /// Builds a `DATUM(...)` WriteStep string from XCAF DatumData. Model insert
-    /// / GISU / ShapeAspect graph attach is UNPORTED without WS.
+    /// `writeDatumAP242` (`STEPCAFControl_Writer.cxx:3265-3595`) single-entity
+    /// string. The model attach (Shape_Aspect / GISU / DATUM chain) is emitted
+    /// into the STEP text by `write_dgts::append_dgt_ap242`.
     pub fn write_datum_ap242(&self, doc: &XcafDocument, dat_l: usize) -> Option<String> {
         let l = doc.get(dat_l)?;
         let DgtAttr::Datum(DatumData {
@@ -169,20 +190,23 @@ impl CafWriter {
         // (STEPCAFControl_Writer.cxx writeDatumAP242).
     }
 
-    /// Dimension AP242 writer seed (`cxx:5008-5100`).
+    /// Dimension AP242 writer seed (`cxx:5020-5252`).
+    ///
+    /// UNPORTED: `DIMENSIONAL_SIZE` / `DIMENSIONAL_LOCATION` construction
+    /// needs measure + path geometry (`DimensionData` carries no
+    /// `XCAFDimTolObjects_DimensionObject` modifiers or decimals).
     pub fn write_dimension_ap242(&self, doc: &XcafDocument, dim_l: usize) -> Option<String> {
         let l = doc.get(dim_l)?;
         let DgtAttr::Dimension(DimensionData { name, .. }) = l.dgt.as_ref()? else {
             return None;
         };
-        // Dimensional_size / location entity construction needs measure + path
-        // geometry (`cxx:5008-5100`).
         let _ = name;
         None
-        // UNPORTED: dimension AP242 writer (STEPCAFControl_Writer.cxx:5008-5100).
     }
 
-    /// Geom-tolerance AP242 writer (`cxx:5100-5360`).
+    /// Geom-tolerance AP242 writer (`cxx:4281-4504`) single-entity string.
+    /// The measure / shape-aspect / datum-system chain is emitted by
+    /// `write_dgts::append_dgt_ap242`.
     pub fn write_geom_tolerance_ap242(&self, doc: &XcafDocument, tol_l: usize) -> Option<String> {
         let l = doc.get(tol_l)?;
         let DgtAttr::GeomTolerance(GeomToleranceData {

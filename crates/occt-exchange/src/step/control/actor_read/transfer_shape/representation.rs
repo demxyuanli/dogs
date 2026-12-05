@@ -40,6 +40,7 @@ pub(super) fn transfer_shape_representation(
     tp: &TransientProcess,
     factors: &StepDataFactors,
     use_trsf: bool,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     let mut local = *factors;
     actor.prepare_units(Some(sr), tp, &mut local);
@@ -70,9 +71,31 @@ pub(super) fn transfer_shape_representation(
     let graph = tp.graph()?;
     let bld = TopoBuilder::new();
     let mut parts: Vec<TopoShape> = Vec::new();
+    // `cxx:1057-1058`:
+    // `Message_ProgressScope aPSRoot(theProgress, "Sub-assembly", isManifold ? 1 : 2)`;
+    // `Message_ProgressScope aPS(aPSRoot.Next(), "Transfer", nb)`.
+    let a_ps_root = occt_core::message::ProgressScope::new(
+        the_progress,
+        Some("Sub-assembly"),
+        if is_manifold { 1.0 } else { 2.0 },
+        false,
+    );
     let mut shareds = graph.shareds(sr);
+    let nb = shareds.nb_entities();
+    let a_ps = occt_core::message::ProgressScope::new(
+        &a_ps_root.next_step(),
+        Some("Transfer"),
+        nb as f64,
+        false,
+    );
     shareds.start();
+    // `cxx:1060`: `i <= nb && aPS.More()`.
     while shareds.more() {
+        if !a_ps.more() {
+            break;
+        }
+        // `cxx:1062`: `Message_ProgressRange aRange = aPS.Next()`.
+        let a_range = a_ps.next_step();
         let item = shareds.value();
         let ty = actor.type_name(tp, item).to_ascii_uppercase();
         if ty.contains("AXIS2_PLACEMENT") {
@@ -80,8 +103,9 @@ pub(super) fn transfer_shape_representation(
             continue;
         }
         let binder = if tp.find(item).is_none() {
-            // `cxx:1115`: `TransferShape(anitem, ..., isManifold, ...)`.
-            actor.transfer_shape(item, tp, &local, is_manifold, use_trsf)
+            // `cxx:1115`: `TransferShape(anitem, TP, aLocalFactors, isManifold,
+            // false, aRange)`.
+            actor.transfer_shape(item, tp, &local, is_manifold, use_trsf, &a_range)
         } else {
             tp.find(item)
         };
@@ -101,6 +125,14 @@ pub(super) fn transfer_shape_representation(
 
     // `cxx:1136-1162`: NM ProcessShape with FixShape.NonManifold=1.
     if !is_manifold {
+        // `cxx:1139`: `Message_ProgressScope aPS1(aPSRoot.Next(), "Process", 1)`.
+        // `XSAlgo_ShapeProcessor::ProcessShape(comp, flags, aPS1.Next())`
+        // (`cxx:1149-1150`) has no progress parameter in this port because
+        // `ShapeProcess::Perform` is not a separate entry point here, so the
+        // sub-range is created and released without a consumer.
+        let a_ps1 =
+            occt_core::message::ProgressScope::new(&a_ps_root.next_step(), Some("Process"), 1.0, false);
+        let _a_ps1_range = a_ps1.next_step();
         let mut pmap = std::collections::HashMap::new();
         crate::xs_algo::ShapeProcessor::set_parameter(
             "FixShape.Tolerance3d",
@@ -150,6 +182,7 @@ pub(super) fn transfer_srr(
     tp: &TransientProcess,
     factors: &StepDataFactors,
     nb_rep: i32,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     let trsf = actor.compute_srrwt(srr, tp, factors);
     let (rep1, rep2) = match srr_rep12(actor, tp, srr) {
@@ -181,13 +214,23 @@ pub(super) fn transfer_srr(
     let bld = TopoBuilder::new();
     let mut children: Vec<TopoShape> = Vec::new();
     let mut one_result: Option<TopoShape> = None;
+    // `cxx:1366`: `Message_ProgressScope aPS(theProgress, nullptr, 2)`.
+    let a_ps = occt_core::message::ProgressScope::new(the_progress, None, 2.0, false);
     for i in 1..=2i32 {
+        if !a_ps.more() {
+            break;
+        }
+        // `cxx:1369`: `Message_ProgressRange aRange = aPS.Next()` is taken
+        // before the `nbrep` filter at `cxx:1370`.
+        let a_range = a_ps.next_step();
         if nb_rep != 0 && nb_rep != i {
             continue;
         }
         let rep = if i == 1 { rep1 } else { rep2 };
         let binder = if tp.find(rep).is_none() {
-            transfer_shape_representation(actor, rep, tp, factors, false)
+            // `cxx:1374`: `TransferEntity(rep, TP, theLocalFactors, isBound,
+            // theUseTrsf, aRange)`.
+            transfer_shape_representation(actor, rep, tp, factors, false, &a_range)
         } else {
             tp.find(rep)
         };
@@ -216,7 +259,8 @@ pub(super) fn transfer_srr(
     Some(binder)
 }
 
-/// `TransferRelatedSRR` (`cxx:2679-2728`).
+/// `TransferRelatedSRR` (`cxx:2679-2728`) — drives its own `thePS.More()` gate
+/// (`cxx:2692`) and takes one step per related relationship (`cxx:2705`, `:2712`).
 pub(super) fn transfer_related_srr(
     actor: &ActorRead,
     tp: &TransientProcess,
@@ -224,6 +268,7 @@ pub(super) fn transfer_related_srr(
     use_trsf: bool,
     factors: &StepDataFactors,
     compound: &mut TopoShape,
+    the_ps: &occt_core::message::ProgressScope,
 ) -> Option<TopoShape> {
     let graph = tp.graph()?;
     let bld = TopoBuilder::new();
@@ -233,7 +278,7 @@ pub(super) fn transfer_related_srr(
         || Static::ival("read.step.constructivegeom.relationship") == 1;
     let mut sharings = graph.sharings(rep);
     sharings.start();
-    while sharings.more() {
+    while sharings.more() && the_ps.more() {
         let sub = sharings.value();
         let ty = actor.type_name(tp, sub).to_ascii_uppercase();
         // Only RepresentationRelationship subtypes (`cxx:2695-2698`).
@@ -250,9 +295,9 @@ pub(super) fn transfer_related_srr(
                 Some(_) => 1,
                 None => 0,
             };
-            transfer_srr(actor, sub, tp, factors, nb_rep)
+            transfer_srr(actor, sub, tp, factors, nb_rep, &the_ps.next_step())
         } else if ty.contains("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP") {
-            transfer_mdadr(actor, sub, tp, factors)
+            transfer_mdadr(actor, sub, tp, factors, &the_ps.next_step())
         } else if read_cgrr
             && ty.contains("CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP")
         {

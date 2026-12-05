@@ -7,6 +7,8 @@ use occt_topo::abs::ShapeType;
 use occt_topo::shape::TopoShape;
 use occt_topo::topo_tools::shapes_of;
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
 use crate::transfer::process::FinderProcess;
@@ -32,6 +34,7 @@ impl MakeShellBasedSurfaceModel {
         write_surface_curve_mode: i32,
         write_tessellated: i32,
         write_schema: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let mut write_tess = write_tessellated;
         if write_schema != 5 {
@@ -50,6 +53,7 @@ impl MakeShellBasedSurfaceModel {
                 factors,
                 write_surface_curve_mode,
                 write_tess,
+                the_progress,
             ),
             ShapeType::Shell => Self::from_shell(
                 a_shape,
@@ -57,6 +61,7 @@ impl MakeShellBasedSurfaceModel {
                 factors,
                 write_surface_curve_mode,
                 write_tess,
+                the_progress,
             ),
             ShapeType::Solid => Self::from_solid(
                 a_shape,
@@ -64,6 +69,7 @@ impl MakeShellBasedSurfaceModel {
                 factors,
                 write_surface_curve_mode,
                 write_tess,
+                the_progress,
             ),
             _ => Self {
                 root: TopoDsToStepRoot::new(),
@@ -79,10 +85,19 @@ impl MakeShellBasedSurfaceModel {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tess: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let mut tool = Tool::new(false, write_surface_curve_mode);
         let mut step_b = Builder::new();
-        step_b.init(a_face, &mut tool, fp, write_tess, factors, 0);
+        // `cxx:75-76`: `StepB(aFace, ..., theProgress)` then `if (theProgress.UserBreak()) return;`.
+        step_b.init_with_progress(a_face, &mut tool, fp, write_tess, factors, 0, the_progress);
+        if the_progress.user_break() {
+            return Self {
+                root: TopoDsToStepRoot::new(),
+                value: None,
+                tessellated: step_b.tessellated_value(),
+            };
+        }
         add_tool_map(fp, &tool);
         if !step_b.is_done() {
             if let Some(b) = result_from_shape(fp, a_face) {
@@ -125,10 +140,19 @@ impl MakeShellBasedSurfaceModel {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tess: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let mut tool = Tool::new(false, write_surface_curve_mode);
         let mut step_b = Builder::new();
-        step_b.init(a_shell, &mut tool, fp, write_tess, factors, 0);
+        // `cxx:140-141`: `StepB(aShell, ..., theProgress)` then `UserBreak` return.
+        step_b.init_with_progress(a_shell, &mut tool, fp, write_tess, factors, 0, the_progress);
+        if the_progress.user_break() {
+            return Self {
+                root: TopoDsToStepRoot::new(),
+                value: None,
+                tessellated: step_b.tessellated_value(),
+            };
+        }
         if !step_b.is_done() {
             add_tool_map(fp, &tool);
             if let Some(b) = result_from_shape(fp, a_shell) {
@@ -165,14 +189,23 @@ impl MakeShellBasedSurfaceModel {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tess: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let shells = shapes_of(a_solid, ShapeType::Shell);
+        // `cxx:220`: `Message_ProgressScope aPS(theProgress, nullptr, nbshapes)`.
+        let a_ps = ProgressScope::new(the_progress, None, shells.len() as f64, false);
         let mut tool = Tool::new(false, write_surface_curve_mode);
         let mut boundary: Vec<Arc<StepGeomItem>> = Vec::new();
         let mut tess_items: Vec<Arc<StepGeomItem>> = Vec::new();
+        // `cxx:221`: `It.More() && aPS.More()`.
         for shell in &shells {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:228`: `StepB(aShell, ..., aPS.Next())`.
+            let a_range = a_ps.next_step();
             let mut step_b = Builder::new();
-            step_b.init(shell, &mut tool, fp, write_tess, factors, 0);
+            step_b.init_with_progress(shell, &mut tool, fp, write_tess, factors, 0, &a_range);
             if let Some(v) = step_b.value() {
                 boundary.push(v);
             }
@@ -181,6 +214,14 @@ impl MakeShellBasedSurfaceModel {
             }
         }
         add_tool_map(fp, &tool);
+        // `cxx:250-253`: `if (!aPS.More()) return;` — user break drops the result.
+        if !a_ps.more() {
+            return Self {
+                root: TopoDsToStepRoot::new(),
+                value: None,
+                tessellated: None,
+            };
+        }
         if boundary.is_empty() && tess_items.is_empty() {
             return Self {
                 root: TopoDsToStepRoot::new(),

@@ -28,8 +28,12 @@ pub(super) fn remap_args_to_ids(args: &[String], shared: &[usize]) -> String {
                     s.push('#');
                 }
             } else {
-                s.push(bytes[i] as char);
-                i += 1;
+                // Copy a whole UTF-8 scalar: a STEP string may carry a
+                // non-ASCII character verbatim, and pushing `bytes[i] as char`
+                // would re-spell each byte as its own Latin-1 character.
+                let ch = arg[i..].chars().next().unwrap_or('\u{fffd}');
+                s.push(ch);
+                i += ch.len_utf8();
             }
         }
         out.push(s);

@@ -427,6 +427,7 @@ pub fn translate_tessellated_shell(
     read_tessellated_when_no_brep_only: bool,
     resolve_shell: Option<&dyn Fn(usize) -> Option<Shell>>,
     resolve_face: Option<&dyn Fn(usize) -> Option<Face>>,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<(Shell, bool)> {
     let rec = records.get(&file_id)?;
     let items = rec
@@ -446,6 +447,20 @@ pub fn translate_tessellated_shell(
     let mut has_geom = false;
     let mut shell: Option<Shell> = None;
     let mut new_shell = true;
+    // `StepToTopoDS_TranslateShell.cxx:142-143`:
+    // `Message_ProgressScope aPS(theProgress, "Face",
+    //   theTSh->HasTopologicalLink() ? aNb + 1 : aNb)`.
+    let a_nb = items.len();
+    let a_ps = occt_core::message::ProgressScope::new(
+        the_progress,
+        Some("Face"),
+        if topo_link.is_some() {
+            (a_nb + 1) as f64
+        } else {
+            a_nb as f64
+        },
+        false,
+    );
     if let Some(link) = topo_link {
         if let Some(rs) = resolve_shell {
             if let Some(s) = rs(link) {
@@ -457,7 +472,12 @@ pub fn translate_tessellated_shell(
     }
     let b = TopoBuilder::new();
     let mut faces: Vec<Face> = Vec::new();
+    // `cxx:164`: `for (int i = 1; i <= aNb && aPS.More(); i++, aPS.Next())`.
     for &item in &items {
+        if !a_ps.more() {
+            break;
+        }
+        let _a_range = a_ps.next_step();
         let Some(item_rec) = records.get(&item) else {
             continue;
         };
@@ -496,6 +516,7 @@ pub fn translate_tessellated_solid(
     read_tessellated_when_no_brep_only: bool,
     resolve_solid: Option<&dyn Fn(usize) -> Option<Solid>>,
     resolve_face: Option<&dyn Fn(usize) -> Option<Face>>,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<(Solid, bool)> {
     let rec = records.get(&file_id)?;
     let items = rec
@@ -512,6 +533,14 @@ pub fn translate_tessellated_solid(
         }
     });
 
+    // `StepToTopoDS_TranslateSolid.cxx:64-65`:
+    // `Message_ProgressScope aPS(theProgress, "Face", aNb)`.
+    let a_ps = occt_core::message::ProgressScope::new(
+        the_progress,
+        Some("Face"),
+        items.len() as f64,
+        false,
+    );
     let mut has_geom = true;
     let mut solid: Option<Solid> = None;
     let mut new_solid = true;
@@ -525,7 +554,12 @@ pub fn translate_tessellated_solid(
     }
     let b = TopoBuilder::new();
     let mut faces: Vec<Face> = Vec::new();
+    // `cxx:92`: `for (int i = 1; i <= aNb && aPS.More(); i++, aPS.Next())`.
     for &item in &items {
+        if !a_ps.more() {
+            break;
+        }
+        let _a_range = a_ps.next_step();
         let Some(item_rec) = records.get(&item) else {
             continue;
         };
@@ -563,6 +597,7 @@ pub fn init_tessellated_shape(
     type_name: &str,
     records: &HashMap<usize, Record>,
     factors: &StepDataFactors,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Result<(TopoShape, Vec<String>), String> {
     let ty = type_name.to_ascii_uppercase();
     let read_no_brep_only = false;
@@ -576,6 +611,7 @@ pub fn init_tessellated_shape(
             read_no_brep_only,
             None,
             None,
+            the_progress,
         ) {
             Some((s, _)) => Ok((s.0, warnings)),
             None => {
@@ -591,6 +627,7 @@ pub fn init_tessellated_shape(
             read_no_brep_only,
             None,
             None,
+            the_progress,
         ) {
             Some((s, _)) => Ok((s.0, warnings)),
             None => {

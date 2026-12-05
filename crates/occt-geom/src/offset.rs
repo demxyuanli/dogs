@@ -11,11 +11,12 @@
 //! UNPORTED (documented deviations, no OCCT invention added):
 //! - `AdjustDerivative` consumes basis `EvalDN` orders up to 5 (`EvalD3` feeds it
 //!   `EvalDN(U, 4)`, `pxx:510`). `Curve::eval_dn` is faithful for B-spline
-//!   (`BSplCLib::DN`, `bspline_curve.rs:159`) and for
-//!   line/circle/ellipse/hyperbola/parabola (`ElCLib::*DN`, `clib.rs`); the
-//!   remaining bases still fall back to the trait default (zero above order 3) —
-//!   `Geom_BezierCurve::EvalDN` (`Geom_BezierCurve.cxx:601-617`) and
-//!   `Geom_Curve`'s non-elementary subclasses are not ported to that depth.
+//!   (`BSplCLib::DN`, `bspline_curve.rs:159`), Bezier
+//!   (`Geom_BezierCurve::EvalDN`, `bezier_curve.rs:561`), and for
+//!   line/circle/ellipse/hyperbola/parabola (`ElCLib::*DN`, `clib.rs`), which is
+//!   every basis class `Geom_OffsetCurve::SetBasisCurve` accepts. The port-only
+//!   curve shims (`ReparamCurve`, `IsoparametricCurve`, `ParameterTrim`) have
+//!   no OCCT `EvalDN` to port and keep the trait default (zero above order 3).
 //! - OCCT throws `Geom_UndefinedValue`/`Geom_UndefinedDerivative` when a
 //!   `CalculateD*` call returns false (`cxx:271-274`, `:291-294`, `:324-336`).
 //!   The `Curve` trait has no failure channel, so the port returns the basis

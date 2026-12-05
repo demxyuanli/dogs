@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::TopoShape;
 
@@ -43,6 +45,17 @@ impl XsControlReader {
     /// IGES keeps `actor_transfer` until an IGES Controller ActorRead is
     /// registered on `xs_control::XsWorkSession`.
     pub(in crate::iges_read) fn transfer_roots(&mut self, roots: &[usize]) -> Result<usize, String> {
+        self.transfer_roots_with_progress(roots, &ProgressRange::default())
+    }
+
+    /// Same, with the `Message_ProgressRange` of `IGESToBRep_Reader::TransferRoots`
+    /// (`IGESToBRep_Reader.cxx:376-427`): one `"Root"` scope over the root count,
+    /// one step per root handed to `TP.Transfer(ent, aRange)` (`cxx:400`).
+    pub(in crate::iges_read) fn transfer_roots_with_progress(
+        &mut self,
+        roots: &[usize],
+        the_progress: &ProgressRange,
+    ) -> Result<usize, String> {
         self.shapes.clear();
         let produced = {
             let model = self
@@ -50,8 +63,16 @@ impl XsControlReader {
                 .as_ref()
                 .ok_or_else(|| "IGES transfer has no model".to_string())?;
             let mut produced = Vec::new();
+            // `cxx:376`: `Message_ProgressScope PS(theProgress, "Root", nb)`.
+            let ps = ProgressScope::new(the_progress, Some("Root"), roots.len() as f64, false);
+            // `cxx:377`: `for (int i = 1; i <= nb && PS.More(); i++)`.
             for &root in roots {
-                if let Some(shape) = actor_transfer(model, root)? {
+                if !ps.more() {
+                    break;
+                }
+                // `cxx:379`: `Message_ProgressRange aRange = PS.Next()`.
+                let a_range = ps.next_step();
+                if let Some(shape) = actor_transfer(model, root, &a_range)? {
                     produced.push(shape);
                 }
             }

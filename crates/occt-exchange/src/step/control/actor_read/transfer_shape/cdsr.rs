@@ -9,6 +9,7 @@ pub(super) fn transfer_cdsr(
     cdsr: EntityId,
     tp: &TransientProcess,
     factors: &StepDataFactors,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     let (srr, pds) = cdsr_srr_and_pds(actor, tp, cdsr)?;
     let (rep1, rep2) = srr_rep12(actor, tp, srr).or_else(|| {
@@ -58,7 +59,9 @@ pub(super) fn transfer_cdsr(
     let iatrsf = actor.compute_srrwt(srr, tp, factors);
 
     let binder = if tp.find(rep).is_none() {
-        transfer_shape_representation(actor, rep, tp, factors, false)
+        // `cxx:1305`: `TransferEntity(rep, TP, theLocalFactors, isBound, false,
+        // theProgress)` — the CDSR arm opens no scope of its own.
+        transfer_shape_representation(actor, rep, tp, factors, false, the_progress)
     } else {
         tp.find(rep)
     };

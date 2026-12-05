@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_topo::builder::TopoBuilder;
 use occt_topo::shape::TopoShape;
 
@@ -135,13 +136,23 @@ impl Reader {
     }
 
     pub fn transfer_one_root(&mut self, num: i32) -> bool {
+        self.transfer_one_root_with_progress(num, &ProgressRange::default())
+    }
+
+    /// `TransferOneRoot(num, theProgress)` (`cxx:200-203`).
+    pub fn transfer_one_root_with_progress(&mut self, num: i32, the_progress: &ProgressRange) -> bool {
         let Some(ent) = self.root_for_transfer(num) else {
             return false;
         };
-        self.transfer_entity(ent)
+        self.transfer_entity_with_progress(ent, the_progress)
     }
 
     pub fn transfer_one(&mut self, num: i32) -> bool {
+        self.transfer_one_with_progress(num, &ProgressRange::default())
+    }
+
+    /// `TransferOne(num, theProgress)` (`cxx:207-210`).
+    pub fn transfer_one_with_progress(&mut self, num: i32, the_progress: &ProgressRange) -> bool {
         let Ok(sess) = self.session.lock() else {
             return false;
         };
@@ -149,11 +160,20 @@ impl Reader {
             return false;
         }
         drop(sess);
-        self.transfer_entity(num)
+        self.transfer_entity_with_progress(num, the_progress)
     }
 
     /// `TransferEntity` (`cxx:214-235`).
     pub fn transfer_entity(&mut self, start: EntityId) -> bool {
+        self.transfer_entity_with_progress(start, &ProgressRange::default())
+    }
+
+    /// `TransferEntity(theStart, theProgress)` (`cxx:214-235`).
+    pub fn transfer_entity_with_progress(
+        &mut self,
+        start: EntityId,
+        the_progress: &ProgressRange,
+    ) -> bool {
         if start <= 0 {
             return false;
         }
@@ -162,7 +182,7 @@ impl Reader {
         };
         let tr = sess.transfer_reader();
         tr.begin_transfer();
-        if tr.transfer_one(start, true) == 0 {
+        if tr.transfer_one_with_progress(start, true, the_progress) == 0 {
             return false;
         }
         let shape = tr.shape_result(start);
@@ -179,6 +199,15 @@ impl Reader {
 
     /// `TransferList` (`cxx:239-269`).
     pub fn transfer_list(&mut self, list: &[EntityId]) -> i32 {
+        self.transfer_list_with_progress(list, &ProgressRange::default())
+    }
+
+    /// `TransferList(theList, theProgress)` (`cxx:239-269`).
+    pub fn transfer_list_with_progress(
+        &mut self,
+        list: &[EntityId],
+        the_progress: &ProgressRange,
+    ) -> i32 {
         let Ok(sess) = self.session.lock() else {
             return 0;
         };
@@ -186,13 +215,20 @@ impl Reader {
         tr.begin_transfer();
         drop(sess);
         self.clear_shapes();
+        // `Message_ProgressScope aProgressScope(theProgress, nullptr, theList->Size())`
+        // (`cxx:253`).
+        let a_ps = ProgressScope::new(the_progress, None, list.len() as f64, false);
         let mut count = 0;
         for &start in list {
+            // `i <= theList->Size() && aProgressScope.More()` (`cxx:254`).
+            if !a_ps.more() {
+                break;
+            }
             let Ok(sess) = self.session.lock() else {
                 break;
             };
             let tr = sess.transfer_reader();
-            if tr.transfer_one(start, true) == 0 {
+            if tr.transfer_one_with_progress(start, true, &a_ps.next_step()) == 0 {
                 continue;
             }
             if let Some(sh) = tr.shape_result(start) {
@@ -205,6 +241,11 @@ impl Reader {
 
     /// `TransferRoots` (`cxx:273-298`).
     pub fn transfer_roots(&mut self) -> i32 {
+        self.transfer_roots_with_progress(&ProgressRange::default())
+    }
+
+    /// `TransferRoots(theProgress)` (`cxx:273-298`).
+    pub fn transfer_roots_with_progress(&mut self, the_progress: &ProgressRange) -> i32 {
         self.nb_roots_for_transfer();
         let roots = self.roots.clone();
         let Ok(sess) = self.session.lock() else {
@@ -214,13 +255,20 @@ impl Reader {
         tr.begin_transfer();
         drop(sess);
         self.clear_shapes();
+        // `Message_ProgressScope aProgressScope(theProgress, "Root", theroots.Size())`
+        // (`cxx:282`).
+        let a_ps = ProgressScope::new(the_progress, Some("Root"), roots.len() as f64, false);
         let mut count = 0;
         for start in roots {
+            // `i <= theroots.Size() && aProgressScope.More()` (`cxx:283`).
+            if !a_ps.more() {
+                break;
+            }
             let Ok(sess) = self.session.lock() else {
                 break;
             };
             let tr = sess.transfer_reader();
-            if tr.transfer_one(start, true) == 0 {
+            if tr.transfer_one_with_progress(start, true, &a_ps.next_step()) == 0 {
                 continue;
             }
             if let Some(sh) = tr.shape_result(start) {

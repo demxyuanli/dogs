@@ -6,10 +6,12 @@
 //! passes through the degenerated vertex. Intersection tolerance is the
 //! surface U/V resolution of the vertex tolerance (not a constant).
 
+use occt_core::intres2d::IntRes2dDomain;
 use occt_core::precision::PCONFUSION;
 use occt_geom::Surface;
 use occt_geom2d::curve::Curve2d;
-use occt_geom2d::geom2d_api::{intersect_curves, project_point_on_curve_2d as project_point_on_curve};
+use occt_geom2d::geom2d_api::project_point_on_curve_2d as project_point_on_curve;
+use occt_geom2d::geom2d_int::Geom2dIntGInter;
 
 use crate::abs::{Orientation, ShapeType};
 use crate::algo_tools::AlgoTools;
@@ -36,20 +38,12 @@ fn surface_uv_resolution(s: &dyn Surface, u: f64, v: f64, res: f64) -> (f64, f64
 }
 
 fn curve2d_is_line(c: &dyn Curve2d) -> bool {
-    let (a, b) = (c.first_parameter(), c.last_parameter());
-    if !a.is_finite() || !b.is_finite() || (b - a).abs() <= 1e-15 {
-        return false;
-    }
-    let p0 = c.d0(a);
-    let p1 = c.d0(0.5 * (a + b));
-    let p2 = c.d0(b);
-    let vx1 = p1.x() - p0.x();
-    let vy1 = p1.y() - p0.y();
-    let vx2 = p2.x() - p0.x();
-    let vy2 = p2.y() - p0.y();
-    let cross = (vx1 * vy2 - vy1 * vx2).abs();
-    let scale = (vx1 * vx1 + vy1 * vy1).sqrt() * (vx2 * vx2 + vy2 * vy2).sqrt();
-    cross < 1e-6 * scale.max(1e-12)
+    // `BOPAlgo_PaveFiller_8.cxx:294` tests the class, not the shape:
+    // `occ::down_cast<Geom2d_Line>(aC2D)`. `Geom2dInt_Geom2dCurveTool::GetType`
+    // (`geom2d_int/curve_tool.rs`) is the same predicate on `gp_Lin2d`, so the
+    // line arm loads the adaptor over the line's own (infinite) range.
+    occt_geom2d::geom2d_int::geom2d_curve_type(c)
+        == occt_geom2d::geom2d_int::GeomAbsCurveType2d::Line
 }
 
 /// `BOPAlgo_PaveFiller::FindPaveBlocks`.
@@ -130,12 +124,16 @@ pub fn de_fill_paves<F: PaveFillerLike>(
     let b_u_dir = (p1.y() - p2.y()).abs() < PCONFUSION;
     let tol_cmp = PCONFUSION.max(if b_u_dir { u_res } else { v_res });
     let mut pave = BopdsPave::new(n_vd, 0.0);
+    // `aGAC1.Load(aC2DDE, aTD1, aTD2)` (`cxx:270-271`): the adaptor of the
+    // degenerated edge spans its own pcurve range, and `ComputeDomain`
+    // (`IntCurve_IntCurveCurveGen.gxx:120-177`) runs off it once per pair.
+    let d_de =
+        Geom2dIntGInter::domain_over_range(c2d_de.as_ref(), td1, td2, tol_int);
     for pb in lpb_out {
-        let n_e = if pb.edge() != 0 {
-            pb.edge()
-        } else {
-            pb.original_edge()
-        };
+        // `int nE = aPB->Edge(); if (nE < 0) continue;` (`cxx:277-280`). The
+        // port's `edge_index` uses `0` for the unset sentinel, and it never
+        // substitutes the original edge: a block without an edge is skipped.
+        let n_e = pb.edge();
         if n_e == 0 || n_e >= f.ds().nb_shapes() {
             continue;
         }
@@ -146,14 +144,29 @@ pub fn de_fill_paves<F: PaveFillerLike>(
         let Ok(c2d) = boptools_2d::make_2d(&e, &df) else {
             continue;
         };
-        let hits = if curve2d_is_line(c2d.as_ref()) {
-            intersect_curves(c2d_de.as_ref(), c2d.as_ref(), tol_int)
+        // `cxx:292-301`: a `Geom2d_Line` loads the adaptor over the line's own
+        // range (`Load(aC2D)`, infinite), every other curve over the pcurve's
+        // stored range (`Load(aC2D, aT1, aT2)`).
+        let (t1, t2) = BRepTool::edge_parameters(&e);
+        let d2 = if curve2d_is_line(c2d.as_ref()) {
+            IntRes2dDomain::new()
         } else {
-            let (t1, t2) = BRepTool::edge_parameters(&e);
-            let _ = (t1, t2);
-            intersect_curves(c2d_de.as_ref(), c2d.as_ref(), tol_int)
+            Geom2dIntGInter::domain_over_range(c2d.as_ref(), t1, t2, tol_int)
         };
-        if hits.is_empty() {
+        // `Geom2dInt_GInter aGInter(aGAC1, aGAC2, aTolInt, aTolInt)`
+        // (`cxx:303-304`).
+        let mut ginter = Geom2dIntGInter::new();
+        ginter.perform(c2d_de.as_ref(), &d_de, c2d.as_ref(), &d2, tol_int, tol_int);
+        if ginter.is_done() && ginter.nb_points() > 0 {
+            // `cxx:307-313`: `for (int i = 1; i <= aGInter.NbPoints(); ++i)`, and
+            // `IntRes2d_Intersection::Point(int)` is 1-based (`Intersection.lxx:58-65`).
+            for i in 1..=ginter.nb_points() {
+                pave.set_parameter(ginter.point(i).param_on_first());
+                add_split_point(pbd, pave, tol_cmp);
+            }
+        } else {
+            // `cxx:315-329`: project the extremity of the passing edge that
+            // belongs to the degenerated edge's vertex.
             let t = if n_vd == pb.pave1().index() {
                 pb.pave1().parameter()
             } else {
@@ -162,11 +175,6 @@ pub fn de_fill_paves<F: PaveFillerLike>(
             let p2d = c2d.d0(t);
             if let Some(proj) = project_point_on_curve(c2d_de.as_ref(), &p2d, tol_int) {
                 pave.set_parameter(proj.parameter);
-                add_split_point(pbd, pave, tol_cmp);
-            }
-        } else {
-            for hit in hits {
-                pave.set_parameter(hit.u1);
                 add_split_point(pbd, pave, tol_cmp);
             }
         }

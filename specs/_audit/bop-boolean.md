@@ -253,6 +253,188 @@ growth/hole 用 `FClass2d::is_hole`（`bop_builder_face_perform.rs:318`（R2 `57
 - 门禁（2026-10-15）：`--lib` 1251/0、`step_obj_gates` 4/4、`export_data_obj` 15/15 且 15 个模型
   顶点/面数与包围盒逐位一致；`cargo check` 五 crate 0 error（`occt-topo` 警告 375 → 373）。
 
+### 20. `make_blocks_full` 用 `BOPDS_DS::UpdateCommonBlock` 注册新建 common block（✅ 2026-12-05 已修）
+
+- 判定：**控制流错配（已修）**
+- 证据（修复前）：`pave_blocks/make_blocks.rs:172-175`
+  `for cb in groups { f.ds_mut().update_common_block_with_fuzzy(&cb, fuzzy_value); }`。
+  该函数是 `BOPDS_DS::UpdateCommonBlock`（`BOPDS_DS.cxx:557-653`）的移植，只负责把**已注册**
+  common block 的成员 pave block 重新切分、并把切分出的块重新 `SetCommonBlock`；入口第一条就是
+  `if (!aPaveBlocksOfCommonBlock.First()->IsToUpdate()) return;`（`cxx:563`）。
+  `make_blocks_full` 交进来的分组块是**新分组**：不带 extra pave、未标 `is_to_update`，于是
+  逐个被该守卫早退，`common_blocks` 始终为空。
+- 引入时间：commit `dbd56433`（"Port HLR wireframe pipeline and align BOP edge sharing with
+  OCCT"）把原来的 `self.common_blocks.push(cb.clone())` 换成忠实的 `UpdateCommonBlock` 移植，
+  没有同时补上注册入口。
+- OCCT 对应：分组注册走的是另一条路 —— `BOPAlgo_Tools::PerformCommonBlocks`
+  （`BOPAlgo_Tools.cxx:215-241`）：把收集到的 pave blocks 组成一个 `BOPDS_CommonBlock`，再对每个
+  成员调 `pDS->SetCommonBlock(aPB, aCB)`；`BOPDS_DS::SetCommonBlock`（`cxx:691-695`）只是
+  `myMapPBCB.Bind`。`BOPDS_DS` 本身**没有** common-block 列表容器（`myCommonBlocks` 在 OCCT 中
+  不存在）；端口用 `Vec<BopdsCommonBlock>` 顶替 `myMapPBCB`，因此"绑定"等价于把 CB 记入该 Vec。
+- 影响：6 个既有单测失败 —— `bopds::tests::common_block_updates_and_pool_grows`、
+  `bopds::tests::release_pave_blocks_keeps_common_block_members`、
+  `pave_blocks::tests::make_blocks_full_groups_{by_shared_bound_vertices,parallel_edges_with_same_range,three_edges_sharing_interval,records_two_intervals_on_same_edge}`。
+  `make_blocks_full` 当前**无 live 调用点**（仅本模块单测），故不影响导出/布尔基线。
+- **处置：✅ 已修（2026-12-05）**：
+  - `make_blocks.rs` 的分组注册改为 `f.ds_mut().set_common_block(pb, cb.clone())` 逐成员绑定
+    （= `PerformCommonBlocks` + `SetCommonBlock`），并在函数文档里写明为何**不能**改走
+    `update_common_block`。
+  - `bopds.rs::update_common_block_with_fuzzy` 补上 `cxx:649-652` 的替换语义：切分重建后先
+    `retain` 掉含旧成员的注册项，再推入重建出的子 common block（OCCT 靠按句柄的 map 覆盖，
+    内容寻址的 Vec 必须显式删除）。
+  - 两个编码了旧行为的单测改为走忠实路径：`common_block_updates_and_pool_grows` →
+    `common_block_registration_binds_pave_blocks`（构造真实 pave block 后 `set_common_block`，
+    断言 `is_common_block` / `common_block` 回读，删掉 OCCT 里不存在的"懒分配 pave-block 槽"
+    断言）；`release_pave_blocks_keeps_common_block_members` 改为绑定真实 block 后再
+    `release_pave_blocks`（对应 `BOPDS_DS.cxx:1523` 的 `if (IsCommonBlock(aPaveBlock)) continue;`）。
+  - 门禁：`occt-topo --lib` **972 passed / 0 failed**（修前 966 / 6）；`step_obj_gates` **4/4**；
+    `fuse_box_cylinder_is_closed_solid` **1/1**；`export_data_obj` 15/15、15 个模型顶点/面数与
+    `data/occ-*.obj` 逐一相等（`linkrods` 3494/5078）。
+
+### 21. `bopds::add_face_to_common_block`：无调用方的非忠实 `FillMap`+`PerformCommonBlocks` 复刻（✅ 2026-12-05 已删）
+
+- 判定：**自创复刻（死代码，已删）**
+- 证据（删除前）：`bopds.rs:668` `pub fn add_face_to_common_block(&mut self, n_e, t1, t2, n_f)`，
+  在全仓 **无任何调用方**（`rg add_face_to_common_block` 仅命中定义本身）。它按
+  `contains_index(n_e) && contains_range(t1, t2, 1e-7)` 找 CB、找不到就新建一个只带
+  `indices + ranges + faces` 的 CB，与 OCCT 有两处实质差异：`PerformCommonBlocks`
+  （`BOPAlgo_Tools.cxx:212`）新建 CB 时先 `aCB->AddPaveBlock(aPB)`（块列入 `myPaveBlocks`，
+  后续 `PaveBlock1()` / `ComputeToleranceOfCB` 都依赖它），且 `cxx:240-242` 在
+  `SetCommonBlock` 后必算 `ComputeToleranceOfCB` 并 `SetTolerance`。
+- **live 路径已由另一处忠实移植承担**，无需该函数：
+  - `bopalgo_tools.rs:42` `fill_map_pb_face` ↔ `BOPAlgo_Tools::FillMap(aPB, nF, …)`
+    （`cxx:91-104`）；
+  - `bopalgo_tools.rs:151` `perform_common_blocks_faces` ↔ `BOPAlgo_Tools::PerformCommonBlocks`
+    的 face-list 重载（`cxx:191-243`）：逐条目 `IsCommonBlock` → 复用或
+    `new BOPDS_CommonBlock + AddPaveBlock`，`aNewFaces` 去重后 `AppendFaces`，`SetCommonBlock`，
+    最后 `ComputeToleranceOfCB` + `SetTolerance`（`cxx:240-242`）。
+  - 调用点：`pave_ef_perform.rs:389`、`pave_force_ef.rs:353`（对应 `BOPAlgo_PaveFiller_5.cxx:437`
+    / `:564` 的 `FillMap` + `:576` 的 `PerformCommonBlocks`）。
+- 影响：无运行影响（死代码）；风险是日后被接线回主路径时静默产出没有 pave-block 列表、
+  `PaveBlock1()` 为 `None`、tolerance 恒为 0 的 CB。
+- **处置：✅ 已删（2026-12-05）**。`bopds.rs` 的 `add_face_to_common_block` 整体移除。
+  门禁：`occt-topo --lib` **972 passed / 0 failed**；`step_obj_gates` **4/4**；
+  `export_data_obj` 15/15 顶点/面数与 `data/occ-*.obj` 基线一致（`linkrods` 3494/5078）。
+- **留存的已知偏离（未改）**：OCCT 的 `aMPBLI` / `myMapPBCB` 以 **pave-block 句柄**为键，
+  端口用内容寻址 —— `PbKey = (edge, first.to_bits(), last.to_bits())`
+  （`pave_ff_exist.rs:31-35`），同边同参数的两个不同块对象会折叠为一个 map 条目；
+  `myMapPBCB` 也被 `Vec<BopdsCommonBlock>` 顶替（OCCT 无 `myCommonBlocks` 列表容器）。
+
+### 22. `pave_de::de_fill_paves`：`FillPaves` 的线/非线分支配错、交集引擎走 extrema、`Edge()` 回退到 `OriginalEdge()`（✅ 2026-12-05 已修）
+
+- 判定：**自创替代 + 控制流错配（已修）**
+- 证据（修复前）：`crates/occt-topo/src/pave_de.rs` 的 `de_fill_paves`
+  - `:134-138` `let n_e = if pb.edge() != 0 { pb.edge() } else { pb.original_edge() };`。
+    OCCT 是 `int nE = aPB->Edge(); if (nE < 0) continue;`（`BOPAlgo_PaveFiller_8.cxx:277-280`）——
+    `BOPDS_PaveBlock::myEdge` 由构造函数置 `-1`（`BOPDS_PaveBlock.cxx:31`），只有
+    `MakeSplitEdge`（`_8.cxx:205`）与退化边臂（`:122`）才 `SetEdge`，**从不**回退到
+    `OriginalEdge()`。端口把"无 edge"的块也拿去求交。
+  - `:149-155` 的 `if curve2d_is_line(c2d) { intersect_curves(...) } else { let (t1,t2) = edge_parameters(&e); let _ = (t1,t2); intersect_curves(...) }`：
+    两个分支送入完全相同的参数，`t1/t2` 被显式丢弃。OCCT 的两臂是
+    `aGAC2.Load(aC2D)`（`Geom2d_Line` 按线自身无界范围装载）与 `aGAC2.Load(aC2D, aT1, aT2)`
+    （其余按 pcurve 存储范围装载）（`_8.cxx:292-301`），随后
+    `Geom2dInt_GInter aGInter(aGAC1, aGAC2, aTolInt, aTolInt)`（`:303-304`）。
+  - `curve2d_is_line`（`:38-54`）用 3 点叉积 `cross < 1e-6 * scale` 做**几何**判线；
+    OCCT 是 `occ::down_cast<Geom2d_Line>(aC2D)`（`:294`）的**类型**判定。
+  - 交集引擎用 `geom2d_api::intersect_curves`（`Extrema_ExtCC2d` + 距离阈值过滤），
+    而本处 OCCT 走忠实件 `Geom2dInt_GInter`；`FillPaves` 只读 `Point(i).ParamOnFirst()`
+    并在 `IsDone() && NbPoints()` 为假时转投影（`_8.cxx:305-329`），端口原写法把
+    "未完成"与"无交点"混为同一个空 `Vec`。
+- 是否在 live 路径：**是**。`de_fill_paves` ← `BOPAlgo_PaveFiller::ProcessDE`（`_8.cxx:98`）
+  → 退化边在面内的拆分点，直接决定布尔结果的 pave/边切分。
+- OCCT 对应：`BOPAlgo_PaveFiller_8.cxx:224-331`（`FillPaves`）。
+- 修法（同分支）：
+  - `n_e` 改 `pb.edge()`，`0`（端口的"未设"哨兵）即 `continue`，删除 `original_edge()` 回退；
+  - 退化边 adaptor 的域按 `domain_over_range(c2d_de, td1, td2, tol_int)` 每函数算一次
+    （`aGAC1.Load(aC2DDE, aTD1, aTD2)` 在循环外，`ComputeDomain` 是纯函数）；
+  - 线臂用无界 `IntRes2dDomain::new()`，非线臂用 `domain_over_range(c2d, t1, t2, tol_int)`
+    （`t1/t2` 取自原先被丢弃的 `BRepTool::edge_parameters`）；
+  - 交集改 `Geom2dIntGInter::perform(c1, d1, c2, d2, tol_int, tol_int)`，
+    `is_done() && nb_points() > 0` 才走 `ParamOnFirst()` 循环，否则走投影臂；
+  - `curve2d_is_line` 改 `geom2d_int::geom2d_curve_type(c) == GeomAbsCurveType2d::Line`
+    （即 `Geom2dInt_Geom2dCurveTool::GetType` 的 `gp_Lin2d` 判定）。
+- 门禁（2026-12-05）：`cargo check -p occt-topo --lib` **0 error**；`occt-topo --lib`
+  **972 passed / 0 failed**；`fuse_box_cylinder_is_closed_solid` **1/1**；`pave_filler_gates`
+  **5/5**；`step_obj_gates` **4/4**（162.68s）；`export_data_obj` 15/15，且 stashed 前后
+  15 个模型的 `v=/f=` 行**逐字相同**（`Cone` 195/301、`Cylinder` 146/140、`Sphere` 642/1244、
+  `Torus` 1369/2592、`Shape` 6150/11372、`linkrods` 3494/5078、`screw` 600/790，
+  与 HEAD 基线一致；`screw` 的 `601/792` 是 `mesh-exchange.md` 冻结表里的更早期口径读数）。
+- **诚实边界**：15 个导出模型里退化边的 pcurve 没有 `Geom2d_Line` 命中，故线/非线两臂的
+  差异在这批实例上不可观测；门禁只证明无回归，不证明该臂本身。
+- 收尾（2026-12-05，同轮）：`crates/occt-topo/src/pave_blocks/split_edges.rs` 里还有一份**同名的
+  旧 `ProcessDE` 副本**（`find_pave_blocks` / `fill_paves` / `add_split_point` /
+  `make_split_edge_de` / `make_degenerate_split_edge` / `process_de`，仍走 `geom2d_api::intersect_curves`
+  且无 `Geom2dInt_GInter`），全仓无调用方（"live" 入口是 `pave_de::de_process` ←
+  `pave_filler/filler.rs:501`）。已**整块删除**，`pave_blocks/mod.rs` 表头指向 `crate::pave_de`；
+  随之无用的 prelude 重导出 `intersect_curves`/`project_point_on_curve`/`TopoBuilder`/`GpPnt`
+  （`GpPnt` 改在测试模块内引入）一并清除。门禁复跑：`occt-topo --lib` **972/0**、
+  `pave_filler_gates` **5/5**、`step_obj_gates` **4/4**（129.13s），`cargo check --workspace
+  --all-targets` 0 error。
+
+### 23. `wire_splitter_block::refine_angle_2d`：`RefineAngle2D` 的 `IntRes2d_Domain` 缺失、交集走 `Extrema`、手工参数过滤（✅ 2026-12-05 已修）
+
+- 判定：**自创替代（已修）**
+- 证据（修复前）：`crates/occt-topo/src/wire_splitter_block/refine.rs` 的 `refine_angle_2d`
+  - 调用 `occt_geom2d::geom2d_api::intersect_curves(c, &line, tol_int)`，即当时的
+    `Extrema_ExtCC2d` + `distance <= tol` 过滤路线；OCCT 本体是
+    `Geom2dInt_GInter aGInter; aGInter.Perform(aGAC1, aDomain1, aGAC2, aDomain2, aTolInt, aTolInt)`
+    （`BOPAlgo_WireSplitter_1.cxx:1080`）。
+  - OCCT 的 `aDomain1.SetValues(aP1, aT1, aTolInt, aP2, aT2, aTolInt)`（`cxx:1067-1068`）——
+    首个端点的容差是 **`aTolInt`(1e-10)**，不是 pcurve 的 `aTol`；`aDomain2` 是默认构造的
+    `IntRes2d_Domain`（无界，`cxx:1050` 的未初始化域），对应 `aGAC2.Load(aLi)`（`cxx:1078`）
+    把直线按自身无界范围装载。端口两侧都没传域，改用事后 `if p.u1 < t1 - tol_int || p.u1 > t2 + tol_int`
+    手工裁参数——OCCT 里没有这段。
+  - 循环 `for (j = 1; j <= aNbP; ++j)`（`cxx:1089`）是 1-based；端口用 0-based。
+- 是否在 live 路径：**是**。`refine_angle_2d` ← `refine_angles` ← `BOPAlgo_WireSplitter::SplitBlock`，
+  决定不规则 connexity block 的走边角度。
+- OCCT 对应：`BOPAlgo_WireSplitter_1.cxx:1033-1125`（`RefineAngle2D`）。
+- 修法（同分支）：
+  - `domain1 = IntRes2dDomain::bounded(&c.d0(t1), t1, tol_int, &c.d0(t2), t2, tol_int)`，
+    `domain2 = IntRes2dDomain::new()`（无界），`Geom2dIntGInter::perform(c, &domain1, &line,
+    &domain2, tol_int, tol_int)`；`!is_done()` 即 `continue`（`cxx:1081-1084`）；
+  - 删除手工 `[t1, t2]` 参数过滤与 `max_dt` 之外的自创条件，只保留 `cxx:1094-1099` 的
+    `aT2j > aT2max && |aT1j - aTV| < MaxDT`；
+  - `Point(j)` 改 1-based（`cxx:1089-1090`）。
+- 门禁（2026-12-05）：`occt-topo --lib` **972/0**；`pave_filler_gates` **5/5**；
+  `step_obj_gates` **4/4**（86.99s）；`export_data_obj` 15/15，`v=/f=` 与 HEAD 基线逐字相同。
+
+### 24. `geom2d_api::intersect_curves` 与 `curve_ops::curve2d_intersections`：线/线快捷 + extrema 交点伪装（✅ 2026-12-05 已修）
+
+- 判定：**自创替代（已修）**
+- 证据（修复前）：
+  - `crates/occt-geom2d/src/geom2d_api.rs` 的 `intersect_curves`：两侧都是"几何直线"
+    （`curve_as_line` 用 `d2(0)` 范数 < 1e-20 判定，即**自创的几何判据**）时走
+    `intersect_line_line`，否则回落 `curve2d_intersections`。OCCT 的
+    `Geom2dAPI_InterCurveCurve::Init`（`Geom2dAPI_InterCurveCurve.cxx:54-69`）只有一步：
+    `Geom2dInt_GInter(Geom2dAdaptor_Curve(C1), Geom2dAdaptor_Curve(C2), Tol, Tol)`。
+  - `crates/occt-geom2d/src/curve_ops.rs` 的 `curve2d_intersections` 把
+    `Extrema_ExtCC2d` 的极值对当交点（`distance <= tol` + 中点 + `max(tol,1e-6)` 去重）。
+    OCCT 的 `Extrema_ExtCC2d` 只返回极值，从不比较距离与容差；"intersection = 零距离极值"
+    这条规则在 OCCT 里不存在。
+- 是否在 live 路径：`intersect_curves` **是**——`IntPatch_Intersection::FUN_PL_Intersection`
+  （`intpatch_pl_intersection.rs:362`，对应 `IntPatch_Intersection.cxx:877` 的
+  `Geom2dAPI_InterCurveCurve ICC(C1Prj2d, C2Prj2d, 1.0e-7)`）；`curve2d_intersections`
+  修完后**无生产调用方**。
+- 修法（同分支）：
+  - `intersect_curves` 改为 `Geom2dIntGInter::perform_curves(a, b, tol, tol)`（`ComputeDomain`
+    取曲线自身 `FirstParameter/LastParameter`，对应 `Geom2dAdaptor_Curve` 的范围），
+    `!is_done()` 返回空（`cxx:87-95` 的 `NbPoints()`），再按 1-based `Point(i)` 取
+    `ParamOnFirst`/`ParamOnSecond`/`Value`；删除 `curve_as_line`/`param_on_line` 两个自创助手。
+  - `curve2d_intersections` 及其助手 `push_intersection2d` / `Analytic2d` / `analytic_kind2d` /
+    `conic_of2d` / `param_on_curve2d` / `analytic_intersections2d` **整块删除**（无 OCCT 对应件、
+    无调用方）；`ExtremaExtCC2d` 保留给它的真实调用方。
+  - `geom2d_api::intersect_circle_line` / `intersect_circle_circle` 改走
+    `IntAna2d_AnaIntersection::perform_lin_circ` / `perform_circ_circ`
+    （`IntAna2d_AnaIntersection_3.cxx:27-107` / `_2.cxx:23-211`），删除手写的
+    `|w+t·d|²=r²` 与根轴公式及硬编码 `1e-12`/`1e-15` 阈值。
+  - **同时修掉一处 0-based 越界**：`IntRes2d_Intersection::Point(n)` 是 1-based
+    （`Intersection.lxx:58-65`），`pave_de.rs` 与 `Geom2dIntGInter::point` 的调用方必须从 1 起。
+    `pave_de.rs:157-166` 原来写 `for i in 0..nb_points()`，遇到任何真实交点都会整型下溢；
+    该批实例交点数为 0 故一直未暴露。
+- 门禁（2026-12-05）：`cargo check --workspace --all-targets` 0 error；`occt-geom2d`
+  全部 **72/72**；`occt-topo --lib` **972/0**；`pave_filler_gates` **5/5**；
+  `step_obj_gates` **4/4**（86.99s）；`export_data_obj` 15/15 与基线逐字相同。
+
 ## 抽样核实为忠实的区域（无自创判据）
 
 - `bop_tools_set.rs:107-123`（退化边跳过、INTERNAL 存两次）与 `bop_same_domain_faces.rs:279-304`

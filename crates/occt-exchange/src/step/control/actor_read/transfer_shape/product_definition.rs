@@ -7,6 +7,7 @@ pub(super) fn transfer_product_definition(
     tp: &TransientProcess,
     factors: &StepDataFactors,
     use_trsf: bool,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     let graph = tp.graph()?;
     let mut list_sdr: Vec<EntityId> = Vec::new();
@@ -55,14 +56,30 @@ pub(super) fn transfer_product_definition(
         return None;
     }
 
+    // `cxx:710`: `Message_ProgressScope PS(theProgress, "Part", nbEnt)` with
+    // `nbEnt = listSDR->Length() + listNAUO->Length()` (`cxx:705`).
+    let ps = occt_core::message::ProgressScope::new(
+        the_progress,
+        Some("Part"),
+        (list_sdr.len() + list_nauo.len()) as f64,
+        false,
+    );
+
     let bld = TopoBuilder::new();
     let mut compound = bld.make_compound_of(&[]).0;
     let mut result1: Option<TopoShape> = None;
     let mut nb_components = 0i32;
 
+    // `cxx:715`: `for (nbNauo = 1; nbNauo <= listNAUO->Length() && PS.More(); nbNauo++)`.
     for nauo in &list_nauo {
+        if !ps.more() {
+            break;
+        }
+        // `cxx:728`: `Message_ProgressRange aRange = PS.Next()`.
+        let a_range = ps.next_step();
         let binder = if tp.find(*nauo).is_none() {
-            transfer_nauo(actor, *nauo, tp, factors)
+            // `cxx:730`: `TransferEntity(NAUO, TP, theLocalFactors, aRange)`.
+            transfer_nauo(actor, *nauo, tp, factors, &a_range)
         } else {
             tp.find(*nauo)
         };
@@ -76,14 +93,23 @@ pub(super) fn transfer_product_definition(
     let read_srr = Static::cval("read.step.shape.relationship").eq_ignore_ascii_case("ON")
         || Static::ival("read.step.shape.relationship") != 0;
 
+    // `cxx:761`: `for (i = 1; i <= listSDR->Length() && PS.More(); i++)`.
     for (i, sdr) in list_sdr.iter().enumerate() {
+        if !ps.more() {
+            break;
+        }
         let rep = used_representation(actor, tp, *sdr);
         let Some(rep) = rep else {
             continue;
         };
+        // `cxx:772`: `Message_ProgressScope aPS1(PS.Next(), nullptr, 2)`.
+        let a_ps1 =
+            occt_core::message::ProgressScope::new(&ps.next_step(), None, 2.0, false);
         let use_this_trsf = use_trsf && i < nb_not_aspect;
         let binder = if tp.find(rep).is_none() {
-            transfer_shape_representation(actor, rep, tp, factors, use_this_trsf)
+            // `cxx:784`: `TransferEntity(rep, TP, theLocalFactors, isBound,
+            // useTrsf, aPS1.Next())`.
+            transfer_shape_representation(actor, rep, tp, factors, use_this_trsf, &a_ps1.next_step())
         } else {
             tp.find(rep)
         };
@@ -98,9 +124,17 @@ pub(super) fn transfer_product_definition(
             bld.add(&mut compound, &sh);
         }
         if read_srr && i < nb_not_aspect {
-            if let Some(new_r) =
-                transfer_related_srr(actor, tp, rep, use_this_trsf, factors, &mut compound)
-            {
+            // `cxx:828`: `TransferRelatedSRR(TP, rep, useTrsf,
+            // readConstructiveGeomRR, theLocalFactors, Cund, aPS1)`.
+            if let Some(new_r) = transfer_related_srr(
+                actor,
+                tp,
+                rep,
+                use_this_trsf,
+                factors,
+                &mut compound,
+                &a_ps1,
+            ) {
                 result1 = Some(new_r);
             }
         }

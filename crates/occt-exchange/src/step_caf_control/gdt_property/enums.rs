@@ -2,9 +2,22 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DimensionType {
+    /// `XCAFDimTolObjects_DimensionType_Location_None` (discriminant 0).
     #[default]
     LocationNone,
-    CommonLabel,
+    LocationCurvedDistance,
+    LocationLinearDistance,
+    LocationLinearDistanceFromCenterToOuter,
+    LocationLinearDistanceFromCenterToInner,
+    LocationLinearDistanceFromOuterToCenter,
+    LocationLinearDistanceFromOuterToOuter,
+    LocationLinearDistanceFromOuterToInner,
+    LocationLinearDistanceFromInnerToCenter,
+    LocationLinearDistanceFromInnerToOuter,
+    LocationLinearDistanceFromInnerToInner,
+    LocationAngular,
+    LocationOriented,
+    LocationWithPath,
     SizeCurveLength,
     SizeDiameter,
     SizeSphericalDiameter,
@@ -19,16 +32,38 @@ pub enum DimensionType {
     SizeToroidalHighMajorRadius,
     SizeToroidalLowMajorRadius,
     SizeThickness,
-    LocationCurvedDistance,
-    LocationLinearDistance,
-    LocationLinearDistanceFromCenterToOuter,
-    LocationLinearDistanceFromCenterToInner,
-    LocationLinearDistanceFromOuterToCenter,
-    LocationLinearDistanceFromOuterToOuter,
-    LocationLinearDistanceFromOuterToInner,
-    LocationLinearDistanceFromInnerToCenter,
-    LocationLinearDistanceFromInnerToOuter,
-    LocationLinearDistanceFromInnerToInner,
+    SizeAngular,
+    SizeWithPath,
+    CommonLabel,
+    DimensionPresentation,
+}
+
+/// `XCAFDimTolObjects_AngularQualifier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AngularQualifier {
+    #[default]
+    None,
+    Small,
+    Large,
+    Equal,
+}
+
+/// `XCAFDimTolObjects_DimensionQualifier` discriminants (OCCT enum order:
+/// `None`, `Min`, `Max`, `Avg`).
+pub mod dimension_qualifier_code {
+    pub const NONE: i32 = 0;
+    pub const MIN: i32 = 1;
+    pub const MAX: i32 = 2;
+    pub const AVG: i32 = 3;
+}
+
+/// `XCAFDimTolObjects_AngularQualifier` discriminants (OCCT enum order:
+/// `None`, `Small`, `Large`, `Equal`).
+pub mod angular_qualifier_code {
+    pub const NONE: i32 = 0;
+    pub const SMALL: i32 = 1;
+    pub const LARGE: i32 = 2;
+    pub const EQUAL: i32 = 3;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,6 +91,25 @@ pub enum GeomToleranceTypeValue {
     None,
     Diameter,
     SphericalDiameter,
+}
+
+/// `XCAFDimTolObjects_GeomToleranceZoneModif` (OCCT enum order:
+/// None, Projected, Runout, NonUniform).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GeomToleranceZoneModif {
+    #[default]
+    None,
+    Projected,
+    Runout,
+    NonUniform,
+}
+
+/// `XCAFDimTolObjects_GeomToleranceZoneModif` discriminants.
+pub mod zone_modif_code {
+    pub const NONE: i32 = 0;
+    pub const PROJECTED: i32 = 1;
+    pub const RUNOUT: i32 = 2;
+    pub const NON_UNIFORM: i32 = 3;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

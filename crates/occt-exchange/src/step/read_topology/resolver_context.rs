@@ -23,6 +23,7 @@ impl<'a> Resolver<'a> {
             vertex_bind: RefCell::new(HashMap::new()),
             poly_tool: RefCell::new(crate::step::step_to_topo_ds::Tool::new()),
             nm_tool: RefCell::new(crate::step::step_to_topo_ds::NmTool::new()),
+            progress: RefCell::new(occt_core::message::ProgressRange::default()),
             point_cache: RefCell::new(HashMap::new()),
             dir_cache: RefCell::new(HashMap::new()),
             axis_cache: RefCell::new(HashMap::new()),
@@ -48,6 +49,28 @@ impl<'a> Resolver<'a> {
 
     pub(in crate::step) fn warn(&self, msg: String) {
         self.warnings.borrow_mut().push(msg);
+    }
+
+    /// Replace the range the next read-side translator consumes - the port's
+    /// equivalent of handing `theProgress` (or a parent scope's `Next()`) to
+    /// `StepToTopoDS_Translate{Shell,Solid}::Init` / `Builder::Init`.
+    pub(in crate::step) fn set_progress(&self, range: occt_core::message::ProgressRange) {
+        *self.progress.borrow_mut() = range;
+    }
+
+    /// Open a `Message_ProgressScope` over the current range.
+    ///
+    /// The scope is returned detached from the `RefCell` borrow, so nested
+    /// resolves can still [`Self::set_progress`] a sub-range while the parent
+    /// scope is alive - exactly the parent-then-child structure of the `.cxx`
+    /// (`StepToTopoDS_Builder.cxx:355` `aPS(aPSRoot.Next(), ...)`).
+    pub(in crate::step) fn progress_scope(
+        &self,
+        the_name: Option<&str>,
+        the_max: f64,
+    ) -> occt_core::message::ProgressScope {
+        let range = self.progress.borrow();
+        occt_core::message::ProgressScope::new(&range, the_name, the_max, false)
     }
 
     /// Effective length factor (`units_override` or file-wide).

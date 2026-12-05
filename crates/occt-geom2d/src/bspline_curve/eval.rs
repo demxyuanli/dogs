@@ -91,6 +91,57 @@ impl Curve2d for Geom2dBSplineCurve {
         )
     }
 
+    /// `Geom2d_BSplineCurve::EvalD3` (`Geom2d_BSplineCurve_1.cxx:266-297`):
+    /// `PeriodicNormalization` + `BSplCLib::LocateParameter` (with the span
+    /// step-back on a parameter below the located knot, `cxx:279-282`) then
+    /// `BSplCLib::D3` over `myKnots` / `&myMults`. Poles are lifted to `z = 0`
+    /// so the shared 3D `BSplCLib` evaluation reproduces the `gp_Pnt2d`
+    /// specialization bit for bit (same lift as `resolution`).
+    fn d3(&self, u: f64) -> (GpPnt2d, GpVec2d, GpVec2d, GpVec2d) {
+        let (new_u, span, uknots, umults) = self.eval_span(u);
+        let poles = self.poles_3d();
+        let (p, d1, d2, d3) = occt_core::bspl::curve_eval::curve_d3(
+            new_u,
+            span,
+            self.degree as i32,
+            self.periodic,
+            &poles,
+            self.weights.as_deref(),
+            uknots,
+            Some(umults),
+        );
+        (
+            GpPnt2d::new(p.x(), p.y()),
+            GpVec2d::new(d1.x(), d1.y()),
+            GpVec2d::new(d2.x(), d2.y()),
+            GpVec2d::new(d3.x(), d3.y()),
+        )
+    }
+
+    /// `Geom2d_BSplineCurve::EvalDN` (`Geom2d_BSplineCurve_1.cxx:301-317`):
+    /// `BSplCLib::DN(U, N, 0, myDeg, myPeriodic, myPoles, Weights(),
+    /// myFlatKnots, BSplCLib::NoMults(), V)`. `N < 1` returns zero instead of
+    /// throwing `Geom2d_UndefinedDerivative` (the `Curve2d::eval_dn`
+    /// convention).
+    fn eval_dn(&self, u: f64, n: i32) -> GpVec2d {
+        if n < 1 {
+            return GpVec2d::zero();
+        }
+        let poles = self.poles_3d();
+        let d = occt_core::bspl::curve_dn::curve_dn(
+            u,
+            n,
+            0,
+            self.degree as i32,
+            self.periodic,
+            &poles,
+            self.weights.as_deref(),
+            &self.knots,
+            None,
+        );
+        GpVec2d::new(d.x(), d.y())
+    }
+
     fn first_parameter(&self) -> f64 { self.knots[self.degree] }
     fn last_parameter(&self) -> f64 { self.knots[self.knots.len() - 1 - self.degree] }
     fn is_periodic(&self) -> bool { self.periodic }

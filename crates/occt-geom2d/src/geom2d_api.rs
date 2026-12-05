@@ -1,9 +1,11 @@
 //! Phase 4 module: geom2d_api — high-level 2D geometry algorithms.
 //! Ports of `Geom2dAPI_ProjectPointOnCurve` and `Geom2dAPI_InterCurveCurve`.
 
-use occt_core::gp::{GpCirc2d, GpDir2d, GpLin2d, GpPnt2d, GpVec2d};
+use occt_core::gp::{GpCirc2d, GpLin2d, GpPnt2d, GpVec2d};
+use occt_core::intana2d::ana_intersection::IntAna2dAnaIntersection;
 use crate::curve::Curve2d;
-use crate::curve_ops::{curve2d_closest_point, curve2d_intersections, lin2d_intersection};
+use crate::curve_ops::{curve2d_closest_point, lin2d_intersection};
+use crate::geom2d_int::Geom2dIntGInter;
 
 /// Result of projecting a point onto a curve.
 #[derive(Debug, Clone)]
@@ -69,23 +71,34 @@ pub struct CurveIntersection2d {
     pub point: GpPnt2d,
 }
 
-/// Intersections of two curves. Exact for line/line (via [`intersect_line_line`]);
-/// otherwise falls back to [`curve2d_intersections`] (the faithful
-/// `Extrema_ExtCC2d` -> `Extrema_ECC2d` route).
+/// Intersections of two curves — the point view of
+/// `Geom2dAPI_InterCurveCurve(C1, C2, Tol)`: `NbPoints()` + `Point(i)`
+/// (`Geom2dAPI_InterCurveCurve.cxx:87-105`).
+///
+/// `Init` (`cxx:54-69`) does nothing but build
+/// `Geom2dInt_GInter(Geom2dAdaptor_Curve(C1), Geom2dAdaptor_Curve(C2), Tol, Tol)`;
+/// the `Geom2dAdaptor_Curve` of a curve spans its own `FirstParameter()`
+/// `..LastParameter()`, which is `IntCurve_IntCurveCurveGen::Perform(C1, C2,
+/// TolConf, Tol)`'s `ComputeDomain` over that same range (`lxx:110-121`,
+/// `gxx:120-177`). No line/line special case and no extrema fallback: the
+/// intersector is `Geom2dInt_GInter` end to end, so coincident curves produce a
+/// segment (and therefore zero points) exactly as OCCT does.
 pub fn intersect_curves(a: &dyn Curve2d, b: &dyn Curve2d, tol: f64) -> Vec<CurveIntersection2d> {
-    if let (Some(l1), Some(l2)) = (curve_as_line(a), curve_as_line(b)) {
-        return match intersect_line_line(&l1, &l2) {
-            Some(p) => vec![CurveIntersection2d {
-                u1: param_on_line(&l1, &p),
-                u2: param_on_line(&l2, &p),
-                point: p,
-            }],
-            None => Vec::new(), // parallel or coincident
-        };
+    let mut ginter = Geom2dIntGInter::new();
+    ginter.perform_curves(a, b, tol, tol);
+    // `cxx:87-95`: `NbPoints()` yields 0 when `IsDone()` is false.
+    if !ginter.is_done() {
+        return Vec::new();
     }
-    curve2d_intersections(a, b, tol)
-        .into_iter()
-        .map(|(u1, u2, point)| CurveIntersection2d { u1, u2, point })
+    (1..=ginter.nb_points())
+        .map(|i| {
+            let p = ginter.point(i);
+            CurveIntersection2d {
+                u1: p.param_on_first(),
+                u2: p.param_on_second(),
+                point: *p.value(),
+            }
+        })
         .collect()
 }
 
@@ -94,109 +107,39 @@ pub fn intersect_line_line(l1: &GpLin2d, l2: &GpLin2d) -> Option<GpPnt2d> {
     lin2d_intersection(l1, l2)
 }
 
-/// Exact analytic circle/line intersections. Solve `|w + t·d|² = r²` with `d`
-/// unit; returns 0, 1, or 2 points ordered by signed distance along the line
-/// from its origin.
+/// Circle/line intersections, the point view of
+/// `IntAna2d_AnaIntersection::Perform(L, C)` (`IntAna2d_AnaIntersection_3.cxx:27-107`)
+/// followed by `NbPoints()` / `Point(i).Value()`.
+///
+/// The tangency test, the two-point ordering and the "no solution" threshold are
+/// whatever that overload decides (`d.abs() - Radius` against
+/// `RealEpsilon()*Radius`); nothing here re-derives them.
 pub fn intersect_circle_line(c: &GpCirc2d, l: &GpLin2d) -> Vec<GpPnt2d> {
-    let (cx, cy) = (c.location().x(), c.location().y());
-    let r = c.radius();
-    let (lx, ly) = (l.pos.loc.x(), l.pos.loc.y());
-    let (dx, dy) = (l.pos.vdir.x, l.pos.vdir.y);
-    // w = line origin − center; line points are L + t·d.
-    let (wx, wy) = (lx - cx, ly - cy);
-    let wd = wx * dx + wy * dy;
-    let disc = r * r - (wx * wx + wy * wy) + wd * wd;
-    if disc < -1e-12 {
+    let mut ana = IntAna2dAnaIntersection::new();
+    ana.perform_lin_circ(l, c);
+    if !ana.is_done() {
         return Vec::new();
     }
-    let s = disc.max(0.0).sqrt();
-    if s < 1e-12 {
-        let t = -wd;
-        vec![GpPnt2d::new(lx + t * dx, ly + t * dy)]
-    } else {
-        let (t0, t1) = (-wd - s, -wd + s);
-        vec![
-            GpPnt2d::new(lx + t0 * dx, ly + t0 * dy),
-            GpPnt2d::new(lx + t1 * dx, ly + t1 * dy),
-        ]
-    }
+    (1..=ana.nb_points())
+        .map(|i| *ana.point(i).value())
+        .collect()
 }
 
-/// Exact analytic circle/circle intersections via the radical line. Concentric
-/// circles give an empty result (0 points); otherwise 0, 1, or 2 points.
-pub fn intersect_circle_circle(c1: &GpCirc2d, c2: &GpCirc2d) -> Vec<GpPnt2d> {
-    let (x1, y1) = (c1.location().x(), c1.location().y());
-    let (x2, y2) = (c2.location().x(), c2.location().y());
-    let r1 = c1.radius().abs();
-    let r2 = c2.radius().abs();
-    let (dx, dy) = (x2 - x1, y2 - y1);
-    let d2 = dx * dx + dy * dy;
-    let d = d2.sqrt();
-    if d < 1e-15 {
-        return Vec::new(); // concentric
-    }
-    if d > r1 + r2 + 1e-12 || d < (r1 - r2).abs() - 1e-12 {
-        return Vec::new(); // separated, or one circle inside the other
-    }
-    // Foot of the radical axis along C1→C2, then perpendicular offset h.
-    let a = (r1 * r1 - r2 * r2 + d2) / (2.0 * d);
-    let h = (r1 * r1 - a * a).max(0.0).sqrt();
-    let (ux, uy) = (dx / d, dy / d);
-    let (px, py) = (x1 + a * ux, y1 + a * uy);
-    if h < 1e-12 {
-        vec![GpPnt2d::new(px, py)]
-    } else {
-        let (nx, ny) = (-uy, ux);
-        let mut v = vec![
-            GpPnt2d::new(px + h * nx, py + h * ny),
-            GpPnt2d::new(px - h * nx, py - h * ny),
-        ];
-        v.sort_by(|p, q| p.x().partial_cmp(&q.x()).unwrap().then(p.y().partial_cmp(&q.y()).unwrap()));
-        v
-    }
-}
-
-/// Closest pair of points between two bounded curves: min `|c1(u) - c2(v)|` by
-/// a coarse grid over both parameters, then alternating golden-section refine.
+/// Circle/circle intersections, the point view of
+/// `IntAna2d_AnaIntersection::Perform(C1, C2)` (`IntAna2d_AnaIntersection_2.cxx:23-211`).
 ///
-/// ponytail: unbounded curves (lines) return `None` — expand the window like
-/// `curve_ops::curve2d_closest_point` if needed.
-pub fn closest_points(c1: &dyn Curve2d, c2: &dyn Curve2d, _tol: f64) -> Option<((f64, f64), f64)> {
-    let (a1, b1) = (c1.first_parameter(), c1.last_parameter());
-    let (a2, b2) = (c2.first_parameter(), c2.last_parameter());
-    if !a1.is_finite() || !b1.is_finite() || !a2.is_finite() || !b2.is_finite() {
-        return None;
+/// Concentric non-coincident circles report `ParallelElements()` with zero
+/// points, coincident circles report `IdenticalElements()` with zero points —
+/// both give an empty point list here, as they do through `NbPoints()` in OCCT.
+pub fn intersect_circle_circle(c1: &GpCirc2d, c2: &GpCirc2d) -> Vec<GpPnt2d> {
+    let mut ana = IntAna2dAnaIntersection::new();
+    ana.perform_circ_circ(c1, c2);
+    if !ana.is_done() {
+        return Vec::new();
     }
-    let n = 64;
-    let mut best: Option<(f64, f64, f64)> = None;
-    for i in 0..=n {
-        let u = a1 + (b1 - a1) * i as f64 / n as f64;
-        for j in 0..=n {
-            let v = a2 + (b2 - a2) * j as f64 / n as f64;
-            let d = c1.d0(u).square_distance(&c2.d0(v));
-            if best.as_ref().map_or(true, |(_, _, bd)| d < *bd) {
-                best = Some((u, v, d));
-            }
-        }
-    }
-    let (mut u, mut v, _) = best?;
-    let du = (b1 - a1) / n as f64;
-    let dv = (b2 - a2) / n as f64;
-    for _ in 0..10 {
-        let (nu, _) = minimize_1d(
-            &|t| c1.d0(t).square_distance(&c2.d0(v)),
-            (u - du).max(a1),
-            (u + du).min(b1),
-        );
-        u = nu;
-        let (nv, _) = minimize_1d(
-            &|t| c1.d0(u).square_distance(&c2.d0(t)),
-            (v - dv).max(a2),
-            (v + dv).min(b2),
-        );
-        v = nv;
-    }
-    Some(((u, v), c1.d0(u).distance(&c2.d0(v))))
+    (1..=ana.nb_points())
+        .map(|i| *ana.point(i).value())
+        .collect()
 }
 
 /// Signed area swept by the curve over `[a, b]`: `∫(x·dy − y·dx)/2` by the
@@ -244,59 +187,13 @@ pub fn curve2d_bbox(c: &dyn Curve2d, samples: usize) -> (GpPnt2d, GpPnt2d) {
 
 // --- internals -------------------------------------------------------------
 
-/// Extract a `GpLin2d` from a curve that is geometrically a straight line
-/// (second derivative identically zero, e.g. `Geom2dLine` or a line offset).
-fn curve_as_line(c: &dyn Curve2d) -> Option<GpLin2d> {
-    let (_, _, d2) = c.d2(0.0);
-    if d2.square_magnitude() > 1e-20 {
-        return None;
-    }
-    let p = c.d0(0.0);
-    let (_, d1) = c.d1(0.0);
-    let dir = GpDir2d::new(d1.x(), d1.y()).ok()?;
-    Some(GpLin2d::from_pnt_dir(p, dir))
-}
-
-/// Parameter `u` on a unit-direction line (signed distance from its origin).
-fn param_on_line(line: &GpLin2d, p: &GpPnt2d) -> f64 {
-    (p.x() - line.pos.loc.x()) * line.pos.vdir.x + (p.y() - line.pos.loc.y()) * line.pos.vdir.y
-}
-
-/// Golden-section minimization of `f` over `[lo, hi]`. Returns `(argmin, min)`.
-/// Local copy of `curve_ops::minimize_1d`, which is private to that module.
-fn minimize_1d<F: Fn(f64) -> f64>(f: &F, lo: f64, hi: f64) -> (f64, f64) {
-    const GOLD: f64 = 0.6180339887498949;
-    let mut a = lo;
-    let mut b = hi;
-    let mut c = b - GOLD * (b - a);
-    let mut d = a + GOLD * (b - a);
-    let mut fc = f(c);
-    let mut fd = f(d);
-    while (b - a) > 1e-12 {
-        if fc < fd {
-            b = d;
-            d = c;
-            fd = fc;
-            c = b - GOLD * (b - a);
-            fc = f(c);
-        } else {
-            a = c;
-            c = d;
-            fc = fd;
-            d = a + GOLD * (b - a);
-            fd = f(d);
-        }
-    }
-    let x = 0.5 * (a + b);
-    (x, f(x))
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::circle::Geom2dCircle;
     use crate::line::Geom2dLine;
-    use occt_core::gp::GpAx22d;
+    use occt_core::gp::{GpAx22d, GpDir2d};
 
     fn circle(center: (f64, f64), r: f64) -> Geom2dCircle {
         let ax = GpAx22d::from_xdir(GpPnt2d::new(center.0, center.1), GpDir2d::default());

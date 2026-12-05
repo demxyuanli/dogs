@@ -1,5 +1,4 @@
 use super::super::prelude::*;
-use super::super::*;
 
 use super::context::WriteCtx;
 
@@ -10,24 +9,74 @@ use super::context::WriteCtx;
 /// Probe: `DOGS_WRITE_OPS=none` skips preheal; `scv` / `directfaces` /
 /// `scv,directfaces` selects a subset (comma-separated, case-insensitive).
 pub(crate) fn write_preheal(shape: &TopoShape) -> TopoShape {
+    write_preheal_with_map(shape).0
+}
+
+/// The pre-heal result plus the `ShapeProcess_ShapeContext::Map()` it left
+/// behind, chained back to `shape` itself.
+///
+/// `ActorWrite::Transfer` heals with one `XSAlgo_ShapeProcessor` and then
+/// calls `aShapeProcessor.MergeTransferInfo(FP)` (`cxx:1465`), which rebinds the
+/// finder-process mapper of every *original* sub-shape to the binder of its
+/// healed replacement (`XSAlgo_ShapeProcessor.cxx:218-299`). That binding is
+/// what lets `STEPConstruct::FindEntity(FP, Shape)` (`STEPConstruct.cxx:12-25`)
+/// resolve a document sub-shape to the entity written for the healed one, and
+/// so what `STEPCAFControl_Writer` styles depend on.
+///
+/// Each operation still runs in its own context (the port's long-standing
+/// per-op pipeline, kept so the emitted geometry stays byte-identical); its
+/// `myMap` is chained here so a key maps to the final replacement.
+pub(crate) fn write_preheal_with_map(
+    shape: &TopoShape,
+) -> (TopoShape, Option<occt_topo::shape_process::ShapeProcessMap>) {
     let ops = write_preheal_ops();
     if ops.is_empty() {
-        return shape.clone();
+        return (shape.clone(), None);
     }
     let trace = std::env::var_os("DOGS_WRITE_TRACE").is_some();
     let defaults = occt_topo::shhealing::ShapeFixParameters::default();
     let mut proc = crate::xs_algo::ShapeProcessor::from_shape_fix(&defaults);
     let mut cur = shape.clone();
+    let mut chain = occt_topo::shape_process::ShapeProcessMap::new();
+    let mut any = false;
     if trace {
         eprintln!("DOGS_WRITE_TRACE preheal-in {}", census(&cur));
     }
     for op in &ops {
         cur = proc.process_shape(&cur, std::slice::from_ref(op));
+        if let Some(ctx) = proc.get_context() {
+            any = true;
+            chain_preheal_map(&mut chain, ctx.map());
+        }
         if trace {
             eprintln!("DOGS_WRITE_TRACE after {op} {}", census(&cur));
         }
     }
-    cur
+    (cur, any.then_some(chain))
+}
+
+/// Chains one operation's `myMap` onto the accumulated original -> result map.
+///
+/// A key already mapped by an earlier operation is re-bound to this
+/// operation's replacement of its intermediate (`ShapeProcess_ShapeContext::
+/// RecModif` follows `map.Find` before consulting the reshaper,
+/// `ShapeProcess_ShapeContext.cxx:283-288`).
+fn chain_preheal_map(
+    acc: &mut occt_topo::shape_process::ShapeProcessMap,
+    step: &occt_topo::shape_process::ShapeProcessMap,
+) {
+    let mut moved: Vec<(TopoShape, TopoShape)> = Vec::new();
+    for (orig, mid) in acc.pairs() {
+        if let Some(res) = step.find(mid) {
+            moved.push((orig.clone(), res));
+        }
+    }
+    for (orig, res) in moved {
+        acc.bind(&orig, &res);
+    }
+    for (orig, res) in step.pairs() {
+        acc.bind(orig, res);
+    }
 }
 
 /// `COUNTS`-style census of `shape` for the `DOGS_WRITE_TRACE` diagnostic.
@@ -129,25 +178,19 @@ pub fn write_step_with_name(shape: &TopoShape, name: &str) -> Result<String, Str
     Ok(ctx.finish())
 }
 
-/// Serialize a single shape with a minimal STEP style block.
+/// Serialize a single shape with a STEP presentation style.
 ///
-/// A `COLOUR_RGB` and the `SURFACE_STYLE_FILL_AREA` / `SURFACE_STYLE_USAGE`
-/// style chain are attached to the shape's representation through a
-/// `STYLED_ITEM` record. The style is decorative: STEP readers that do not
-/// interpret presentation styles simply skip these records.
+/// Emits what `STEPConstruct_Styles` writes for a coloured shape: the
+/// `COLOUR_RGB` / fill-area chain plus its `PRESENTATION_STYLE_ASSIGNMENT`,
+/// referenced from a `STYLED_ITEM` record (`MakeColorPSA` `cxx:601-660`,
+/// `AddStyle` `cxx:290-321`).
 pub fn write_step_with_color(shape: &TopoShape, color: (f64, f64, f64)) -> Result<String, String> {
     let mut ctx = WriteCtx::new();
     let rep = ctx
         .write_shape_named("Shape", shape)
         .ok_or_else(|| "write_step_with_color: nothing to write".to_string())?;
-    let color = ctx.w.emit(format!(
-        "COLOUR_RGB('',{},{},{})",
-        step_real(color.0),
-        step_real(color.1),
-        step_real(color.2)
-    ));
-    let fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{color})"));
-    let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
-    ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
+    for target in ctx.style_target_items(shape, rep) {
+        ctx.emit_surface_styled_item(target, color);
+    }
     Ok(ctx.finish())
 }

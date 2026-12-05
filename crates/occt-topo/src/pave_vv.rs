@@ -18,7 +18,7 @@ use crate::bbox_from_geometry::shape_bbox;
 use crate::brep_tool::BRepTool;
 use crate::pave_force_ee::init_pave_blocks_for_vertex;
 use crate::pave_filler::PaveFiller;
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::shape::{TopoShape, Vertex};
 
 /// `BOPAlgo_PaveFiller::MakeSDVertices`.
@@ -85,7 +85,7 @@ pub fn pave_vv_make_sd_vertices(
 
 /// `BOPAlgo_PaveFiller::PerformVV`.
 pub fn perform_vv(f: &mut PaveFiller) -> Result<(), String> {
-    let pairs = collect_pairs(f.ds(), ShapeType::Vertex, ShapeType::Vertex);
+    let pairs = collect_pairs_with(f.ds(), ShapeType::Vertex, ShapeType::Vertex, f.self_intersection_mode(), f.level_of_check());
     if pairs.is_empty() {
         return Ok(());
     }

@@ -24,6 +24,9 @@ pub(super) struct ParametricDelaun<'a> {
 }
 
 impl ParametricDelaun<'_> {
+    /// `getNodePoint2d` -> `RangeSplitter::Scale(coord, false)`
+    /// (`BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx:197`,
+    /// `BRepMesh_DefaultRangeSplitter.cxx:92-98`).
     fn to_param(&self, p: GpPnt2d) -> GpPnt2d {
         GpPnt2d::new(
             p.x() * self.delta.0 + self.ru.0,
@@ -31,10 +34,13 @@ impl ParametricDelaun<'_> {
         )
     }
 
+    /// `addNodeToStructure` -> `RangeSplitter::Scale(thePoint, true)`
+    /// (`BRepMesh_NodeInsertionMeshAlgo.hxx:117-125`,
+    /// `BRepMesh_DefaultRangeSplitter.cxx:92-98`). OCCT has a single expression
+    /// here with no degenerate-range guard: `myDelta` is only 0 when the discrete
+    /// range collapses (`computeDelta` divides by the range length), and OCCT
+    /// carries the resulting infinity rather than branching.
     fn to_face(&self, p: GpPnt2d) -> GpPnt2d {
-        if self.delta.0.abs() <= 1e-16 || self.delta.1.abs() <= 1e-16 {
-            return p;
-        }
         GpPnt2d::new(
             (p.x() - self.ru.0) / self.delta.0,
             (p.y() - self.rv.0) / self.delta.1,

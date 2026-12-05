@@ -47,6 +47,20 @@ pub(in crate::step) struct Resolver<'a> {
     /// `StepToTopoDS_NMTool` (`StepToTopoDS_NMTool.cxx`) for non-manifold /
     /// I-DEAS vertex reuse in `TranslateVertex`.
     pub(in crate::step) nm_tool: RefCell<crate::step::step_to_topo_ds::NmTool>,
+    /// `Message_ProgressRange theProgress` of the read-side translators.
+    ///
+    /// OCCT passes the range by value into `StepToTopoDS_TranslateShell::Init`
+    /// (`StepToTopoDS_TranslateShell.cxx:55`, scope at `cxx:80`),
+    /// `StepToTopoDS_TranslateSolid::Init` (`cxx:52`, scope at `cxx:65`),
+    /// `StepToTopoDS_Builder::Init(BrepWithVoids)` (`cxx:179`, scope at
+    /// `cxx:196`), `Init(FacetedBrepAndBrepWithVoids)` (`cxx:318`, scopes at
+    /// `cxx:334` / `:355`), `Init(ShellBasedSurfaceModel)` (`cxx:384`, scope at
+    /// `cxx:415`) and `Init(GeometricSet)` (`cxx:702`, scope at `cxx:718`).
+    /// The port resolves topology through one shared [`Resolver`], so the range
+    /// lives here and a parent scope hands its `Next()` down by replacing the
+    /// cell before the nested resolve - the same hand-off the `.cxx` performs
+    /// through the by-value parameter.
+    pub(in crate::step) progress: RefCell<occt_core::message::ProgressRange>,
     pub(in crate::step) point_cache: RefCell<HashMap<usize, GpPnt>>,
     pub(in crate::step) dir_cache: RefCell<HashMap<usize, GpDir>>,
     pub(in crate::step) axis_cache: RefCell<HashMap<usize, GpAx2>>,

@@ -15,7 +15,7 @@ use crate::abs::ShapeType;
 use crate::brep_tool::BRepTool;
 use crate::pave_common::fill_shrunk_data_for_block;
 use crate::pave_filler::PaveFiller;
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::shape::{Edge, Vertex};
 
 /// `BOPDS_DS::IsValidShrunkData` reduced to the presence of shrunk data plus
@@ -54,7 +54,7 @@ pub fn fill_shrunk_data_typed(
     type1: ShapeType,
     type2: ShapeType,
 ) -> Result<(), String> {
-    let pairs = collect_pairs(f.ds(), type1, type2);
+    let pairs = collect_pairs_with(f.ds(), type1, type2, f.self_intersection_mode(), f.level_of_check());
     if pairs.is_empty() {
         return Ok(());
     }

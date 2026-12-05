@@ -43,9 +43,11 @@ impl<'a> CpntsMyRootFunction<'a> {
     /// suppress the tolerance", so `Integral` uses the no-tolerance
     /// `math_GaussSingleIntegration`.
     ///
-    /// UNPORTED: the tolerance overload `Init(X0, L, Tol)` (`:32-37`) and the
-    /// `AdvPerform` path that uses it (`CPnts_AbscissaPoint.cxx:436-474`) are
-    /// not exposed by this port's public API.
+    /// The tolerance overload `Init(X0, L, Tol)` (`:32-37`) is
+    /// [`Self::init_tol`]; it is driven by [`Self::adv_perform`]
+    /// (`CPnts_AbscissaPoint.cxx:436-474`, `Resolution / 10` at `:453`) from
+    /// `GCPnts_AbscissaPoint::AdvCompute` (`:166-295`) and the tol-aware
+    /// `Length` overloads in `gcpnts/length.rs`.
     fn init(&mut self, x0: f64, l: f64) {
         self.x0 = x0;
         self.l = l;

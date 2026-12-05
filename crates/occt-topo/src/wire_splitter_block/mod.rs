@@ -11,8 +11,10 @@ pub(super) use std::collections::HashMap;
 pub(super) use std::f64::consts::PI;
 
 pub(super) use occt_core::gp::{GpDir2d, GpPnt2d, GpVec2d};
+pub(super) use occt_core::intres2d::IntRes2dDomain;
 pub(super) use occt_core::precision::{Precision, ANGULAR, PCONFUSION};
 pub(super) use occt_geom2d::cl_props2d::GeomLPropCLProps2d;
+pub(super) use occt_geom2d::geom2d_int::Geom2dIntGInter;
 pub(super) use occt_geom2d::line::Geom2dLine;
 
 pub(super) use crate::abs::{Orientation, ShapeType};

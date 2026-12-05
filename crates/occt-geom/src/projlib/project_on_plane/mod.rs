@@ -96,6 +96,44 @@ fn on_plane_d2(u: f64, curve: &dyn Curve, pl: &GpAx3, d: &GpDir) -> (GpPnt, GpVe
     )
 }
 
+fn on_plane_d3(u: f64, curve: &dyn Curve, pl: &GpAx3, d: &GpDir) -> (GpPnt, GpVec, GpVec, GpVec) {
+    // `OnPlane_D3` (`ProjLib_ProjectOnPlane.cxx:178-224`).
+    let (point, v1, v2, v3) = curve.d3(u);
+    let z = pl.direction();
+    let po = GpVec::from_pnts(&point, &pl.location());
+    let alpha_p = po.dot(&GpVec::from_xyz(z.xyz())) / d.dot(&z);
+    let dv = GpVec::from_xyz(d.xyz());
+    let p = GpPnt::new(
+        point.x() + alpha_p * dv.x(),
+        point.y() + alpha_p * dv.y(),
+        point.z() + alpha_p * dv.z(),
+    );
+    let a1 = v1.dot(&GpVec::from_xyz(z.xyz())) / d.dot(&z);
+    let a2 = v2.dot(&GpVec::from_xyz(z.xyz())) / d.dot(&z);
+    let a3 = v3.dot(&GpVec::from_xyz(z.xyz())) / d.dot(&z);
+    (
+        p,
+        GpVec::new(v1.x() - a1 * dv.x(), v1.y() - a1 * dv.y(), v1.z() - a1 * dv.z()),
+        GpVec::new(v2.x() - a2 * dv.x(), v2.y() - a2 * dv.y(), v2.z() - a2 * dv.z()),
+        GpVec::new(v3.x() - a3 * dv.x(), v3.y() - a3 * dv.y(), v3.z() - a3 * dv.z()),
+    )
+}
+
+/// `OnPlane_DN` (`ProjLib_ProjectOnPlane.cxx:74-94`): the projected Nth
+/// derivative, `DN - ((DN . Z) / (D . Z)) * D`. The basis Nth derivative is
+/// the `Adaptor3d_Curve::DN` of `cxx:84`, i.e. [`Curve::eval_dn`].
+fn on_plane_dn(u: f64, curve: &dyn Curve, pl: &GpAx3, d: &GpDir, n: i32) -> GpVec {
+    let vector = curve.eval_dn(u, n);
+    let z = pl.direction();
+    let alpha = vector.dot(&GpVec::from_xyz(z.xyz())) / d.dot(&z);
+    let dv = GpVec::from_xyz(d.xyz());
+    GpVec::new(
+        vector.x() - alpha * dv.x(),
+        vector.y() - alpha * dv.y(),
+        vector.z() - alpha * dv.z(),
+    )
+}
+
 struct OnPlaneFn<'a> {
     curve: &'a dyn Curve,
     plane: GpAx3,
@@ -487,6 +525,28 @@ impl Curve for ProjectOnPlane {
         }
         let c = self.curve.as_ref().expect("Load before eval");
         on_plane_d2(u, c.as_ref(), &self.plane, &self.direction)
+    }
+    /// `ProjLib_ProjectOnPlane::EvalD3` (`cxx:1153-1166`).
+    fn d3(&self, u: f64) -> (GpPnt, GpVec, GpVec, GpVec) {
+        if self.curve_type != CurveType::OtherCurve {
+            if let Some(r) = &self.result {
+                return r.d3(u);
+            }
+        }
+        let c = self.curve.as_ref().expect("Load before eval");
+        on_plane_d3(u, c.as_ref(), &self.plane, &self.direction)
+    }
+    /// `ProjLib_ProjectOnPlane::EvalDN` (`cxx:1170-1180`): the `myResult`
+    /// `EvalDN` when the loaded curve has a dedicated projection, else
+    /// `OnPlane_DN` on the basis `Adaptor3d_Curve::DN`.
+    fn eval_dn(&self, u: f64, n: i32) -> GpVec {
+        if self.curve_type != CurveType::OtherCurve {
+            if let Some(r) = &self.result {
+                return r.eval_dn(u, n);
+            }
+        }
+        let c = self.curve.as_ref().expect("Load before eval");
+        on_plane_dn(u, c.as_ref(), &self.plane, &self.direction, n)
     }
     fn first_parameter(&self) -> f64 {
         ProjectOnPlane::first_parameter(self)

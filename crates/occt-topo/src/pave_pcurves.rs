@@ -32,7 +32,7 @@ use crate::brep_tool::BRepTool;
 use crate::iterator::ShapeIterator;
 use crate::pave_blocks::PaveFillerLike;
 use crate::pave_filler::PaveFiller;
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::pcurve_full;
 use crate::shape::{Edge, Face, TopoShape, Vertex};
 
@@ -272,7 +272,7 @@ pub fn prepare_pcurves_on_planes(f: &mut PaveFiller) -> Result<(), String> {
     let mut seen: HashSet<usize> = HashSet::new();
     let types = [ShapeType::Vertex, ShapeType::Edge, ShapeType::Face];
     for t in types {
-        for (_, n_f) in collect_pairs(f.ds(), t, ShapeType::Face) {
+        for (_, n_f) in collect_pairs_with(f.ds(), t, ShapeType::Face, f.self_intersection_mode(), f.level_of_check()) {
             if !seen.insert(n_f) {
                 continue;
             }

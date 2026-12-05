@@ -11,8 +11,9 @@ pub trait Curve2d: Send + Sync {
     /// `Geom2d_Curve::EvalD3`. Default returns a zero third derivative, mirroring
     /// the 3D `Curve::d3` default; overridden by `Geom2dCircle`/`Geom2dEllipse`/
     /// `Geom2dHyperbola` (`clib2d.rs:294-328`) for `Geom2d_OffsetCurve::d2`
-    /// (task T-63). The remaining implementors keep the zero default — see the
-    /// `eval_dn` note below.
+    /// (task T-63), and by `Geom2dBSplineCurve` / `Geom2dBezierCurve`
+    /// (`Geom2d_BSplineCurve_1.cxx:266-297`, `Geom2d_BezierCurve.cxx:540-554`),
+    /// whose bases feed `Geom2d_OffsetCurve::EvalD3`.
     fn d3(&self, u: f64) -> (GpPnt2d, GpVec2d, GpVec2d, GpVec2d) {
         let (p, d1, d2) = self.d2(u);
         (p, d1, d2, GpVec2d::zero())
@@ -21,11 +22,13 @@ pub trait Curve2d: Send + Sync {
     /// The default covers `N = 1..3` through `d1`/`d2`/`d3`; `N < 1` (OCCT throws
     /// `Geom2d_UndefinedDerivative`) and `N > 3` return a zero vector — the same
     /// convention as the 3D `Curve::eval_dn` (`occt-geom/src/curve.rs:12-25`).
-    /// UNPORTED for `N > 3`: the 2D B-spline/Bezier/trimmed/offset implementors
-    /// do not override this yet (3D `GeomBSplineCurve` uses `BSplCLib::DN`; the
-    /// 2D `Geom2d_BSplineCurve::EvalDN` / `Geom2d_BezierCurve::EvalDN` have no
-    /// counterpart here). The elementary curves *do* override it via
-    /// `ElCLib::*DN` (`clib2d.rs:329-432`).
+    /// The elementary curves override it through `ElCLib::*DN`
+    /// (`clib2d.rs:329-432`); `Geom2dBSplineCurve` / `Geom2dBezierCurve`
+    /// override it through `BSplCLib::DN` (`Geom2d_BSplineCurve_1.cxx:301-317`,
+    /// `Geom2d_BezierCurve.cxx:558-574`); `Geom2d_TrimmedCurve` forwards to its
+    /// basis. `Geom2d_OffsetCurve::EvalDN` forwards `N > 3` to the basis
+    /// (`Geom2d_OffsetCurve.cxx:355`), so those orders now reach a real
+    /// derivative instead of the zero default.
     fn eval_dn(&self, u: f64, n: i32) -> GpVec2d {
         if n < 1 {
             return GpVec2d::zero();

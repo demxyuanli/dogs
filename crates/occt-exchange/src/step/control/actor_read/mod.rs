@@ -24,6 +24,8 @@ use crate::transfer::actor::{ActorChainState, ActorOfTransientProcess};
 use crate::transfer::binder::BinderHandle;
 use crate::transfer::process::TransientProcess;
 
+use occt_core::message::ProgressRange;
+
 use super::write_params::{StepDataFactors, StepWriteParams};
 
 /// `STEPControl_ActorRead`.
@@ -120,8 +122,13 @@ impl ActorOfTransientProcess for ActorRead {
         recognize::recognize(self, ent)
     }
 
-    fn transfer(&self, ent: EntityId, tp: &TransientProcess) -> Option<BinderHandle> {
-        transfer::transfer(self, ent, tp)
+    fn transfer(
+        &self,
+        ent: EntityId,
+        tp: &TransientProcess,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
+        transfer::transfer(self, ent, tp, the_progress)
     }
 
     fn next(&self) -> Option<Arc<dyn ActorOfTransientProcess>> {
@@ -149,8 +156,17 @@ impl ActorRead {
         factors: &StepDataFactors,
         is_manifold: bool,
         use_trsf: bool,
+        the_progress: &occt_core::message::ProgressRange,
     ) -> Option<BinderHandle> {
-        transfer_shape::transfer_shape(self, ent, tp, factors, is_manifold, use_trsf)
+        transfer_shape::transfer_shape(
+            self,
+            ent,
+            tp,
+            factors,
+            is_manifold,
+            use_trsf,
+            the_progress,
+        )
     }
 
     pub fn prepare_units(

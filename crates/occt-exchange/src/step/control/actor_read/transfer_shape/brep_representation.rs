@@ -6,6 +6,7 @@ pub(super) fn transfer_mdadr(
     mdadr: EntityId,
     tp: &TransientProcess,
     factors: &StepDataFactors,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     let graph = tp.graph()?;
     let old_sr = actor.sr_context();
@@ -30,7 +31,12 @@ pub(super) fn transfer_mdadr(
         shareds.next();
     }
 
+    // `cxx:1526`: `Message_ProgressScope aPS(theProgress, nullptr, 2)`.
+    let a_ps = occt_core::message::ProgressScope::new(the_progress, None, 2.0, false);
     for a_repr in reps.into_iter().take(2) {
+        // `cxx:1529`: `Message_ProgressRange aRange = aPS.Next()` (no `More()`
+        // gate in the C++ loop; an exhausted scope yields an inactive range).
+        let a_range = a_ps.next_step();
         // `aRepr->ContextOfItems() != mySRContext->ContextOfItems()` (`cxx:1536`).
         if needs_prepare_units_for_context(actor, tp, old_sr, a_repr) {
             actor.prepare_units(Some(a_repr), tp, &mut local);
@@ -39,7 +45,9 @@ pub(super) fn transfer_mdadr(
         let binder = if tp.find(a_repr).is_none() {
             let ty = actor.type_name(tp, a_repr).to_ascii_uppercase();
             if ty.contains("SHAPE_REPRESENTATION") {
-                transfer_shape_representation(actor, a_repr, tp, &local, false)
+                // `cxx:1549`: `TransferEntity(aShapeRepr, theTP, theLocalFactors,
+                // isBound, false, aRange)`.
+                transfer_shape_representation(actor, a_repr, tp, &local, false, &a_range)
             } else {
                 None
             }
@@ -152,8 +160,13 @@ pub(super) fn old_way(
     start: EntityId,
     tp: &TransientProcess,
     factors: &StepDataFactors,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     // OldWay SDR path (`cxx:1636+`) — transfer UsedRepresentation.
     let rep = used_representation(actor, tp, start)?;
-    transfer_shape_representation(actor, rep, tp, factors, false)
+    // `cxx:1663`: `Message_ProgressScope aPSRoot(theProgress, nullptr, 2)`
+    // and `cxx:1673-1675`: `aRange = aPSRoot.Next(); Transferring(rep, aRange)`.
+    let a_ps_root =
+        occt_core::message::ProgressScope::new(the_progress, None, 2.0, false);
+    transfer_shape_representation(actor, rep, tp, factors, false, &a_ps_root.next_step())
 }

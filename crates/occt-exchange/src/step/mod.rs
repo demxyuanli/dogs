@@ -95,6 +95,8 @@ mod construct_styles;
 pub mod construct;
 mod rendering_properties;
 pub(crate) use write_context::write_preheal;
+pub(crate) use write_context::write_preheal_with_map;
+pub(crate) use write_context::style_items_for;
 pub mod control;
 pub mod geom_to_step;
 pub mod interface_load;
@@ -104,6 +106,7 @@ pub mod step_to_geom;
 pub mod step_to_topo_ds;
 pub mod topo_to_step;
 pub use interface_load::load_step_interface_model;
+pub(crate) use read_geometry::data_section;
 pub mod edit;
 pub mod dim_tol;
 pub mod ap242;
@@ -138,6 +141,7 @@ pub use construct::{
     Assembly, AssemblyLinkDraft, AssemblyTransform, CharacterizedTarget, ConstructTool, ContextTool,
     ExternRefSlot, ExternRefs, ExternWriteRoot, Part, PartDraft, StyleDraft, StylesWrite,
     UnitContext, ValidationDraft, ValidationProp, ValidationPropKind, ValidationProps,
+    reverse_refs, derived_unit_elements,
 };
 
 #[cfg(test)]

@@ -7,6 +7,8 @@ use occt_topo::brep_class3d::outer_shell;
 use occt_topo::shape::TopoShape;
 use occt_topo::topo_tools::{is_same, shapes_of};
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
 use crate::transfer::process::FinderProcess;
@@ -31,6 +33,7 @@ impl MakeBrepWithVoids {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tessellated: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let shells = shapes_of(a_solid, ShapeType::Shell);
         if shells.is_empty() {
@@ -44,12 +47,20 @@ impl MakeBrepWithVoids {
         // `cxx:82-84`: `BRepClass3d::OuterShell`; fall back to first shell.
         let out_shell = outer_shell(a_solid).or_else(|| shells.first().cloned());
 
-        let mut tool = Tool::new(false, write_surface_curve_mode);
+        // `cxx:100`: `Message_ProgressScope aPS(theProgress, nullptr, nbshapes)`.
+        let a_ps = ProgressScope::new(the_progress, None, shells.len() as f64, false);
+
         let mut outer: Option<Arc<StepGeomItem>> = None;
         let mut void_shells: Vec<Arc<StepGeomItem>> = Vec::new();
         let mut tess: Option<Arc<StepGeomItem>> = None;
 
+        // `cxx:101`: `It.More() && aPS.More()`.
         for shell in &shells {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:114`: `StepB.Init(..., aPS.Next())`.
+            let a_range = a_ps.next_step();
             let mut current = shell.clone();
             // `cxx:106-110`: voids are reversed before Builder (`:e0`).
             let is_outer = out_shell
@@ -65,9 +76,17 @@ impl MakeBrepWithVoids {
             // therefore starts from an empty map, so an edge shared by the
             // outer shell and a void is written once per shell instead of being
             // reused across them.
-            tool = Tool::new(false, write_surface_curve_mode);
+            let mut tool = Tool::new(false, write_surface_curve_mode);
             let mut step_b = Builder::new();
-            step_b.init(&current, &mut tool, fp, write_tessellated, factors, 0);
+            step_b.init_with_progress(
+                &current,
+                &mut tool,
+                fp,
+                write_tessellated,
+                factors,
+                0,
+                &a_range,
+            );
             // `cxx:114`: `TopoDSToStep::AddResult(FP, aTool)` per shell.
             add_tool_map(fp, &tool);
             if !step_b.is_done() {

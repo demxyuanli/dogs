@@ -153,23 +153,34 @@
     }
 
     #[test]
-    fn common_block_updates_and_pool_grows() {
+    fn common_block_registration_binds_pave_blocks() {
         let mut ds = BopdsDS::new();
         let b = unit_box();
         ds.append(b.solid.0.clone()).unwrap();
         let e_idx = ds.index(&b.edges[0].0).unwrap();
+        let v0 = ds.index(&b.vertices[0].0).unwrap();
+        let v1 = ds.index(&b.vertices[1].0).unwrap();
+
+        let mut pb = BopdsPaveBlock::new();
+        pb.set_edge(e_idx);
+        pb.set_original_edge(e_idx);
+        pb.set_pave1(BopdsPave::new(v0, 0.0));
+        pb.set_pave2(BopdsPave::new(v1, 1.0));
 
         let mut cb = BopdsCommonBlock::new();
-        cb.add_range(0.0, 0.5);
-        cb.add_index(e_idx);
+        cb.add_pave_block(pb.clone());
         assert!(cb.contains_index(e_idx));
-        assert!(cb.contains_range(0.0, 0.5, 1e-9));
+        assert!(cb.contains_range(0.0, 1.0, 1e-9));
         assert!(!cb.contains_range(0.2, 0.8, 1e-9));
 
-        ds.update_common_block(&cb);
+        // `BOPDS_DS::SetCommonBlock` (`BOPDS_DS.cxx:691-695`) binds the block to
+        // the common block; `CommonBlock` / `IsCommonBlock` read it back.
+        ds.set_common_block(&pb, cb);
         assert_eq!(ds.common_blocks().len(), 1);
-        // update_common_block lazily allocated a pave-block slot for the edge.
-        assert!(ds.has_pave_blocks(e_idx));
+        assert!(ds.is_common_block(&pb));
+        let stored = ds.common_block(&pb).expect("block is bound");
+        assert_eq!(stored.pave_blocks().len(), 1);
+        assert_eq!(stored.pave_blocks()[0].range(), (0.0, 1.0));
     }
 
     #[test]
@@ -449,10 +460,12 @@
         ds.init(&[b.solid.0.clone()]);
         let e = ds.index(&b.edges[0].0).expect("edge indexed");
         ds.init_pave_blocks_for_edge(e);
+        // Bind the edge's block to a common block; `ReleasePaveBlocks` must skip
+        // `IsCommonBlock` members (`BOPDS_DS.cxx:1523`).
+        let pb = ds.pave_blocks(e)[0].clone();
         let mut cb = BopdsCommonBlock::new();
-        cb.add_index(e);
-        cb.add_range(0.0, 1.0);
-        ds.update_common_block(&cb);
+        cb.add_pave_block(pb.clone());
+        ds.set_common_block(&pb, cb);
 
         ds.release_pave_blocks();
 

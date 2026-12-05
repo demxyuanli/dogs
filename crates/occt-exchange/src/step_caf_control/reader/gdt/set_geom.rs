@@ -8,6 +8,7 @@ use crate::xcaf_doc::XcafDocument;
 use super::annotation::read_annotation;
 use super::kind::{get_tol_type, geom_tol_subtype, tol_type_code};
 use super::super::CafReader;
+use crate::step_caf_control::gdt_property::get_tol_value_type;
 
 /// Values for a geom-tolerance object before `SetObject` (`cxx:5132-5302`).
 #[derive(Debug, Clone, Default)]
@@ -51,24 +52,54 @@ pub fn collect_geom_tol_object_input(
         let Some(sty) = idx.type_name(sharer).map(type_upper) else {
             continue;
         };
-        if sty == "TOLERANCE_ZONE" || sty.contains("ZONE_DEFINITION") {
+        // `ToleranceZone` sharings (`cxx:5159-5220`): the zone form name gives
+        // `TypeValue`, and the zone-definition sharings give the zone modifier.
+        if sty == "TOLERANCE_ZONE" {
             if let Some(tz) = idx.tolerance_zones.get(&sharer) {
                 if let Some(form) = tz.form {
                     if let Some(f) = idx.tolerance_zone_forms.get(&form) {
-                        let n = f.name.to_ascii_lowercase();
-                        if n.contains("diameter") {
-                            input.type_of_value = Some(1);
-                        } else if n.contains("cylindrical") {
-                            input.zone_modif = Some(1);
+                        if let Some(tv) = get_tol_value_type(&f.name) {
+                            // `SetTypeOfValue` is called after the loop with
+                            // the last value found (`cxx:5219`).
+                            input.type_of_value = Some(tv as i32);
                         }
                     }
                 }
             }
-            // Projected / runout zone values with UnitContext (`cxx:5220-5285`).
-            for &item in idx.shareds_of(sharer) {
-                if let Some(v) = read_measure_value_scaled(idx, item) {
-                    input.zone_modif_value = Some(v);
-                    break;
+            // `Sharings(aZone)` -> projected / runout zone definition
+            // (`cxx:5168-5218`).
+            for &def in idx.sharings_of(sharer) {
+                let Some(zone_def) = idx.tolerance_zone_defs.get(&def) else {
+                    continue;
+                };
+                let dtype = type_upper(&zone_def.type_name);
+                if dtype.contains("PROJECTED_ZONE_DEFINITION") {
+                    if let Some(len) = zone_def.projection_length {
+                        if let Some(v) = read_measure_value_scaled(idx, len) {
+                            input.zone_modif_value = Some(v);
+                            input.zone_modif = Some(1);
+                        }
+                    }
+                } else if dtype.contains("RUNOUT_ZONE_DEFINITION") {
+                    // `Orientation()->Angle()->UnitComponent()` then
+                    // `convertAngleValue` (`cxx:5196-5216`).
+                    if let Some(orientation) = zone_def.orientation {
+                        if let Some(angle) = idx
+                            .records
+                            .get(&orientation)
+                            .and_then(|r| r.args.first())
+                            .and_then(|a| {
+                                crate::step::dim_tol::parse_util::ref_or_list(Some(a.as_str()))
+                                    .into_iter()
+                                    .next()
+                            })
+                        {
+                            if let Some(v) = read_measure_value_scaled(idx, angle) {
+                                input.zone_modif_value = Some(v);
+                                input.zone_modif = Some(2);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -77,18 +108,6 @@ pub fn collect_geom_tol_object_input(
                 if let Some(v) = read_measure_value_scaled(idx, r) {
                     input.max_value_modifier = Some(v);
                     break;
-                }
-            }
-        }
-    }
-
-    for tz in idx.tolerance_zones.values() {
-        if tz.defining_tolerance.contains(&ent_id) {
-            if let Some(form) = tz.form {
-                if let Some(f) = idx.tolerance_zone_forms.get(&form) {
-                    if f.name.to_ascii_lowercase().contains("diameter") {
-                        input.type_of_value = Some(1);
-                    }
                 }
             }
         }
@@ -154,8 +173,13 @@ impl CafReader {
         if let Some(z) = input.zone_modif_value {
             data.values.push(z);
         }
-        let _ = input.zone_modif;
-        let _ = input.type_of_value;
+        if let Some(tv) = input.type_of_value {
+            data.type_of_value = tv;
+        }
+        if let Some(zm) = input.zone_modif {
+            data.zone_modifier = zm;
+        }
+        data.value_of_zone_modifier = input.zone_modif_value;
 
         // readAnnotation presentation (`cxx:5301`).
         if let Some(idx) = self.gdt_index.as_ref() {

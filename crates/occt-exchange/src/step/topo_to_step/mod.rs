@@ -47,12 +47,19 @@ use std::sync::Arc;
 use occt_topo::abs::ShapeType;
 use occt_topo::shape::TopoShape;
 
+use occt_core::message::ProgressRange;
+
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::step_model_type::StepModelType;
 use crate::step::control::write_params::StepDataFactors;
 use crate::transfer::process::FinderProcess;
 
 /// Dispatch TopoDSToStep makers for ActorWrite (`ActorWrite.cxx:1175-1410`).
+///
+/// `the_progress` is the `aPS1.Next()` the `.cxx` hands to every maker
+/// (`ActorWrite.cxx:1194-1198`, `:1213`, `:1245`, `:1280`, `:1330`, `:1370`,
+/// `:1400`): `TopoDSToStep_Builder StepB(..., theProgress)` in each maker then
+/// splits it over the sub-shapes it writes.
 pub fn make_for_mode(
     trmode: StepModelType,
     a_shape: &TopoShape,
@@ -62,6 +69,7 @@ pub fn make_for_mode(
     write_nonmanifold: i32,
     write_tessellated: i32,
     write_schema: i32,
+    the_progress: &ProgressRange,
 ) -> (Option<Arc<StepGeomItem>>, Option<Arc<StepGeomItem>>) {
     match trmode {
         StepModelType::ManifoldSolidBrep => match a_shape.shape_type() {
@@ -74,6 +82,7 @@ pub fn make_for_mode(
                         factors,
                         write_surface_curve_mode,
                         write_tessellated,
+                        the_progress,
                     );
                     (mk.value(), mk.tessellated_value())
                 } else {
@@ -83,6 +92,7 @@ pub fn make_for_mode(
                         factors,
                         write_surface_curve_mode,
                         write_tessellated,
+                        the_progress,
                     );
                     (mk.value(), mk.tessellated_value())
                 }
@@ -94,6 +104,7 @@ pub fn make_for_mode(
                     factors,
                     write_surface_curve_mode,
                     write_tessellated,
+                    the_progress,
                 );
                 (mk.value(), mk.tessellated_value())
             }
@@ -107,6 +118,7 @@ pub fn make_for_mode(
                     factors,
                     write_surface_curve_mode,
                     write_tessellated,
+                    the_progress,
                 );
                 (mk.value(), mk.tessellated_value())
             } else {
@@ -124,6 +136,7 @@ pub fn make_for_mode(
                     factors,
                     write_surface_curve_mode,
                     write_tessellated,
+                    the_progress,
                 );
                 (mk.value(), mk.tessellated_value())
             } else {
@@ -137,7 +150,7 @@ pub fn make_for_mode(
                     fp,
                     factors,
                     write_surface_curve_mode,
-                    write_tessellated,
+                    the_progress,
                 );
                 (mk.value(), mk.tessellated_value())
             } else {
@@ -152,6 +165,7 @@ pub fn make_for_mode(
                 write_surface_curve_mode,
                 write_tessellated,
                 write_schema,
+                the_progress,
             );
             (mk.value(), mk.tessellated_value())
         }

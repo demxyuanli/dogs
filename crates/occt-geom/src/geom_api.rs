@@ -40,6 +40,7 @@ use crate::extrema::ExtremaPair;
 use crate::extrema_ss::ExtremaExtSS;
 use crate::projlib;
 use crate::surface::Surface;
+use occt_core::precision::PCONFUSION;
 
 /// Orthogonal projection of a point onto a curve (nearest solution).
 pub struct PointOnCurve {
@@ -419,6 +420,259 @@ impl ExtremaCurveCurve {
     }
 }
 
+/// One `Extrema_ExtCS` solution: the curve parameter, the surface parameters
+/// and the two points (`Extrema_POnCurv` / `Extrema_POnSurf`).
+#[derive(Debug, Clone, Copy, Default)]
+struct ExtremaCurveSurfacePair {
+    /// `Extrema_POnCurv::Parameter()`.
+    w: f64,
+    /// `Extrema_POnSurf::Parameter(U, V)`.
+    u: f64,
+    /// `Extrema_POnSurf::Parameter(U, V)`.
+    v: f64,
+    /// `Extrema_POnCurv::Value()`.
+    p_curve: GpPnt,
+    /// `Extrema_POnSurf::Value()`.
+    p_surf: GpPnt,
+    /// `sqrt(myExtCS.SquareDistance(Index))`.
+    distance: f64,
+}
+
+/// `GeomAPI_ExtremaCurveSurface`
+/// (`GeomAPI_ExtremaCurveSurface.hxx:54-167`,
+/// `GeomAPI_ExtremaCurveSurface.cxx:29-227`).
+///
+/// `Init` runs `Extrema_ExtCS` with `Tol = Precision::PConfusion()`
+/// (`cxx:65-68`): the two-argument overload takes the curve's own range, the
+/// explicit-range one installs `[Wmin, Wmax]` on the curve adaptor and
+/// `[Umin, Umax] x [Vmin, Vmax]` on the surface adaptor before `Initialize` /
+/// `Perform` (`cxx:103-107`). The result is
+/// `myIsDone = myExtCS.IsDone() && (myExtCS.IsParallel() || myExtCS.NbExt() > 0)`
+/// plus the index of the smallest `SquareDistance` (`cxx:69-87`).
+/// `Points`, `Parameters` and `Distance` answer for the index their caller
+/// passes (`cxx:146-182`).
+///
+/// Like [`ExtremaCurveCurve`], the port extracts the solutions eagerly instead
+/// of retaining a `myExtCS`: the adaptors' `&dyn` borrows cannot outlive the
+/// call. `Extrema()` (`hxx:161`) therefore has no counterpart here.
+pub struct ExtremaCurveSurface {
+    /// `myExtCS` solution vector, in the order `Perform` produced it.
+    extrema: Vec<ExtremaCurveSurfacePair>,
+    /// `myIsDone` (`cxx:69` / `cxx:109`).
+    is_done: bool,
+    /// `myIndex` (`cxx:74` / `cxx:114`), 1-based; `0` while `!myIsDone`.
+    index: i32,
+    /// `myExtCS.IsDone()` (`cxx:69`), kept because `IsParallel()` (hxx:142)
+    /// answers from `myExtCS` rather than from `myIsDone`.
+    ext_cs_done: bool,
+    /// `myExtCS.IsParallel()` (`cxx:69`).
+    is_parallel: bool,
+}
+
+impl ExtremaCurveSurface {
+    /// `GeomAPI_ExtremaCurveSurface(Curve, Surface)` (`cxx:38-42`) -> `Init`
+    /// (`cxx:60-88`).
+    pub fn new(c: &dyn Curve, s: &dyn Surface) -> Self {
+        Self::from_ext_cs(Self::run(c, s, c.first_parameter(), c.last_parameter(), None))
+    }
+
+    /// `GeomAPI_ExtremaCurveSurface(Curve, Surface, Wmin, Wmax, Umin, Umax,
+    /// Vmin, Vmax)` (`cxx:45-56`) -> `Init` (`cxx:92-127`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_ranges(
+        c: &dyn Curve,
+        s: &dyn Surface,
+        wmin: f64,
+        wmax: f64,
+        umin: f64,
+        umax: f64,
+        vmin: f64,
+        vmax: f64,
+    ) -> Self {
+        Self::from_ext_cs(Self::run(
+            c,
+            s,
+            wmin,
+            wmax,
+            Some((umin, umax, vmin, vmax)),
+        ))
+    }
+
+    /// `Init(Curve, Surface)` (`cxx:60-88`).
+    pub fn init(&mut self, c: &dyn Curve, s: &dyn Surface) {
+        *self = Self::new(c, s);
+    }
+
+    /// `Init(Curve, Surface, Wmin, Wmax, Umin, Umax, Vmin, Vmax)`
+    /// (`cxx:92-127`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_with_ranges(
+        &mut self,
+        c: &dyn Curve,
+        s: &dyn Surface,
+        wmin: f64,
+        wmax: f64,
+        umin: f64,
+        umax: f64,
+        vmin: f64,
+        vmax: f64,
+    ) {
+        *self = Self::with_ranges(c, s, wmin, wmax, umin, umax, vmin, vmax);
+    }
+
+    /// The `GeomAdaptor_Curve` / `GeomAdaptor_Surface` construction plus
+    /// `Initialize` / `Perform` of `cxx:62-68` and `cxx:104-108`.
+    fn run<'a>(
+        c: &dyn Curve,
+        s: &'a dyn Surface,
+        wmin: f64,
+        wmax: f64,
+        surf_range: Option<(f64, f64, f64, f64)>,
+    ) -> crate::extrema_cs::ExtCS<'a> {
+        let mut ext_cs = crate::extrema_cs::ExtCS::new();
+        match surf_range {
+            Some((umin, umax, vmin, vmax)) => {
+                ext_cs.initialize_range(s, umin, umax, vmin, vmax, PCONFUSION, PCONFUSION);
+            }
+            None => ext_cs.initialize(s, PCONFUSION, PCONFUSION),
+        }
+        ext_cs.perform(c, wmin, wmax);
+        ext_cs
+    }
+
+    /// `cxx:69-87` / `cxx:109-126`: `myIsDone`, `myIndex` and the solutions.
+    fn from_ext_cs(ext_cs: crate::extrema_cs::ExtCS<'_>) -> Self {
+        let ext_cs_done = ext_cs.is_done();
+        let is_parallel = if ext_cs_done {
+            ext_cs.is_parallel()
+        } else {
+            false
+        };
+        let nb = if ext_cs_done { ext_cs.nb_ext() } else { 0 };
+        let is_done = ext_cs_done && (is_parallel || nb > 0);
+
+        let mut extrema = Vec::with_capacity(nb);
+        let mut index = 0i32;
+        if is_done {
+            for i in 1..=nb {
+                let (pc, ps) = ext_cs.points(i);
+                let (u, v) = ps.parameter();
+                extrema.push(ExtremaCurveSurfacePair {
+                    w: pc.parameter(),
+                    u,
+                    v,
+                    p_curve: *pc.value(),
+                    p_surf: ps.value(),
+                    distance: ext_cs.square_distance(i).sqrt(),
+                });
+            }
+            // `myIndex` is the first solution of the smallest distance
+            // (`cxx:75-86`).
+            index = 1;
+            let mut dist2_min = ext_cs.square_distance(1);
+            for i in 2..=nb {
+                let dist2 = ext_cs.square_distance(i);
+                if dist2 < dist2_min {
+                    dist2_min = dist2;
+                    index = i as i32;
+                }
+            }
+        }
+
+        Self {
+            extrema,
+            is_done,
+            index,
+            ext_cs_done,
+            is_parallel,
+        }
+    }
+
+    /// `NbExtrema()` (`cxx:132-143`): `myExtCS.NbExt()` while done, else `0`.
+    pub fn nb_extrema(&self) -> i32 {
+        if self.is_done {
+            self.extrema.len() as i32
+        } else {
+            0
+        }
+    }
+
+    /// `myIndex`: the 1-based index of the smallest distance, `0` when not
+    /// done.
+    pub fn index(&self) -> i32 {
+        self.index
+    }
+
+    /// `IsParallel()` (`hxx:142`): `myExtCS.IsParallel()`, which raises
+    /// `StdFail_NotDone` when `myExtCS` is not done.
+    pub fn is_parallel(&self) -> bool {
+        assert!(
+            self.ext_cs_done,
+            "Extrema_ExtCS::IsParallel: StdFail_NotDone"
+        );
+        self.is_parallel
+    }
+
+    /// `Points(Index, P1, P2)` (`cxx:146-155`): `P1` on the curve, `P2` on the
+    /// surface.
+    pub fn points(&self, index: i32) -> (GpPnt, GpPnt) {
+        assert!(
+            index >= 1 && index <= self.nb_extrema(),
+            "GeomAPI_ExtremaCurveSurface::Points: Standard_OutOfRange"
+        );
+        let e = &self.extrema[index as usize - 1];
+        (e.p_curve, e.p_surf)
+    }
+
+    /// `Parameters(Index, W, U, V)` (`cxx:161-171`).
+    pub fn parameters(&self, index: i32) -> (f64, f64, f64) {
+        assert!(
+            index >= 1 && index <= self.nb_extrema(),
+            "GeomAPI_ExtremaCurveSurface::Parameters: Standard_OutOfRange"
+        );
+        let e = &self.extrema[index as usize - 1];
+        (e.w, e.u, e.v)
+    }
+
+    /// `Distance(Index)` (`cxx:176-182`): `sqrt(myExtCS.SquareDistance(Index))`.
+    pub fn distance(&self, index: i32) -> f64 {
+        assert!(
+            index >= 1 && index <= self.nb_extrema(),
+            "GeomAPI_ExtremaCurveSurface::Distance: Standard_OutOfRange"
+        );
+        self.extrema[index as usize - 1].distance
+    }
+
+    /// `NearestPoints(PC, PS)` (`cxx:187-192`): `Points(myIndex, PC, PS)`.
+    pub fn nearest_points(&self) -> (GpPnt, GpPnt) {
+        assert!(
+            self.is_done,
+            "GeomAPI_ExtremaCurveSurface::NearestPoints: StdFail_NotDone"
+        );
+        self.points(self.index)
+    }
+
+    /// `LowerDistanceParameters(W, U, V)` (`cxx:196-200`):
+    /// `Parameters(myIndex, W, U, V)`.
+    pub fn lower_distance_parameters(&self) -> (f64, f64, f64) {
+        assert!(
+            self.is_done,
+            "GeomAPI_ExtremaCurveSurface::LowerDistanceParameters: StdFail_NotDone"
+        );
+        self.parameters(self.index)
+    }
+
+    /// `LowerDistance()` (`cxx:204-209`):
+    /// `sqrt(myExtCS.SquareDistance(myIndex))`.
+    pub fn lower_distance(&self) -> f64 {
+        assert!(
+            self.is_done,
+            "GeomAPI_ExtremaCurveSurface::LowerDistance: StdFail_NotDone"
+        );
+        self.extrema[self.index as usize - 1].distance
+    }
+}
+
 /// `GeomAPI_ExtremaSurfaceSurface`
 /// (`GeomAPI_ExtremaSurfaceSurface.hxx:49-182`,
 /// `GeomAPI_ExtremaSurfaceSurface.cxx:26-243`).
@@ -574,44 +828,14 @@ pub fn tangent_at(c: &dyn Curve, u: f64) -> GpVec {
     v.normalized()
 }
 
-/// Approximate bounding box of a curve by sampling `(pmin, pmax)`.
-/// Unbounded curves are sampled over a clamped `[-1, 1]` proxy window.
-pub fn curve_bounding_box(c: &dyn Curve, samples: usize) -> (GpPnt, GpPnt) {
-    let (a, b) = finite_range(c.first_parameter(), c.last_parameter());
-    let n = samples.max(1);
-    let mut min = GpPnt::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let mut max = GpPnt::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for i in 0..=n {
-        let p = c.d0(a + (b - a) * i as f64 / n as f64);
-        min.coord.x = min.coord.x.min(p.x());
-        min.coord.y = min.coord.y.min(p.y());
-        min.coord.z = min.coord.z.min(p.z());
-        max.coord.x = max.coord.x.max(p.x());
-        max.coord.y = max.coord.y.max(p.y());
-        max.coord.z = max.coord.z.max(p.z());
-    }
-    (min, max)
-}
-
-/// Approximate p-curve of `c` on `s`: projection of each curve sample onto the
-/// surface, sampled at `samples` parameter values.
-pub fn pcurve_of_curve_on_surface(c: &dyn Curve, s: &dyn Surface, samples: usize) -> Vec<GpPnt2d> {
-    let (a, b) = finite_range(c.first_parameter(), c.last_parameter());
-    let n = samples.max(2);
-    let mut out: Vec<GpPnt2d> = Vec::with_capacity(n);
-    for i in 0..n {
-        let u = a + (b - a) * i as f64 / (n - 1) as f64;
-        match project_point_on_surface(s, &c.d0(u), occt_core::precision::PCONFUSION) {
-            Some(ps) => out.push(GpPnt2d::new(ps.u, ps.v)),
-            // `GeomAPI_ProjectPointOnSurf` reports not-done for this sample;
-            // repeat the previous parameter rather than dropping the point.
-            // (OCCT's projector retries with `ShapeAnalysis_Surface::ValueOfUV`,
-            // `ShapeAnalysis_Surface.cxx:1449-1459`, which the port lacks.)
-            None => out.push(out.last().copied().unwrap_or(GpPnt2d::new(0.0, 0.0))),
-        }
-    }
-    out
-}
+// 2026-12-05: `curve_bounding_box` (sampling envelope over a clamped `[-1, 1]`
+// proxy window) and `pcurve_of_curve_on_surface` (per-sample projection) were
+// removed. Neither exists in OCCT: the curve box is
+// `GeomBndLib_Curve::Box(U1, U2, Tol)`, already ported as
+// `crate::geom_bnd_lib::curve3d::box_curve` (analytic conic/spline arms, exact
+// `Bnd_Box` open/closed flags); the p-curve is
+// `BRepTools_CurveOnSurface` / `ProjLib_ProjectedCurve`. Both helpers had zero
+// production callers.
 
 // --- internals -------------------------------------------------------------
 
@@ -726,22 +950,12 @@ pub fn to_2d(c: &dyn Curve, pln: &GpPln) -> Option<Arc<dyn Curve2d>> {
     None
 }
 
-/// Finite, sane sampling bounds; unbounded ranges clamp to `[-1, 1]`.
-fn finite_range(a: f64, b: f64) -> (f64, f64) {
-    if a.is_finite() && b.is_finite() && b > a {
-        (a, b)
-    } else {
-        (-1.0, 1.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::circle::GeomCircle;
-    use crate::line::GeomLine;
     use crate::plane::GeomPlane;
-    use occt_core::gp::{GpAx2, GpAx3, GpCirc, GpDir, GpPln};
+    use occt_core::gp::{GpAx2, GpAx3, GpCirc, GpPln};
 
     #[test]
     fn project_point_onto_circle() {
@@ -774,18 +988,19 @@ mod tests {
     }
 
     #[test]
-    fn bbox_and_pcurve() {
+    fn curve_box_matches_geom_bnd_lib() {
+        // The curve box is `GeomBndLib_Curve::Box(U1, U2, Tol)` -- the analytic
+        // Circle arm (`GeomBndLib_Circle::Box`), not a sampling envelope.
         let circle = GeomCircle::new(GpCirc::new(GpAx2::standard(), 1.0));
-        let (pmin, pmax) = curve_bounding_box(&circle as &dyn Curve, 64);
-        assert!((pmin.x() + 1.0).abs() < 1e-6 && (pmax.x() - 1.0).abs() < 1e-6);
-
-        let plane = GeomPlane::new(GpPln::new(GpAx3::standard()));
-        let line = GeomLine::from_pnt_dir(GpPnt::new(0.5, 0.5, 0.0), GpDir::new(1.0, 0.0, 0.0).unwrap());
-        let pc = pcurve_of_curve_on_surface(&line as &dyn Curve, &plane as &dyn Surface, 4);
-        assert_eq!(pc.len(), 4);
-        // Unbounded line sampled over the [-1, 1] proxy window: first/last
-        // samples land at (0.5, 0.5, 0) ± (1, 0, 0) → (u, v) = (x, y).
-        assert!((pc[0].x() - -0.5).abs() < 1e-6 && (pc[0].y() - 0.5).abs() < 1e-6);
-        assert!((pc[3].x() - 1.5).abs() < 1e-6 && (pc[3].y() - 0.5).abs() < 1e-6);
+        let b = crate::geom_bnd_lib::curve3d::box_curve(
+            &circle as &dyn Curve,
+            0.0,
+            std::f64::consts::TAU,
+            0.0,
+        );
+        let (xmin, xmax, ymin, ymax, zmin, zmax) = b.get().expect("circle box");
+        assert!((xmin + 1.0).abs() < 1e-9 && (xmax - 1.0).abs() < 1e-9, "x {xmin} {xmax}");
+        assert!((ymin + 1.0).abs() < 1e-9 && (ymax - 1.0).abs() < 1e-9, "y {ymin} {ymax}");
+        assert!(zmin.abs() < 1e-9 && zmax.abs() < 1e-9, "z {zmin} {zmax}");
     }
 }

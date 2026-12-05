@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_topo::abs::ShapeType;
 
 // Diagnostic only (DOGS_WRITE): TransferSubShape stage totals.
@@ -35,6 +36,7 @@ pub(crate) fn transfer_compound(
     sdr0: usize,
     fp: &FinderProcess,
     factors: &StepDataFactors,
+    the_progress: &ProgressRange,
 ) -> Option<BinderHandle> {
     let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
     let the_shape = mapper.value().clone();
@@ -115,7 +117,14 @@ pub(crate) fn transfer_compound(
         ctx.next_level();
     }
 
+    // `Message_ProgressScope aPS(theProgress, nullptr, nbs)` (`cxx:1837`).
+    let a_ps = ProgressScope::new(the_progress, None, rep_item_seq.len() as f64, false);
     for (idx, item) in rep_item_seq.iter().enumerate() {
+        // `i <= nbs && aPS.More()` (`cxx:1838`).
+        if !a_ps.more() {
+            break;
+        }
+        let a_item_range = a_ps.next_step();
         let t_item = std::time::Instant::now();
         if trace && (idx % 25 == 0 || idx + 1 == rep_item_seq.len()) {
             eprintln!(
@@ -134,6 +143,7 @@ pub(crate) fn transfer_compound(
             factors,
             Some(&nm_group),
             is_manifold,
+            &a_item_range,
         );
         if let Some(ax) = ax1 {
             item_seq.push(ax);
@@ -228,6 +238,7 @@ pub(crate) fn transfer_sub_shape(
     factors: &StepDataFactors,
     shape_group: Option<&[TopoShape]>,
     is_manifold: bool,
+    the_progress: &ProgressRange,
 ) -> Option<BinderHandle> {
     let mapper0 = start.as_any().downcast_ref::<ShapeMapper>()?;
     let shape = mapper0.value().clone();
@@ -324,6 +335,7 @@ pub(crate) fn transfer_sub_shape(
             factors,
             shape_group,
             is_manifold,
+            the_progress,
         );
         if child_pd.is_some() {
             actor.pop_parent_pd();

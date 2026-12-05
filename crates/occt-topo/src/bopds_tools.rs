@@ -5,6 +5,37 @@ use crate::abs::ShapeType;
 use crate::brep_tool::BRepTool;
 use crate::shape::{TopoShape, Vertex};
 
+/// `BRepAdaptor_Surface::GetType()` over a `dyn Surface` — the dynamic-type
+/// test order of `GeomAdaptor_Surface::Load`, answered through the trait
+/// accessors. Used by `BOPAlgo_CheckerSI::CheckFaceSelfIntersection`
+/// (`BOPAlgo_CheckerSI.cxx:441-459`).
+pub fn surface_type_of(s: &dyn occt_geom::surface::Surface) -> occt_core::kernel::geomabs::SurfaceType {
+    use occt_core::kernel::geomabs::SurfaceType;
+    if s.gp_pln().is_some() {
+        SurfaceType::Plane
+    } else if s.gp_cylinder().is_some() {
+        SurfaceType::Cylinder
+    } else if s.gp_cone().is_some() {
+        SurfaceType::Cone
+    } else if s.gp_sphere().is_some() {
+        SurfaceType::Sphere
+    } else if s.gp_torus().is_some() {
+        SurfaceType::Torus
+    } else if s.is_bezier_surface() {
+        SurfaceType::BezierSurface
+    } else if s.is_bspline_surface() {
+        SurfaceType::BSplineSurface
+    } else if s.is_surface_of_revolution() {
+        SurfaceType::SurfaceOfRevolution
+    } else if s.is_surface_of_linear_extrusion() {
+        SurfaceType::SurfaceOfExtrusion
+    } else if s.is_offset_surface() {
+        SurfaceType::OffsetSurface
+    } else {
+        SurfaceType::OtherSurface
+    }
+}
+
 /// Returns the type of the shape.
 pub fn shape_type(s: &TopoShape) -> ShapeType {
     s.shape_type()

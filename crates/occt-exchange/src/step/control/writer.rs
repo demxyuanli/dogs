@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use occt_core::message::ProgressRange;
 use occt_topo::shape::TopoShape;
 
 use crate::if_select::enums::ReturnStatus;
@@ -99,6 +100,16 @@ impl Writer {
 
     /// `Transfer` (`cxx:100+`).
     pub fn transfer(&mut self, shape: &TopoShape, mode: StepModelType) -> ReturnStatus {
+        self.transfer_with_progress(shape, mode, &ProgressRange::default())
+    }
+
+    /// `Transfer(sh, mode, compgraph, theProgress)` (`STEPControl_Writer.cxx:100-160`).
+    pub fn transfer_with_progress(
+        &mut self,
+        shape: &TopoShape,
+        mode: StepModelType,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
         // `STEPControl_Controller::TransferWriteShape` (`cxx:466-470`) hands the
         // model's `write.assembly` value to the write actor before every
         // transfer: `ActWrite->SetGroupMode(aModel->InternalParameters
@@ -121,7 +132,8 @@ impl Writer {
                 actor.set_mode_trans(mode.to_mode_trans());
             }
         }
-        sess.transfer_write_shape(shape, true)
+        // `thesession->TransferWriteShape(sh, compgraph, theProgress)` (`cxx:159`).
+        sess.transfer_write_shape_with_progress(shape, true, the_progress)
     }
 
     /// `Write` file path.

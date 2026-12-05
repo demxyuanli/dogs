@@ -98,8 +98,10 @@ pub fn make_blocks<F: PaveFillerLike>(f: &mut F) -> Result<(), String> {
 /// ([`BopdsPaveBlock::has_same_bounds`]), or when their endpoint parameters
 /// coincide within `Precision::PConfusion()` (in either orientation). For each
 /// such group a common block is recorded through
-/// [`crate::bopds::BopdsDS::update_common_block`]; the same edge may appear in
-/// several groups when it carries several distinct intervals.
+/// [`crate::bopds::BopdsDS::set_common_block`], the port of
+/// `BOPAlgo_Tools::PerformCommonBlocks` + `BOPDS_DS::SetCommonBlock`; the same
+/// edge may appear in several groups when it carries several distinct
+/// intervals.
 ///
 /// Steps:
 /// 1. per source edge, sort the pave blocks by range and merge adjacent blocks
@@ -167,10 +169,22 @@ pub fn make_blocks_full<F: PaveFillerLike>(f: &mut F) -> Result<(), String> {
             }
         }
     }
+    // Register each group as one common block, exactly as
+    // `BOPAlgo_Tools::PerformCommonBlocks` does after `FillMap`
+    // (`BOPAlgo_Tools.cxx:215-241`): the collected blocks become the block list
+    // of a `BOPDS_CommonBlock` and every member is bound to it through
+    // `SetCommonBlock` (`BOPDS_DS.cxx:691-695`).
+    //
+    // This is deliberately not `BOPDS_DS::UpdateCommonBlock`: that method only
+    // *re-splits* the blocks of an already registered common block and rebinds
+    // the pieces (`BOPDS_DS.cxx:557-653`), so a freshly grouped block — neither
+    // marked `IsToUpdate` nor carrying extra paves — would be dropped by its
+    // `if (!aPaveBlocksOfCommonBlock.First()->IsToUpdate()) return;` guard.
     for cb in groups {
-        let fuzzy_value = f.fuzzy_value();
-        f.ds_mut()
-            .update_common_block_with_fuzzy(&cb, fuzzy_value);
+        let members = cb.pave_blocks().to_vec();
+        for pb in &members {
+            f.ds_mut().set_common_block(pb, cb.clone());
+        }
     }
 
     // 3. Split every block that accumulated extra paves.

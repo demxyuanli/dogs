@@ -9,12 +9,12 @@
 //! (`GCPnts_AbscissaPoint.cxx:305-423`) -> `CPnts_AbscissaPoint::Length`
 //! (`CPnts_AbscissaPoint.cxx:148-207`) -> `math_GaussSingleIntegration` path.
 //!
-//! **Faithful (task R2-18b)**: [`curve2d_intersections`] runs the faithful
-//! `Extrema_ExtCC2d` -> `Extrema_ECC2d` (=`Extrema_GGenExtCC`) engine
-//! (`crate::extrema2d::ExtremaExtCC2d`) for every non-analytic pair and keeps
-//! the extrema whose distance is within the caller's tolerance.
-//! `Extrema_ExtCC2d` only returns *extrema*; the `distance <= tol` intersection
-//! filter is this caller's semantics (see [`curve2d_intersections`]).
+//! **Removed (2026-12-05)**: `curve2d_intersections` and its helpers. OCCT has
+//! no "extrema-as-intersection" adapter — 2D curve/curve intersection is only
+//! `Geom2dAPI_InterCurveCurve` -> `Geom2dInt_GInter`
+//! (`IntCurve_IntCurveCurveGen`), now reached through
+//! [`crate::geom2d_api::intersect_curves`]. `Extrema_ExtCC2d`
+//! ([`crate::extrema2d::ExtremaExtCC2d`]) keeps its real callers.
 //!
 //! The old 256x256 sampler and its helpers were **deleted** once
 //! `occt_math::globoptmin::GlobOptMin` grew OCCT's bounded local refinement --
@@ -288,213 +288,16 @@ pub fn curve2d_distance_to_point(c: &dyn Curve2d, p: &GpPnt2d, tol: f64) -> f64 
     curve2d_closest_point(c, p, tol).map_or(f64::INFINITY, |(_, q)| q.distance(p))
 }
 
-/// Intersection points of two curves. Returns `(u, v, point)` where `u`/`v`
-/// are the parameters on `a`/`b`.
-///
-/// **Analytic pairs go through `IntAna2d_AnaIntersection`** (the faithful port in
-/// [`occt_core::intana2d`]): line/line (`perform_lin_lin`), line/circle
-/// (`perform_lin_circ`), circle/circle (`perform_circ_circ`), line/conic
-/// (`perform_lin_conic`), circle/conic (`perform_circ_conic`) and
-/// ellipse/parabola/hyperbola against a conic (`perform_{elips,parab,hypr}_conic`).
-/// Pairs whose first curve is not the specialized operand are evaluated with the
-/// arguments swapped and their parameters swapped back, so the result is always
-/// expressed on `a`/`b` as given.
-///
-/// **Every other pair runs the faithful `Extrema_ExtCC2d`** (task R2-18b): the
-/// extrema engine behind `Extrema_ExtCC2d::Perform`'s general arm
-/// (`Extrema_ExtCC2d.cxx:435-451`) is `Extrema_ECC2d` = `Extrema_GGenExtCC`
-/// (`Extrema_ECC2d.hxx:27-34`), ported in [`crate::extrema2d::ExtremaExtCC2d`].
-/// Its solutions are pairs `(C1(u1), C2(u2))` that are stationary points of the
-/// distance; `Extrema_ExtCC2d` itself never compares that distance with a
-/// tolerance. The caller-level filter `distance <= tol` (and the midpoint
-/// convention for the reported point) is therefore this port's intersection
-/// semantics, not an OCCT branch: an intersection is a zero-distance extremum.
-/// The faithful general route is the only source (the 256x256 sampler was
-/// deleted once `math_GlobOptMin` gained OCCT's bounded local refinement).
-pub fn curve2d_intersections(a: &dyn Curve2d, b: &dyn Curve2d, tol: f64) -> Vec<(f64, f64, GpPnt2d)> {
-    if let Some(points) = analytic_intersections2d(a, b, tol) {
-        return points;
-    }
-    let mut out: Vec<(f64, f64, GpPnt2d)> = Vec::new();
-
-    // Faithful route: `Extrema_ExtCC2d` -> `Extrema_ECC2d` (`Extrema_GGenExtCC`).
-    let ext = crate::extrema2d::ExtremaExtCC2d::new(a, b);
-    for n in 1..=ext.nb_ext() {
-        let (u, pa, v, pb) = ext.points(n);
-        if pa.distance(&pb) <= tol {
-            push_intersection2d(&mut out, u, v, &pa, &pb, tol);
-        }
-    }
-
-    out
-}
-
-/// Append one intersection `(u, v)` with its point, skipping points already
-/// recorded within `max(tol, 1e-6)` (the same caller-level dedup the 256x256
-/// sampler used, `curve_ops.rs` history).
-fn push_intersection2d(
-    out: &mut Vec<(f64, f64, GpPnt2d)>,
-    u: f64,
-    v: f64,
-    pa: &GpPnt2d,
-    pb: &GpPnt2d,
-    tol: f64,
-) {
-    let mid = GpPnt2d::new((pa.x() + pb.x()) * 0.5, (pa.y() + pb.y()) * 0.5);
-    if out.iter().any(|(_, _, p)| p.distance(&mid) <= tol.max(1e-6)) {
-        return;
-    }
-    out.push((u, v, mid));
-}
-
-/// The analytic family of a 2D curve, in `Geom2dAdaptor_Curve::GetType` terms
-/// (`Geom2dAdaptor_Curve.cxx:96-120`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Analytic2d {
-    Lin,
-    Circ,
-    Elips,
-    Parab,
-    Hypr,
-}
-
-fn analytic_kind2d(c: &dyn Curve2d) -> Option<Analytic2d> {
-    if c.gp_lin2d().is_some() {
-        Some(Analytic2d::Lin)
-    } else if c.gp_circ2d().is_some() {
-        Some(Analytic2d::Circ)
-    } else if c.gp_elips2d().is_some() {
-        Some(Analytic2d::Elips)
-    } else if c.gp_parab2d().is_some() {
-        Some(Analytic2d::Parab)
-    } else if c.gp_hypr2d().is_some() {
-        Some(Analytic2d::Hypr)
-    } else {
-        None
-    }
-}
-
-/// The `IntAna2d_Conic` behind a 2D curve (`IntAna2d_Conic::SetLin2d` and
-/// friends, `IntAna2d_Conic.cxx`).
-fn conic_of2d(c: &dyn Curve2d) -> Option<occt_core::intana2d::IntAna2dConic> {
-    use occt_core::intana2d::IntAna2dConic;
-    if let Some(l) = c.gp_lin2d() {
-        return Some(IntAna2dConic::from_lin2d(&l));
-    }
-    if let Some(ci) = c.gp_circ2d() {
-        return Some(IntAna2dConic::from_circ2d(&ci));
-    }
-    if let Some(e) = c.gp_elips2d() {
-        return Some(IntAna2dConic::from_elips2d(&e));
-    }
-    if let Some(p) = c.gp_parab2d() {
-        return Some(IntAna2dConic::from_parab2d(&p));
-    }
-    if let Some(h) = c.gp_hypr2d() {
-        return Some(IntAna2dConic::from_hypr2d(&h));
-    }
-    None
-}
-
-/// Is `u` a parameter of the bounded curve `c`?
-///
-/// `IntAna2d_AnaIntersection` works on the *unbounded* conics, while callers of
-/// [`curve2d_intersections`] hand in bounded curves (and `Geom2dAPI_InterCurveCurve`
-/// intersects the bounded adaptors), so a conic root outside a curve's own range
-/// is not an intersection of the two curves. Periodic curves are tested through
-/// one period starting at their first parameter.
-fn param_on_curve2d(c: &dyn Curve2d, u: f64, tol: f64) -> bool {
-    let (a, b) = (c.first_parameter(), c.last_parameter());
-    if !a.is_finite() || !b.is_finite() {
-        return true;
-    }
-    let u = if c.is_periodic() {
-        let p = c.period();
-        if p > 0.0 {
-            a + (u - a).rem_euclid(p)
-        } else {
-            u
-        }
-    } else {
-        u
-    };
-    u >= a - tol && u <= b + tol
-}
-
-/// `IntAna2d_AnaIntersection` for the analytic pairs; `None` when the pair is not
-/// analytic (the caller falls back to the faithful `Extrema_ExtCC2d` route).
-///
-/// The **first** curve supplies the specialized operand of the OCCT overload —
-/// exactly the eight `Perform` methods the port exposes (`Lin,Lin`),
-/// (`Lin,Circ`), (`Circ,Circ`), (`Lin,Conic`), (`Circ,Conic`), (`Elips,Conic`),
-/// (`Parab,Conic`), (`Hypr,Conic`) — and the second is taken as an
-/// `IntAna2d_Conic`. The one exception is `(Circ, Lin)`, which OCCT writes as
-/// `Perform(Lin, Circ)`; the port calls it with the arguments swapped and swaps
-/// the resulting parameters back, so the answer is always on `a`/`b` as given.
-fn analytic_intersections2d(
-    a: &dyn Curve2d,
-    b: &dyn Curve2d,
-    tol: f64,
-) -> Option<Vec<(f64, f64, GpPnt2d)>> {
-    use occt_core::intana2d::IntAna2dAnaIntersection;
-    let (ka, kb) = (analytic_kind2d(a)?, analytic_kind2d(b)?);
-    let cb = conic_of2d(b)?;
-
-    let mut ana = IntAna2dAnaIntersection::new();
-    let swap;
-    match (ka, kb) {
-        (Analytic2d::Lin, Analytic2d::Lin) => {
-            ana.perform_lin_lin(&a.gp_lin2d()?, &b.gp_lin2d()?);
-            swap = false;
-        }
-        (Analytic2d::Lin, Analytic2d::Circ) => {
-            ana.perform_lin_circ(&a.gp_lin2d()?, &b.gp_circ2d()?);
-            swap = false;
-        }
-        (Analytic2d::Circ, Analytic2d::Lin) => {
-            ana.perform_lin_circ(&b.gp_lin2d()?, &a.gp_circ2d()?);
-            swap = true;
-        }
-        (Analytic2d::Circ, Analytic2d::Circ) => {
-            ana.perform_circ_circ(&a.gp_circ2d()?, &b.gp_circ2d()?);
-            swap = false;
-        }
-        (Analytic2d::Lin, _) => {
-            ana.perform_lin_conic(&a.gp_lin2d()?, &cb);
-            swap = false;
-        }
-        (Analytic2d::Circ, _) => {
-            ana.perform_circ_conic(&a.gp_circ2d()?, &cb);
-            swap = false;
-        }
-        (Analytic2d::Elips, _) => {
-            ana.perform_elips_conic(&a.gp_elips2d()?, &cb);
-            swap = false;
-        }
-        (Analytic2d::Parab, _) => {
-            ana.perform_parab_conic(&a.gp_parab2d()?, &cb);
-            swap = false;
-        }
-        (Analytic2d::Hypr, _) => {
-            ana.perform_hypr_conic(&a.gp_hypr2d()?, &cb);
-            swap = false;
-        }
-    }
-
-    if !ana.is_done() {
-        return Some(Vec::new());
-    }
-    let mut out: Vec<(f64, f64, GpPnt2d)> = Vec::new();
-    for i in 1..=ana.nb_points() {
-        let p = ana.point(i);
-        let (u1, u2) = (p.param_on_first(), p.param_on_second());
-        let (u, v) = if swap { (u2, u1) } else { (u1, u2) };
-        if param_on_curve2d(a, u, tol) && param_on_curve2d(b, v, tol) {
-            out.push((u, v, *p.value()));
-        }
-    }
-    Some(out)
-}
+// 2026-12-05: the old `curve2d_intersections` wrapper was removed -- it had no
+// OCCT counterpart. OCCT intersects two 2D curves only through
+// `Geom2dAPI_InterCurveCurve` -> `Geom2dInt_GInter` (`IntCurve_IntCurveCurveGen`),
+// which returns `IntRes2d_IntersectionPoint`s with no distance-threshold filter
+// and no midpoint convention; the live port of that route is
+// `crate::geom2d_int::Geom2dIntGInter`, reached through
+// `crate::geom2d_api::intersect_curves`. The `Extrema_ExtCC2d` engine it wrapped
+// (`crate::extrema2d::ExtremaExtCC2d`) is still the faithful port of
+// `Extrema_ExtCC2d` for its actual callers; only the invented
+// "intersection = zero-distance extremum" adapter is gone.
 
 /// Exact intersection of two infinite lines (cross-product formula).
 /// `None` when the lines are parallel.
@@ -567,11 +370,13 @@ mod tests {
 
     #[test]
     fn circle_line_two_intersections() {
+        // Route: `Geom2dAPI_InterCurveCurve` -> `Geom2dInt_GInter`
+        // (`crate::geom2d_api::intersect_curves`), the OCCT intersector.
         let circle = Geom2dCircle::new(GpCirc2d::new(GpAx22d::standard(), 1.0));
         let line = Geom2dLine::from_pnt_dir(GpPnt2d::zero(), GpDir2d::new(1.0, 0.0).unwrap());
-        let hits = curve2d_intersections(&circle as &dyn Curve2d, &line as &dyn Curve2d, 1e-6);
+        let hits = crate::geom2d_api::intersect_curves(&circle as &dyn Curve2d, &line as &dyn Curve2d, 1e-6);
         assert_eq!(hits.len(), 2, "hits={hits:?}");
-        let mut xs: Vec<f64> = hits.iter().map(|(_, _, p)| p.x()).collect();
+        let mut xs: Vec<f64> = hits.iter().map(|h| h.point.x()).collect();
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!((xs[0] + 1.0).abs() < 1e-4, "x0={}", xs[0]);
         assert!((xs[1] - 1.0).abs() < 1e-4, "x1={}", xs[1]);

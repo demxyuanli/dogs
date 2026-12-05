@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_topo::abs::ShapeType;
 use occt_topo::shape::{Face, Shell, TopoShape};
 use occt_topo::topo_tools::explorer_shapes;
@@ -49,6 +50,28 @@ impl Builder {
         factors: &StepDataFactors,
         write_nonmanifold: i32,
     ) {
+        self.init_with_progress(
+            a_shape,
+            my_tool,
+            fp,
+            tessellated_geom_param,
+            factors,
+            write_nonmanifold,
+            &ProgressRange::default(),
+        )
+    }
+
+    /// `Init(..., theProgress)` (`cxx:62-243`).
+    pub fn init_with_progress(
+        &mut self,
+        a_shape: &TopoShape,
+        my_tool: &mut Tool,
+        fp: &FinderProcess,
+        tessellated_geom_param: i32,
+        factors: &StepDataFactors,
+        write_nonmanifold: i32,
+        the_progress: &ProgressRange,
+    ) {
         if my_tool.is_bound(a_shape) {
             self.error = BuilderError::BuilderDone;
             self.root.done = true;
@@ -67,7 +90,30 @@ impl Builder {
 
                 let mut seq: Vec<Arc<StepGeomItem>> = Vec::new();
                 let mut mk_face = MakeStepFace::new();
-                for fsh in explorer_shapes(a_shape, ShapeType::Face) {
+                // `Message_ProgressScope aPS(theProgress, nullptr,
+                // (theTessellatedGeomParam != 0) ? 2 : 1)` (`cxx:107`).
+                let a_ps = ProgressScope::new(
+                    the_progress,
+                    None,
+                    if tessellated_geom_param != 0 { 2.0 } else { 1.0 },
+                    false,
+                );
+                // `for (anExp.Init(myShell, TopAbs_FACE); anExp.More(); anExp.Next()) nbshapes++`
+                // (`cxx:110-113`).
+                let face_shapes = explorer_shapes(a_shape, ShapeType::Face);
+                // `Message_ProgressScope aPS1(aPS.Next(), nullptr, nbshapes)` (`cxx:114`).
+                let a_ps1 = ProgressScope::new(
+                    &a_ps.next_step(),
+                    None,
+                    face_shapes.len() as f64,
+                    false,
+                );
+                for fsh in face_shapes {
+                    // `anExp.More() && aPS1.More()` / `anExp.Next(), aPS1.Next()` (`cxx:115`).
+                    if !a_ps1.more() {
+                        break;
+                    }
+                    let a_face_range = a_ps1.next_step();
                     let Some(face) = Face::wrap(fsh) else {
                         continue;
                     };
@@ -77,6 +123,13 @@ impl Builder {
                             seq.push(fs);
                         }
                     }
+                    drop(a_face_range);
+                }
+
+                // `if (!aPS1.More()) return;` (`cxx:137-140`) — a user break abandons the
+                // shell without marking the root done, exactly like OCCT.
+                if !a_ps1.more() {
+                    return;
                 }
 
                 if seq.is_empty() {
@@ -104,7 +157,11 @@ impl Builder {
                     || (tessellated_geom_param == 2 && self.result.is_none())
                 {
                     if let Some(tess) = super::make_tessellated_item::make_tessellated_shell(
-                        &my_shell, my_tool, fp, factors,
+                        &my_shell,
+                        my_tool,
+                        fp,
+                        factors,
+                        &a_ps.next_step(),
                     ) {
                         self.tessellated = Some(tess);
                         self.error = BuilderError::BuilderDone;
@@ -125,8 +182,16 @@ impl Builder {
                 if tessellated_geom_param == 1
                     || (tessellated_geom_param == 2 && !mk_face.is_done())
                 {
+                    // `Message_ProgressScope aPS(theProgress, nullptr, 1)` (`cxx:208`) and
+                    // `MkTessFace.Init(..., aPS.Next())` (`cxx:211`).
+                    let a_ps = ProgressScope::new(the_progress, None, 1.0, false);
                     if let Some(tess) = super::make_tessellated_item::make_tessellated_face(
-                        &face, my_tool, fp, false, factors,
+                        &face,
+                        my_tool,
+                        fp,
+                        false,
+                        factors,
+                        &a_ps.next_step(),
                     ) {
                         self.tessellated = Some(tess);
                         tess_done = true;

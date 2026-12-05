@@ -2,11 +2,19 @@
 
 use std::sync::{Arc, OnceLock};
 
+use occt_core::message::ProgressRange;
+use occt_topo::abs::ShapeType;
+use occt_topo::shape::TopoShape;
+use occt_topo::shape_upgrade::RemoveLocations;
+
+use crate::if_select::enums::ReturnStatus;
 use crate::if_select::interface::{Static, StaticKind};
 use crate::if_select::io::WorkLibrary;
 use crate::if_select::interface::SharedModelTable;
 use crate::if_select::model::{InterfaceModel, NamedProtocol, Protocol};
 use crate::transfer::actor::{ActorOfFinderProcess, ActorOfTransientProcess};
+use crate::transfer::process::FinderProcess;
+use crate::xs_algo::merge_shape_transfer_info_fp_pairs;
 use crate::xs_control::{Controller, ControllerBase, SessionNamedItem, XsWorkSession};
 
 use crate::step_select::StepSelectWorkLibrary;
@@ -14,6 +22,7 @@ use crate::step_select::StepSelectWorkLibrary;
 use super::actor_read::ActorRead;
 use super::actor_write::ActorWrite;
 use super::step_model_type::StepModelType;
+use super::write_params::StepWriteParams;
 
 /// `STEPControl_Controller` — STEP norm adaptor (`cxx:58-`).
 pub struct StepController {
@@ -92,7 +101,6 @@ impl Controller for StepController {
     fn short_name(&self) -> &str {
         &self.base.short_name
     }
-
     fn long_name(&self) -> &str {
         &self.base.long_name
     }
@@ -116,6 +124,68 @@ impl Controller for StepController {
 
     fn adaptor_write(&self) -> Option<Arc<dyn ActorOfFinderProcess>> {
         self.base.adaptor_write.clone()
+    }
+
+    /// `STEPControl_Controller::TransferWriteShape`
+    /// (`STEPControl_Controller.cxx:452-487`): the STEP-specific override of
+    /// `XSControl_Controller::TransferWriteShape`. It validates `modeshape`,
+    /// hands `WriteAssembly` to the write actor, and — when
+    /// `WriteNonmanifold` is on — bakes every location of the shape into its
+    /// geometry with `ShapeUpgrade_RemoveLocations` (`remove_level` COMPOUND)
+    /// before the transfer, then merges that removal into the finder process
+    /// (`MergeShapeTransferInfo`, `:483-486`).
+    fn transfer_write_shape_with_progress(
+        &self,
+        shape: &TopoShape,
+        fp: &FinderProcess,
+        model: Arc<dyn InterfaceModel>,
+        modetrans: i32,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
+        // `if (modeshape < 0 || modeshape > 4) return IFSelect_RetError;`
+        // (`cxx:459-462`).
+        if !(0..=4).contains(&modetrans) {
+            return ReturnStatus::RetError;
+        }
+        let params = StepWriteParams::from_statics();
+        // `ActWrite->SetGroupMode(aModel->InternalParameters.WriteAssembly)`
+        // (`cxx:466-470`).
+        if let Some(actor) = self.base.adaptor_write.as_ref() {
+            actor.set_group_mode(params.write_assembly);
+        }
+        let mut a_shape = shape.clone();
+        // `if (aModel->InternalParameters.WriteNonmanifold)` (`cxx:472-480`).
+        // The removal map is `aModifedMap`, handed to
+        // `XSAlgo_ShapeProcessor::MergeShapeTransferInfo` at `cxx:483-486`.
+        let mut a_rem_loc: Option<RemoveLocations> = None;
+        if params.write_nonmanifold != 0 {
+            let mut rem_loc = RemoveLocations::new();
+            rem_loc.set_remove_level(ShapeType::Compound);
+            rem_loc.remove(&a_shape);
+            if let Some(result) = rem_loc.result() {
+                a_shape = result.clone();
+            }
+            a_rem_loc = Some(rem_loc);
+        }
+        // `XSControl_Controller::TransferWriteShape(aShape, FP, model,
+        // modeshape, theProgress)` (`cxx:481-482`).
+        let Some(actor) = self.base.adaptor_write.clone() else {
+            return ReturnStatus::RetError;
+        };
+        let a_status = crate::xs_control::controller::transfer_write_shape_via_actor(
+            actor,
+            &a_shape,
+            fp,
+            model,
+            modetrans,
+            the_progress,
+        );
+        // `XSAlgo_ShapeProcessor::MergeShapeTransferInfo(FP, aModifedMap,
+        // handle<ShapeExtend_MsgRegistrator>())` (`cxx:483-486`).
+        if let Some(rem_loc) = &a_rem_loc {
+            merge_shape_transfer_info_fp_pairs(fp, rem_loc.modified_shapes());
+        }
+        a_status
     }
 
     fn set_mode_write(&self, modemin: i32, modemax: i32) {

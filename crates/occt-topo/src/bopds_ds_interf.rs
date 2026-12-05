@@ -232,6 +232,16 @@ impl BopdsDS {
             .any(|&sub| self.has_interf_shape_sub_shapes(sub, the_index2))
     }
 
+    /// Empties the flat pair set (`myDS->Interferences()`).
+    ///
+    /// `BOPAlgo_CheckerSI::CheckFaceSelfIntersection` starts with `aMPK.Clear()`
+    /// (`BOPAlgo_CheckerSI.cxx:425`). The typed per-type arrays are left
+    /// untouched, exactly as OCCT leaves them.
+    pub fn clear_interferences(&mut self) {
+        self.interferences.clear();
+        self.interfered.clear();
+    }
+
     /// Returns the set of interfering pairs.
     pub fn interferences(&self) -> &HashSet<(usize, usize)> {
         &self.interferences
@@ -429,6 +439,83 @@ impl BopdsDS {
             it.set_index_new(n);
         }
         arr.push(it);
+    }
+
+    /// Returns the typed V/Solid interference records
+    /// (`BOPDS_DS::InterfVZ`).
+    pub fn interf_vz(&self) -> &[BopdsInterf] {
+        &self.interf_vz
+    }
+
+    /// Returns the typed E/Solid interference records
+    /// (`BOPDS_DS::InterfEZ`).
+    pub fn interf_ez(&self) -> &[BopdsInterf] {
+        &self.interf_ez
+    }
+
+    /// Returns the typed F/Solid interference records
+    /// (`BOPDS_DS::InterfFZ`).
+    pub fn interf_fz(&self) -> &[BopdsInterf] {
+        &self.interf_fz
+    }
+
+    /// Returns the typed Solid/Solid interference records
+    /// (`BOPDS_DS::InterfZZ`).
+    pub fn interf_zz(&self) -> &[BopdsInterf] {
+        &self.interf_zz
+    }
+
+    /// Mutable V/Solid interference array (`BOPDS_DS::ChangeInterfVZ`).
+    pub fn interf_vz_mut(&mut self) -> &mut Vec<BopdsInterf> {
+        &mut self.interf_vz
+    }
+
+    /// Mutable E/Solid interference array (`BOPDS_DS::ChangeInterfEZ`).
+    pub fn interf_ez_mut(&mut self) -> &mut Vec<BopdsInterf> {
+        &mut self.interf_ez
+    }
+
+    /// Mutable F/Solid interference array (`BOPDS_DS::ChangeInterfFZ`).
+    pub fn interf_fz_mut(&mut self) -> &mut Vec<BopdsInterf> {
+        &mut self.interf_fz
+    }
+
+    /// Mutable Solid/Solid interference array (`BOPDS_DS::ChangeInterfZZ`).
+    pub fn interf_zz_mut(&mut self) -> &mut Vec<BopdsInterf> {
+        &mut self.interf_zz
+    }
+
+    /// Appends a V/Solid interference record and registers the flat pair.
+    ///
+    /// `BOPAlgo_CheckerSI::PerformVZ` (`BOPAlgo_CheckerSI_1.cxx:311-318`):
+    /// `aVZs.Appended(); aVZ.SetIndices(nV, nZ); myDS->AddInterf(nV, nZ);` —
+    /// the record is appended only for a vertex classified `TopAbs_IN`, and
+    /// `AddInterf` is unconditional afterwards (it is not the
+    /// `if (AddInterf(...))` guard of `MakeSDVertices`).
+    pub fn add_interf_vz(&mut self, i1: usize, i2: usize) {
+        self.add_interf(i1, i2);
+        Self::append_interf(&mut self.interf_vz, i1, i2, None);
+    }
+
+    /// Appends an E/Solid interference record (`BOPAlgo_CheckerSI::PerformSZ`,
+    /// `BOPAlgo_CheckerSI_1.cxx:463-472`).
+    pub fn add_interf_ez(&mut self, i1: usize, i2: usize) {
+        self.add_interf(i1, i2);
+        Self::append_interf(&mut self.interf_ez, i1, i2, None);
+    }
+
+    /// Appends an F/Solid interference record (`BOPAlgo_CheckerSI::PerformSZ`,
+    /// `BOPAlgo_CheckerSI_1.cxx:473-478`).
+    pub fn add_interf_fz(&mut self, i1: usize, i2: usize) {
+        self.add_interf(i1, i2);
+        Self::append_interf(&mut self.interf_fz, i1, i2, None);
+    }
+
+    /// Appends a Solid/Solid interference record
+    /// (`BOPAlgo_CheckerSI::PerformZZ`, `BOPAlgo_CheckerSI_1.cxx:386-395`).
+    pub fn add_interf_zz(&mut self, i1: usize, i2: usize) {
+        self.add_interf(i1, i2);
+        Self::append_interf(&mut self.interf_zz, i1, i2, None);
     }
 
     /// Sets `index_new` on the typed record for `(i1, i2)` if present.

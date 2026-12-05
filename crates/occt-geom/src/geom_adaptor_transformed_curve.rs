@@ -177,6 +177,24 @@ impl GeomAdaptorTransformedCurve {
         (p, d1, d2)
     }
 
+    /// `EvalD3` (`cxx:291-308`): `myConSurf->D3` when a curve-on-surface is
+    /// loaded, else the basis `EvalD3`, with the four results transformed
+    /// (unconditionally here, unlike the surface adaptor's identity check).
+    pub fn eval_d3(&self, u: f64) -> (GpPnt, GpVec, GpVec, GpVec) {
+        let (mut p, mut d1, mut d2, mut d3) = if let Some(c) = &self.con_surf {
+            c.d3(u)
+        } else if let Some(c) = &self.curve {
+            c.d3(u)
+        } else {
+            (GpPnt::zero(), GpVec::zero(), GpVec::zero(), GpVec::zero())
+        };
+        p.transform(&self.trsf);
+        d1.transform(&self.trsf);
+        d2.transform(&self.trsf);
+        d3.transform(&self.trsf);
+        (p, d1, d2, d3)
+    }
+
     /// `EvalDN` (`cxx:311-324`).
     pub fn eval_dn(&self, u: f64, n: i32) -> GpVec {
         let mut v = if let Some(c) = &self.con_surf {

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use occt_core::message::ProgressRange;
 use occt_topo::shape::TopoShape;
 
 use crate::if_select::enums::ReturnStatus;
@@ -303,6 +304,16 @@ impl XsWorkSession {
 
     /// `TransferWriteShape` (`cxx:545-576`).
     pub fn transfer_write_shape(&mut self, shape: &TopoShape, compgraph: bool) -> ReturnStatus {
+        self.transfer_write_shape_with_progress(shape, compgraph, &ProgressRange::default())
+    }
+
+    /// `TransferWriteShape(shape, compgraph, theProgress)` (`cxx:545-575`).
+    pub fn transfer_write_shape_with_progress(
+        &mut self,
+        shape: &TopoShape,
+        compgraph: bool,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
         let _lock = global_mutex().lock().unwrap_or_else(|e| e.into_inner());
         if self.controller.is_none() {
             return ReturnStatus::RetError;
@@ -310,7 +321,9 @@ impl XsWorkSession {
         let Some(model) = self.base.model() else {
             return ReturnStatus::RetVoid;
         };
-        let status = self.transfer_writer.transfer_write_shape(model, shape);
+        let status =
+            self.transfer_writer
+                .transfer_write_shape_with_progress(model, shape, the_progress);
         if compgraph {
             self.base.compute_graph();
         }

@@ -15,6 +15,7 @@ pub use helpers::StepGeomItem;
 
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use occt_core::message::ProgressRange;
 use occt_geom::surface_kind::is_plane_type;
 use occt_topo::abs::ShapeType;
 use occt_topo::brep_tool::BRepTool;
@@ -436,10 +437,15 @@ impl ActorWrite {
     }
 
     /// `Transfer` (`cxx:602-660`).
+    ///
+    /// `theProgress` is forwarded into `TransferShape` (`cxx:651`), which owns the
+    /// `Message_ProgressScope aPSRoot` and the inner `aPS`/`aPS1` scopes
+    /// (`STEPControl_ActorWrite.cxx:833`, `:964`, `:1122`, `:1146`).
     pub fn transfer_shape_root(
         &self,
         start: FinderHandle,
         fp: &FinderProcess,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
         let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
         let _shape = mapper.value().clone();
@@ -489,7 +495,7 @@ impl ActorWrite {
             *slot = root_pd;
         }
 
-        let resbind = self.transfer_shape(start.clone(), 0, fp, &factors, None, true);
+        let resbind = self.transfer_shape(start.clone(), 0, fp, &factors, None, true, the_progress);
         let shape_rep = resbind
             .as_ref()
             .and_then(|b| helpers::shape_representation_from_binder(b));
@@ -559,8 +565,19 @@ impl ActorOfFinderProcess for ActorWrite {
         self.recognize_shape(start)
     }
 
-    fn transfer(&self, start: FinderHandle, fp: &FinderProcess) -> Option<BinderHandle> {
-        self.transfer_shape_root(start, fp)
+    /// `STEPControl_ActorWrite::SetGroupMode`
+    /// (`STEPControl_Controller.cxx:466-470`).
+    fn set_group_mode(&self, mode: i32) {
+        ActorWrite::set_group_mode(self, mode);
+    }
+
+    fn transfer(
+        &self,
+        start: FinderHandle,
+        fp: &FinderProcess,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
+        self.transfer_shape_root(start, fp, the_progress)
     }
 
     fn shape_fix_parameters(&self) -> std::collections::HashMap<String, String> {
@@ -590,8 +607,18 @@ impl ActorWrite {
         factors: &StepDataFactors,
         shape_group: Option<&[TopoShape]>,
         is_manifold: bool,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
-        transfer_shape::transfer_shape(self, start, sdr0, fp, factors, shape_group, is_manifold)
+        transfer_shape::transfer_shape(
+            self,
+            start,
+            sdr0,
+            fp,
+            factors,
+            shape_group,
+            is_manifold,
+            the_progress,
+        )
     }
 
     pub(crate) fn transfer_compound(
@@ -600,8 +627,9 @@ impl ActorWrite {
         sdr0: usize,
         fp: &FinderProcess,
         factors: &StepDataFactors,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
-        transfer_compound::transfer_compound(self, start, sdr0, fp, factors)
+        transfer_compound::transfer_compound(self, start, sdr0, fp, factors, the_progress)
     }
 
     pub(crate) fn transfer_sub_shape(
@@ -613,6 +641,7 @@ impl ActorWrite {
         factors: &StepDataFactors,
         shape_group: Option<&[TopoShape]>,
         is_manifold: bool,
+        the_progress: &ProgressRange,
     ) -> Option<BinderHandle> {
         transfer_compound::transfer_sub_shape(
             self,
@@ -623,6 +652,7 @@ impl ActorWrite {
             factors,
             shape_group,
             is_manifold,
+            the_progress,
         )
     }
 }

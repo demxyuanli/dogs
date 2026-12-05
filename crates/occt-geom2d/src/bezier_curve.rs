@@ -121,6 +121,31 @@ impl Geom2dBezierCurve {
     pub fn set_pole(&mut self, i: usize, p: GpPnt2d) {
         self.poles[i] = p;
     }
+
+    /// Equivalent flat-knot B-spline (Bezier degree `n-1`, `n` poles, knots
+    /// `n` zeros followed by `n` ones). Used by `EvalD3` / `EvalDN` exactly as
+    /// the 3D `GeomBezierCurve::equivalent_bspline`
+    /// (`occt-geom/src/bezier_curve.rs:170-196`): both Bezier classes hand the
+    /// same Bezier knot/multiplicity sequence to `BSplCLib`, so the equivalent
+    /// B-spline is the faithful carrier of `BSplCLib::D3` / `BSplCLib::DN`.
+    fn equivalent_bspline(&self) -> Option<crate::Geom2dBSplineCurve> {
+        let n = self.poles.len();
+        if n < 2 {
+            return None;
+        }
+        let degree = n - 1;
+        let mut flat_knots = vec![0.0; n];
+        flat_knots.extend(std::iter::repeat(1.0).take(n));
+        crate::Geom2dBSplineCurve::from_flat(
+            self.poles.iter().map(|p| p.x()).collect(),
+            self.poles.iter().map(|p| p.y()).collect(),
+            self.weights.clone(),
+            flat_knots,
+            degree,
+            false,
+        )
+        .ok()
+    }
 }
 
 /// Binomial coefficient `C(n, k)` as `u64`.
@@ -274,6 +299,37 @@ impl Curve2d for Geom2dBezierCurve {
             }
         };
         (p, v1, v2)
+    }
+
+    /// `Geom2d_BezierCurve::EvalD3` (`Geom2d_BezierCurve.cxx:540-554`):
+    /// `BSplCLib::D3(U, Poles(), Weights(), ...)`, i.e. the knot-free Bezier
+    /// overload (`BSplCLib_BzSyntaxes.cxx:213-235`) which evaluates the
+    /// equivalent flat-knot B-spline at `index = 1`.
+    fn d3(&self, u: f64) -> (GpPnt2d, GpVec2d, GpVec2d, GpVec2d) {
+        if let Some(bs) = self.equivalent_bspline() {
+            return bs.d3(u);
+        }
+        let (p, d1, d2) = self.d2(u);
+        (p, d1, d2, GpVec2d::zero())
+    }
+
+    /// `Geom2d_BezierCurve::EvalDN` (`Geom2d_BezierCurve.cxx:558-574`):
+    /// `BSplCLib::DN(U, N, 0, Degree(), false, myPoles, Weights(), Knots(),
+    /// &Multiplicities(), V)`. `N < 1` returns zero instead of throwing
+    /// `Geom2d_UndefinedDerivative` (the `Curve2d::eval_dn` convention).
+    fn eval_dn(&self, u: f64, n: i32) -> GpVec2d {
+        if n < 1 {
+            return GpVec2d::zero();
+        }
+        if let Some(bs) = self.equivalent_bspline() {
+            return bs.eval_dn(u, n);
+        }
+        match n {
+            1 => self.d1(u).1,
+            2 => self.d2(u).2,
+            3 => self.d3(u).3,
+            _ => GpVec2d::zero(),
+        }
     }
 
     fn first_parameter(&self) -> f64 {

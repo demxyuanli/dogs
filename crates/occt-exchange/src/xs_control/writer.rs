@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use occt_core::message::ProgressRange;
 use occt_topo::shape::TopoShape;
 
 use crate::if_select::enums::ReturnStatus;
@@ -76,11 +77,22 @@ impl Writer {
 
     /// `TransferShape` (`cxx:71-77`).
     pub fn transfer_shape(&mut self, sh: &TopoShape, mode: i32) -> ReturnStatus {
+        self.transfer_shape_with_progress(sh, mode, &ProgressRange::default())
+    }
+
+    /// `TransferShape(sh, mode, theProgress)` (`cxx:71-77`).
+    pub fn transfer_shape_with_progress(
+        &mut self,
+        sh: &TopoShape,
+        mode: i32,
+        the_progress: &ProgressRange,
+    ) -> ReturnStatus {
         let Ok(mut sess) = self.session.lock() else {
             return ReturnStatus::RetError;
         };
         sess.transfer_writer().set_transfer_mode(mode);
-        sess.transfer_write_shape(sh, true)
+        // `thesession->TransferWriteShape(sh, true, theProgress)` (`cxx:76`).
+        sess.transfer_write_shape_with_progress(sh, true, the_progress)
     }
 
     /// `WriteFile` (`cxx:79-82`).

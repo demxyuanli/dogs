@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use occt_core::message::ProgressRange;
+
 use crate::if_select::graph::EntityId;
 use crate::if_select::model::{InterfaceModel, Protocol};
 
@@ -18,7 +20,16 @@ pub trait ActorOfTransientProcess: Send + Sync {
         true
     }
 
-    fn transfer(&self, ent: EntityId, tp: &TransientProcess) -> Option<BinderHandle>;
+    /// `Transfer_ActorOfProcessForTransient::Transferring(start, TP, theProgress)`
+    /// (`Transfer_ActorOfProcessForTransient.cxx`). The range is threaded because
+    /// `Transfer_ProcessForTransient::TransferProduct` hands each actor
+    /// `aScope.Next()` (`Transfer_ProcessForTransient_0.cxx:984-989`).
+    fn transfer(
+        &self,
+        ent: EntityId,
+        tp: &TransientProcess,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle>;
 
     fn transfer_transient(
         &self,
@@ -86,7 +97,13 @@ pub trait ActorOfFinderProcess: Send + Sync {
         true
     }
 
-    fn transfer(&self, finder: FinderHandle, fp: &FinderProcess) -> Option<BinderHandle>;
+    /// `Transfer_ActorOfProcessForFinder::Transferring(start, FP, theProgress)`.
+    fn transfer(
+        &self,
+        finder: FinderHandle,
+        fp: &FinderProcess,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle>;
 
     fn transfer_transient(
         &self,
@@ -110,6 +127,12 @@ pub trait ActorOfFinderProcess: Send + Sync {
         None
     }
     fn set_next(&self, _next: Option<Arc<dyn ActorOfFinderProcess>>) {}
+
+    /// `STEPControl_ActorWrite::SetGroupMode` — STEP-specific grouping hook
+    /// called by `STEPControl_Controller::TransferWriteShape`
+    /// (`STEPControl_Controller.cxx:466-470`). No-op for actors without an
+    /// assembly group mode.
+    fn set_group_mode(&self, _mode: i32) {}
 
     /// `GetShapeFixParameters`.
     fn shape_fix_parameters(&self) -> HashMap<String, String> {
@@ -139,7 +162,12 @@ impl ActorOfTransientProcess for NullActorOfTransientProcess {
     fn recognize(&self, _ent: EntityId) -> bool {
         false
     }
-    fn transfer(&self, _ent: EntityId, _tp: &TransientProcess) -> Option<BinderHandle> {
+    fn transfer(
+        &self,
+        _ent: EntityId,
+        _tp: &TransientProcess,
+        _the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
         None
     }
 }
@@ -151,7 +179,12 @@ impl ActorOfFinderProcess for NullActorOfFinderProcess {
     fn recognize(&self, _finder: &dyn super::finder::Finder) -> bool {
         false
     }
-    fn transfer(&self, _finder: FinderHandle, _fp: &FinderProcess) -> Option<BinderHandle> {
+    fn transfer(
+        &self,
+        _finder: FinderHandle,
+        _fp: &FinderProcess,
+        _the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
         None
     }
 }
@@ -222,7 +255,12 @@ impl ActorDispatch {
 }
 
 impl ActorOfTransientProcess for ActorDispatch {
-    fn transfer(&self, ent: EntityId, tp: &TransientProcess) -> Option<BinderHandle> {
+    fn transfer(
+        &self,
+        ent: EntityId,
+        tp: &TransientProcess,
+        _the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
         let mut tool = self.tool.write().unwrap_or_else(|e| e.into_inner());
         let copied = tool.copy_entity(ent);
         if let Some(to) = copied {

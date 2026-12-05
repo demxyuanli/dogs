@@ -48,6 +48,7 @@ pub(crate) fn transfer_shape(
     factors: &StepDataFactors,
     is_manifold: bool,
     use_trsf: bool,
+    the_progress: &occt_core::message::ProgressRange,
 ) -> Option<BinderHandle> {
     if start <= 0 {
         return None;
@@ -62,36 +63,36 @@ pub(crate) fn transfer_shape(
 
     // ShapeDefinitionRepresentation when ProductMode != ON (`cxx:2208-2212`).
     if !prod_mode && ty.contains("SHAPE_DEFINITION_REPRESENTATION") {
-        return old_way(actor, start, tp, factors);
+        return old_way(actor, start, tp, factors, the_progress);
     }
 
     if is_product_definition(&ty) {
-        return transfer_product_definition(actor, start, tp, factors, use_trsf);
+        return transfer_product_definition(actor, start, tp, factors, use_trsf, the_progress);
     }
     if ty.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
-        return transfer_nauo(actor, start, tp, factors);
+        return transfer_nauo(actor, start, tp, factors, the_progress);
     }
     if ty.contains("SHAPE_REPRESENTATION")
         && !ty.contains("RELATIONSHIP")
         && !ty.contains("CONTEXT_DEPENDENT")
     {
-        return transfer_shape_representation(actor, start, tp, factors, use_trsf);
+        return transfer_shape_representation(actor, start, tp, factors, use_trsf, the_progress);
     }
     if ty.contains("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
-        return transfer_cdsr(actor, start, tp, factors);
+        return transfer_cdsr(actor, start, tp, factors, the_progress);
     }
     if ty.contains("SHAPE_REPRESENTATION_RELATIONSHIP") {
         // Direct TransferEntity(SRR): nbrep defaults to 0 (both reps).
-        return transfer_srr(actor, start, tp, factors, 0);
+        return transfer_srr(actor, start, tp, factors, 0, the_progress);
     }
     if is_geometric_item(&ty) {
-        return transfer_geometric_item(actor, start, tp, factors, is_manifold);
+        return transfer_geometric_item(actor, start, tp, factors, is_manifold, the_progress);
     }
     if ty.contains("MAPPED_ITEM") {
-        return transfer_mapped_item(actor, start, tp, factors);
+        return transfer_mapped_item(actor, start, tp, factors, the_progress);
     }
     if ty.contains("FACE_SURFACE") || ty.contains("ADVANCED_FACE") {
-        return transfer_face_surface(actor, start, tp, factors);
+        return transfer_face_surface(actor, start, tp, factors, the_progress);
     }
 
     None

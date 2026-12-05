@@ -110,6 +110,18 @@ pub struct BopdsDS {
     /// Typed F/F interference records with section curves/points.
     /// Source: `BOPDS_DS::InterfFF`.
     pub(crate) interf_ff: Vec<BopdsInterfFf>,
+    /// Typed V/Solid interference records. Source: `BOPDS_DS::InterfVZ`
+    /// (`BOPDS_DS.hxx:498`). Written only by `BOPAlgo_CheckerSI::PerformVZ`.
+    pub(crate) interf_vz: Vec<BopdsInterf>,
+    /// Typed E/Solid interference records. Source: `BOPDS_DS::InterfEZ`
+    /// (`BOPDS_DS.hxx:499`). Written only by `BOPAlgo_CheckerSI::PerformSZ`.
+    pub(crate) interf_ez: Vec<BopdsInterf>,
+    /// Typed F/Solid interference records. Source: `BOPDS_DS::InterfFZ`
+    /// (`BOPDS_DS.hxx:500`). Written only by `BOPAlgo_CheckerSI::PerformSZ`.
+    pub(crate) interf_fz: Vec<BopdsInterf>,
+    /// Typed Solid/Solid interference records. Source: `BOPDS_DS::InterfZZ`
+    /// (`BOPDS_DS.hxx:501`). Written only by `BOPAlgo_CheckerSI::PerformZZ`.
+    pub(crate) interf_zz: Vec<BopdsInterf>,
 }
 
 impl BopdsDS {
@@ -135,6 +147,10 @@ impl BopdsDS {
             interf_ee: Vec::new(),
             interf_ef: Vec::new(),
             interf_ff: Vec::new(),
+            interf_vz: Vec::new(),
+            interf_ez: Vec::new(),
+            interf_fz: Vec::new(),
+            interf_zz: Vec::new(),
         }
     }
 
@@ -159,6 +175,10 @@ impl BopdsDS {
         self.interf_ee.clear();
         self.interf_ef.clear();
         self.interf_ff.clear();
+        self.interf_vz.clear();
+        self.interf_ez.clear();
+        self.interf_fz.clear();
+        self.interf_zz.clear();
     }
 
     /// Sets the arguments of the operation (they are appended by [`BopdsDS::init`]).
@@ -552,6 +572,18 @@ impl BopdsDS {
 
         // `cxx:610-647`: partition blocks by their bound-vertex pair and use
         // `CheckCoincidence` before rebuilding each common block.
+        //
+        // The rebuilt groups take over the registration of the original block:
+        // OCCT re-binds every split piece through `SetCommonBlock`
+        // (`cxx:649-652`), which overwrites the map entry that the replaced
+        // block held. This container is content-addressed instead of keyed by
+        // handle, so the stale entry has to be dropped explicitly.
+        {
+            let members = cb.pave_blocks().to_vec();
+            self.common_blocks.retain(|c| {
+                !c.pave_blocks.iter().any(|p| members.iter().any(|m| pb_same(p, m)))
+            });
+        }
         let mut by_pair: HashMap<(usize, usize), Vec<BopdsPaveBlock>> = HashMap::new();
         for pb in split_blocks {
             let (a, b) = pb.indices();
@@ -625,26 +657,6 @@ impl BopdsDS {
     /// Returns the common blocks recorded by [`BopdsDS::update_common_block`].
     pub fn common_blocks(&self) -> &[BopdsCommonBlock] {
         &self.common_blocks
-    }
-
-    /// Records that pave blocks of edge `n_e` on `[t1, t2]` lie on face `n_f`.
-    ///
-    /// Port of `BOPAlgo_Tools::FillMap(aPB, nF)` + `PerformCommonBlocks(aMPBLI)`
-    /// (`BOPAlgo_Tools.cxx`): the common block of that pave range gains the
-    /// face, so a later `UpdateFaceInfoIn` can recover IN blocks via
-    /// `CommonBlock::Contains(face)`.
-    pub fn add_face_to_common_block(&mut self, n_e: usize, t1: f64, t2: f64, n_f: usize) {
-        if let Some(cb) = self.common_blocks.iter_mut().find(|cb| {
-            cb.contains_index(n_e) && cb.contains_range(t1, t2, 1e-7)
-        }) {
-            cb.add_face(n_f);
-            return;
-        }
-        let mut cb = BopdsCommonBlock::new();
-        cb.add_index(n_e);
-        cb.add_range(t1, t2);
-        cb.add_face(n_f);
-        self.common_blocks.push(cb);
     }
 }
 

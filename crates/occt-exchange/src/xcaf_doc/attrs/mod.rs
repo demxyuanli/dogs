@@ -7,6 +7,7 @@ pub mod dim_tol;
 pub mod length_unit;
 pub mod location_attr;
 pub mod material;
+pub mod named_data;
 pub mod note;
 pub mod shape_map;
 pub mod volume;

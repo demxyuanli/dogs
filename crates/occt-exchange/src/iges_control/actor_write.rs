@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use occt_core::message::ProgressRange;
+
 use crate::if_select::graph::EntityId;
 use crate::if_select::interface::SharedModelTable;
 use crate::transfer::actor::ActorOfFinderProcess;
@@ -52,7 +54,12 @@ impl ActorOfFinderProcess for ActorWrite {
         false
     }
 
-    fn transfer(&self, start: FinderHandle, fp: &FinderProcess) -> Option<BinderHandle> {
+    fn transfer(
+        &self,
+        start: FinderHandle,
+        fp: &FinderProcess,
+        _the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
         let mode = self.mode_trans();
         if !(0..=1).contains(&mode) {
             return None;

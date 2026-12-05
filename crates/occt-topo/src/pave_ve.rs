@@ -15,7 +15,7 @@ use crate::pave_common::{fill_shrunk_data, update_vertex_sd};
 use crate::pave_ef::has_interf_shape_sub_shapes;
 use crate::pave_filler::PaveFiller;
 use crate::pave_ff_exist::pb_key;
-use crate::pave_intersect::{add_ext_pave, collect_pairs};
+use crate::pave_intersect::{add_ext_pave, collect_pairs_with};
 use crate::shape::{Edge, Vertex};
 
 struct VertexEdgeTask {
@@ -136,7 +136,7 @@ pub fn intersect_ve(
 /// `BOPAlgo_PaveFiller::PerformVE`.
 pub fn perform_ve(f: &mut PaveFiller) -> Result<(), String> {
     crate::pave_shrunk::fill_shrunk_data_ve(f)?;
-    let pairs = collect_pairs(f.ds(), ShapeType::Vertex, ShapeType::Edge);
+    let pairs = collect_pairs_with(f.ds(), ShapeType::Vertex, ShapeType::Edge, f.self_intersection_mode(), f.level_of_check());
     if pairs.is_empty() {
         return Ok(());
     }

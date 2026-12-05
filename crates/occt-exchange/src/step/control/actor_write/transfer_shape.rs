@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_topo::abs::ShapeType;
 use occt_topo::shape::TopoShape;
 
@@ -30,6 +31,7 @@ pub(crate) fn transfer_shape(
     factors: &StepDataFactors,
     shape_group: Option<&[TopoShape]>,
     is_manifold: bool,
+    the_progress: &ProgressRange,
 ) -> Option<BinderHandle> {
     let mymode = actor.mode();
     let mapper = start.as_any().downcast_ref::<ShapeMapper>()?;
@@ -51,8 +53,11 @@ pub(crate) fn transfer_shape(
 
     // MODE ASSEMBLY
     if actor.is_assembly_with_params(&params, &mut the_shape) {
-        return actor.transfer_compound(start, sdr0, fp, factors);
+        return actor.transfer_compound(start, sdr0, fp, factors, the_progress);
     }
+
+    // `Message_ProgressScope aPSRoot(theProgress, nullptr, 2)` (`cxx:833`).
+    let a_ps_root = ProgressScope::new(the_progress, None, 2.0, false);
 
     // Non-manifold separation in group mode 0 (`cxx:835-978`).
     let mut nm_binder: Option<BinderHandle> = None;
@@ -122,7 +127,20 @@ pub(crate) fn transfer_shape(
                 "SHAPE_DEFINITION_REPRESENTATION",
                 sdr as i32,
             ))));
+            // `Message_ProgressScope aPS(aPSRoot.Next(), nullptr, aNMItemsNb)` (`cxx:964`).
+            let a_ps = ProgressScope::new(
+                &a_ps_root.next_step(),
+                None,
+                rep_item_seq.len() as f64,
+                false,
+            );
+            // `for (i = 1; i <= aNMItemsNb && aPS.More(); i++)`, passing `aPS.Next()`
+            // (`cxx:965-970`).
             for item in &rep_item_seq {
+                if !a_ps.more() {
+                    break;
+                }
+                let a_item_range = a_ps.next_step();
                 let sub = shape_mapper(item.clone());
                 let _ = actor.transfer_shape(
                     sub,
@@ -131,12 +149,18 @@ pub(crate) fn transfer_shape(
                     factors,
                     Some(&nm_group),
                     false,
+                    &a_item_range,
                 );
             }
             if is_only_nm {
                 return nm_binder;
             }
         }
+    }
+
+    // `if (aPSRoot.UserBreak()) return occ::handle<Transfer_Binder>();` (`cxx:981-984`).
+    if a_ps_root.user_break() {
+        return None;
     }
 
     // Build RepItemSeq (`cxx:986-1105`).
@@ -205,7 +229,15 @@ pub(crate) fn transfer_shape(
                 b.add_warning("NonManifold COMPSOLID was translated like a set of SOLIDs");
             }
             if actor.group_mode() > 0 {
-                return actor.transfer_compound(start, sdr0, fp, factors);
+                // `TransferCompound(start, SDR0, FP, theLocalFactors, aPSRoot.Next())`
+                // (`cxx:1085`).
+                return actor.transfer_compound(
+                    start,
+                    sdr0,
+                    fp,
+                    factors,
+                    &a_ps_root.next_step(),
+                );
             }
             rep_item_seq.extend(collect_by_type(&the_shape, ShapeType::Solid));
         }
@@ -228,7 +260,15 @@ pub(crate) fn transfer_shape(
 
     let nbs = rep_item_seq.len();
     let mut trmode = mymode;
+    // `Message_ProgressScope aPS(aPSRoot.Next(), nullptr, nbs)` (`cxx:1122`).
+    let a_ps = ProgressScope::new(&a_ps_root.next_step(), None, nbs as f64, false);
     for x_shape in &rep_item_seq {
+        // `i <= nbs && aPS.More()` (`cxx:1123`).
+        if !a_ps.more() {
+            break;
+        }
+        // `Message_ProgressScope aPS1(aPS.Next(), nullptr, 2)` (`cxx:1146`).
+        let a_ps1 = ProgressScope::new(&a_ps.next_step(), None, 2.0, false);
         if mymode == StepModelType::AsIs {
             trmode = match x_shape.shape_type() {
                 ShapeType::Solid => StepModelType::ManifoldSolidBrep,
@@ -254,6 +294,7 @@ pub(crate) fn transfer_shape(
             &mut pmap,
         );
         let mut shape_processor = crate::xs_algo::ShapeProcessor::new(pmap);
+        let mut a_ps1_range = None;
         if has_geometry(&a_shape) {
             let (flags, flags_set) = actor.get_shape_process_flags();
             let ops = if flags_set && !flags.is_empty() {
@@ -261,14 +302,31 @@ pub(crate) fn transfer_shape(
             } else {
                 vec!["FixShape".to_string()]
             };
+            // `aShapeProcessor.ProcessShape(xShape, flags, aPS1.Next())` (`cxx:1160`):
+            // the first of `aPS1`'s two steps is spent on the shape processing.
+            // OCCT threads that range into `ShapeProcess::Perform(context, ops,
+            // theProgress)` (`XSAlgo_ShapeProcessor.cxx:73`); the topo-level
+            // `ShapeProcess::Perform` entry does not exist in this port (the
+            // operator loop lives in `xs_algo::shape_processor::process_shape`),
+            // so the range is created and released without a consumer.
+            a_ps1_range = Some(a_ps1.next_step());
             a_shape = shape_processor.process_shape(&a_shape, &ops);
+            // `if (aPS1.UserBreak()) return occ::handle<Transfer_Binder>();` (`cxx:1162-1165`).
+            if a_ps1.user_break() {
+                return None;
+            }
         }
+        let _ = a_ps1_range;
         if !is_manifold {
             if let Some(ctx) = shape_processor.get_context() {
                 merge_info_for_nm(fp, Some(ctx as &dyn std::any::Any));
             }
         }
 
+        // `MkBRepWithVoids(aSolid, FP, theLocalFactors, aPS1.Next())` and the
+        // other makers take the second step of `aPS1` (`cxx:1194-1198`,
+        // `:1213`, `:1245`, `:1280`, `:1330`, `:1370`, `:1400`).
+        let a_maker_range = a_ps1.next_step();
         let (item, item_tess) = make_topo_ds_to_step(
             trmode,
             &a_shape,
@@ -276,6 +334,7 @@ pub(crate) fn transfer_shape(
             factors,
             tol,
             &params,
+            &a_maker_range,
         );
 
         if item.is_none() && item_tess.is_none() {
@@ -290,6 +349,16 @@ pub(crate) fn transfer_shape(
             item_seq.push(it.clone());
             bind_sub_item(fp, start.as_ref(), mapper, x_shape, it);
         }
+
+        // `aShapeProcessor.MergeTransferInfo(FP)` (`ActorWrite.cxx:1446`):
+        // called once per child, right after its item is bound. It rebinds each
+        // *pre-heal* sub-shape's mapper to the binder of the healed replacement
+        // (`XSAlgo_ShapeProcessor.cxx:218-299`), which is what makes
+        // `STEPConstruct::FindEntity(FP, Shape)` (`STEPConstruct.cxx:12-25`)
+        // resolve a style or validation property authored on the document's own
+        // sub-shape. A shape the processing pass did not touch has an empty map
+        // and this is a no-op.
+        shape_processor.merge_transfer_info_fp(fp);
     }
 
     let n_cc1 = item_seq.len();
@@ -380,6 +449,7 @@ fn make_topo_ds_to_step(
     factors: &StepDataFactors,
     _tol: f64,
     params: &crate::step::control::write_params::StepWriteParams,
+    the_progress: &ProgressRange,
 ) -> (Option<Arc<StepGeomItem>>, Option<Arc<StepGeomItem>>) {
     crate::step::topo_to_step::make_for_mode(
         trmode,
@@ -390,6 +460,7 @@ fn make_topo_ds_to_step(
         params.write_nonmanifold,
         0, // WriteTessellated InternalParameters residual
         params.write_schema,
+        the_progress,
     )
 }
 

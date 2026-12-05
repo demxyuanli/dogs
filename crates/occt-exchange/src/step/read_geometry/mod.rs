@@ -381,7 +381,7 @@ mod step_file;
 
 pub use self::assembly::*;
 pub(in crate::step) use self::curves::*;
-pub(in crate::step) use self::parse::*;
+pub(crate) use self::parse::*;
 pub use self::roundtrip::*;
 pub(in crate::step) use self::shape_analysis::*;
 pub(in crate::step) use self::srr_composer::*;

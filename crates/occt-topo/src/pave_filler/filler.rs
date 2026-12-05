@@ -116,6 +116,14 @@ pub struct PaveFiller {
     /// `BOPAlgo_PaveFiller::myFPBDone` — pave blocks already intersected with
     /// a face, keyed by face index.
     pub(super) fpb_done: HashMap<usize, HashSet<crate::pave_ff_exist::PbKey>>,
+    /// Candidate-pair source of the intersection stages: `false` mirrors
+    /// `BOPDS_Iterator` (`BOPAlgo_PaveFiller::Init`), `true` mirrors
+    /// `BOPDS_IteratorSI` (`BOPAlgo_CheckerSI::Init`). See
+    /// [`PaveFiller::set_self_intersection_mode`].
+    pub(super) self_intersection_mode: bool,
+    /// `myIterator->UpdateByLevelOfCheck` level; `None` in the base filler.
+    /// See [`PaveFiller::set_level_of_check`].
+    pub(super) level_of_check: Option<i32>,
 }
 
 impl Default for PaveFiller {
@@ -145,6 +153,8 @@ impl PaveFiller {
             distances: HashMap::new(),
             verts_to_avoid_extension: HashSet::new(),
             fpb_done: HashMap::new(),
+            self_intersection_mode: false,
+            level_of_check: None,
         }
     }
 
@@ -194,6 +204,42 @@ impl PaveFiller {
     /// Returns the non-destructive mode flag.
     pub fn non_destructive(&self) -> bool {
         self.non_destructive
+    }
+
+    /// Selects the candidate-pair source of every intersection stage.
+    ///
+    /// OCCT reaches this through `myIterator`: `BOPAlgo_PaveFiller::Init` builds
+    /// a `BOPDS_Iterator` (`BOPAlgo_PaveFiller.cxx:205-209`) while
+    /// `BOPAlgo_CheckerSI::Init` builds a `BOPDS_IteratorSI` instead
+    /// (`BOPAlgo_CheckerSI.cxx:142-147`), so the *same* `PerformInternal` stages
+    /// walk inter-argument or self-intersection pairs depending on the subclass.
+    /// The port has no `myIterator` field — the stages call
+    /// [`crate::pave_intersect::collect_pairs`], which constructs the iterator —
+    /// so the choice is carried by this flag.
+    pub fn set_self_intersection_mode(&mut self, b: bool) {
+        self.self_intersection_mode = b;
+    }
+
+    /// The candidate-pair source selected by
+    /// [`PaveFiller::set_self_intersection_mode`].
+    pub fn self_intersection_mode(&self) -> bool {
+        self.self_intersection_mode
+    }
+
+    /// `myIterator->UpdateByLevelOfCheck(theLevel)`
+    /// (`BOPAlgo_CheckerSI.cxx:145`): drops the candidate pairs of every
+    /// interference type above `level`, for **every** stage of `PerformInternal`.
+    ///
+    /// `None` (the default) leaves every type in place, which is what the base
+    /// `BOPAlgo_PaveFiller::Init` does — it never calls
+    /// `UpdateByLevelOfCheck`.
+    pub fn set_level_of_check(&mut self, level: Option<i32>) {
+        self.level_of_check = level;
+    }
+
+    /// The level set by [`PaveFiller::set_level_of_check`].
+    pub fn level_of_check(&self) -> Option<i32> {
+        self.level_of_check
     }
 
     /// Sets whether this filler is the primary intersection (`SetIsPrimary`).

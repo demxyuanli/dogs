@@ -293,4 +293,120 @@ impl WriteCtx {
             _ => Vec::new(),
         }
     }
+
+    /// The entity a colour style attaches to.
+    ///
+    /// `STEPCAFControl_Writer::MakeSTEPStyles` styles `FindEntities(
+    /// theStyles.FinderProcess(), theShape, ...)`'s items (`cxx:1360-1392`),
+    /// i.e. the transferred B-rep item of the shape (`MANIFOLD_SOLID_BREP`,
+    /// `ADVANCED_FACE`, ...), never the shape representation — a style whose
+    /// `ItemAP242` is a `ShapeRepresentation` is a *root* style
+    /// (`STEPConstruct_Styles::LoadStyles` `cxx:508-529`), and a file carrying
+    /// root styles only makes `LoadStyles` return false (`cxx:554`), dropping
+    /// every colour on re-import.
+    ///
+    /// `rep` (the shape representation) is the fallback for a shape that
+    /// produced no item at all: that is the root-style case OCCT writes when
+    /// the representation has no geometry.
+    pub(crate) fn style_target_items(&self, shape: &TopoShape, rep: usize) -> Vec<usize> {
+        let mut out = style_items_for(&self.shape_item_ids, shape);
+        if out.is_empty() {
+            out.push(rep);
+        }
+        out
+    }
+
+    /// `XSAlgo_ShapeProcessor::MergeTransferInfo(FP)` (`XSAlgo_ShapeProcessor.cxx:218-299`)
+    /// for the item table: rebind each *original* sub-shape key to the
+    /// `RepresentationItem` emitted for its healed replacement.
+    ///
+    /// `STEPConstruct::FindEntity(FP, Shape)` (`STEPConstruct.cxx:12-25`) looks
+    /// a document sub-shape up through its finder-process mapper; the
+    /// `MergeShapeTransferInfo` pass binds that mapper to the binder of the
+    /// healed shape, so a style authored on the pre-heal sub-shape still finds
+    /// the entity. Without it every style on a sub-shape the pre-heal pass
+    /// copied (face/edge/vertex) resolves to nothing.
+    ///
+    /// Mirrors the same three outcomes: the replacement's own binder
+    /// (`cxx:230-233`), the single surviving child when the original was split
+    /// into several shapes (`cxx:247-279`, only reachable for
+    /// `anOriginalShape.ShapeType() > aResultShape.ShapeType()`), and nothing
+    /// when neither exists.
+    pub(crate) fn merge_shape_process_map(
+        &mut self,
+        map: &occt_topo::shape_process::ShapeProcessMap,
+    ) {
+        if map.is_empty() {
+            return;
+        }
+        for (original, replacement) in map.pairs() {
+            let item = self
+                .shape_item_ids
+                .get(&shape_map_key(replacement))
+                .copied()
+                .or_else(|| {
+                    if (original.shape_type() as u8) <= (replacement.shape_type() as u8) {
+                        return None;
+                    }
+                    let children = occt_topo::topo_tools::children_keep_orientation(replacement);
+                    if children.len() != 1 {
+                        return None;
+                    }
+                    self.shape_item_ids
+                        .get(&shape_map_key(&children[0]))
+                        .copied()
+                });
+            if let Some(item) = item {
+                self.shape_item_ids.insert(shape_map_key(original), item);
+            }
+        }
+    }
+}
+
+/// Items a style authored on `shape` may reference, resolved through a
+/// transferred-shape -> `RepresentationItem` table.
+///
+/// `STEPConstruct::FindEntities(FP, Shape, ...)` (`STEPConstruct.cxx:12-25`)
+/// answers with the items bound to the shape. A shape that was transferred
+/// itself has one; a `Compound` has none of its own, and
+/// `STEPCAFControl_Writer::MakeSTEPStyles` (`cxx:1350-1460`) recurses into the
+/// children, so a label colour ends up on each child's B-rep item
+/// (`MANIFOLD_SOLID_BREP`, `ADVANCED_FACE`, ...). A style whose `ItemAP242` is a
+/// `ShapeRepresentation` is a *root* style instead, and a file carrying root
+/// styles only makes `STEPConstruct_Styles::LoadStyles` return false
+/// (`cxx:554`), dropping every colour on re-import.
+///
+/// Empty when nothing was transferred for the shape; the caller decides what
+/// to fall back to.
+pub(crate) fn style_items_for(
+    item_ids: &HashMap<ShapeMapKey, usize>,
+    shape: &TopoShape,
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    collect_style_items(item_ids, shape, &mut out);
+    out
+}
+
+fn collect_style_items(
+    item_ids: &HashMap<ShapeMapKey, usize>,
+    shape: &TopoShape,
+    out: &mut Vec<usize>,
+) {
+    if let Some(&item) = item_ids.get(&shape_map_key(shape)) {
+        out.push(item);
+        return;
+    }
+    match shape.shape_type() {
+        ShapeType::Compound => {
+            for k in cumulated_children(shape) {
+                collect_style_items(item_ids, &k, out);
+            }
+        }
+        ShapeType::CompSolid => {
+            for s in explorer_shapes(shape, ShapeType::Solid) {
+                collect_style_items(item_ids, &s, out);
+            }
+        }
+        _ => {}
+    }
 }

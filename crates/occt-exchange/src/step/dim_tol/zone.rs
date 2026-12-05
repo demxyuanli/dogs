@@ -21,6 +21,10 @@ pub struct ToleranceZoneDefinition {
     pub zone: Option<usize>,
     pub boundaries: Vec<usize>,
     pub projection_end: Option<usize>,
+    /// `PROJECTED_ZONE_DEFINITION::ProjectionLength` (`RWStepDimTol_
+    /// RWProjectedZoneDefinition.cxx` writes `zone, boundaries, projection_end,
+    /// projection_length`).
+    pub projection_length: Option<usize>,
     pub orientation: Option<usize>,
 }
 
@@ -62,6 +66,7 @@ impl ToleranceZoneDefinition {
         };
         if u.contains("PROJECTED") {
             ent.projection_end = opt_ref(rec.args.get(2).map(String::as_str));
+            ent.projection_length = opt_ref(rec.args.get(3).map(String::as_str));
         }
         if u.contains("RUNOUT") {
             ent.orientation = opt_ref(rec.args.get(2).map(String::as_str));

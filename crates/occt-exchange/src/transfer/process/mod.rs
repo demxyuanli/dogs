@@ -14,6 +14,8 @@ pub use iterator::{
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use occt_core::message::ProgressRange;
+
 use crate::if_select::graph::{EntityId, GraphView};
 use crate::if_select::model::InterfaceModel;
 use crate::if_select::session::model_copier::CheckIterator;
@@ -220,6 +222,15 @@ impl TransientProcess {
         self.core.transferring(ent, self)
     }
 
+    /// `Transfer(start, theProgress)` (`Transfer_ProcessForTransient_0.cxx:1028-1033`).
+    pub fn transfer_with_progress(
+        &self,
+        ent: EntityId,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
+        self.core.transferring_with_progress(ent, self, the_progress)
+    }
+
     pub fn recognize(&self, ent: EntityId) -> bool {
         self.core.recognize(ent)
     }
@@ -408,6 +419,16 @@ impl FinderProcess {
 
     pub fn transfer(&self, finder: FinderHandle) -> Option<BinderHandle> {
         self.core.transferring(finder, self)
+    }
+
+    /// `Transfer(start, theProgress)` (`Transfer_ProcessForFinder_0.cxx:1037-1042`).
+    pub fn transfer_with_progress(
+        &self,
+        finder: FinderHandle,
+        the_progress: &ProgressRange,
+    ) -> Option<BinderHandle> {
+        self.core
+            .transferring_with_progress(finder, self, the_progress)
     }
 
     pub fn find_transient(&self, finder: &dyn super::finder::Finder) -> Option<EntityId> {

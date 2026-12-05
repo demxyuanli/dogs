@@ -6,6 +6,8 @@ use occt_topo::abs::ShapeType;
 use occt_topo::shape::{Shell, TopoShape};
 use occt_topo::topo_tools::shapes_of;
 
+use occt_core::message::ProgressRange;
+
 use crate::step::control::actor_write::helpers::StepGeomItem;
 use crate::step::control::write_params::StepDataFactors;
 use crate::transfer::process::FinderProcess;
@@ -31,11 +33,19 @@ impl MakeManifoldSolidBrep {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tessellated: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
-        let (msb, tess) =
-            make_manifold_solid_brep(a_shell, fp, factors, write_surface_curve_mode, write_tessellated);
+        let (msb, tess) = make_manifold_solid_brep(
+            a_shell,
+            fp,
+            factors,
+            write_surface_curve_mode,
+            write_tessellated,
+            the_progress,
+        );
         let done = msb.is_some() || tess.is_some();
-        if !done {
+        // `cxx:107`: `if (!done && !theProgress.UserBreak())`.
+        if !done && !the_progress.user_break() {
             if let Some(b) = result_from_shape(fp, a_shell) {
                 b.add_warning(" Closed Shell not mapped to ManifoldSolidBrep");
             }
@@ -54,6 +64,7 @@ impl MakeManifoldSolidBrep {
         factors: &StepDataFactors,
         write_surface_curve_mode: i32,
         write_tessellated: i32,
+        the_progress: &ProgressRange,
     ) -> Self {
         let shells = shapes_of(a_solid, ShapeType::Shell);
         // `BRepClass3d::OuterShell` residual: prefer a closed shell.
@@ -72,10 +83,17 @@ impl MakeManifoldSolidBrep {
                 tessellated: None,
             };
         };
-        let (msb, tess) =
-            make_manifold_solid_brep(&outer, fp, factors, write_surface_curve_mode, write_tessellated);
+        let (msb, tess) = make_manifold_solid_brep(
+            &outer,
+            fp,
+            factors,
+            write_surface_curve_mode,
+            write_tessellated,
+            the_progress,
+        );
         let done = msb.is_some() || tess.is_some();
-        if !done {
+        // `cxx:153`: `if (!done && !theProgress.UserBreak())`.
+        if !done && !the_progress.user_break() {
             if let Some(b) = result_from_shape(fp, &outer) {
                 b.add_warning(" Outer Shell of Solid not mapped to ManifoldSolidBrep");
             }
@@ -124,11 +142,25 @@ fn make_manifold_solid_brep(
     factors: &StepDataFactors,
     write_surface_curve_mode: i32,
     write_tessellated: i32,
+    the_progress: &ProgressRange,
 ) -> (Option<Arc<StepGeomItem>>, Option<Arc<StepGeomItem>>) {
     let mut tool = Tool::new(false, write_surface_curve_mode);
     let mut step_b = Builder::new();
-    step_b.init(a_shell, &mut tool, fp, write_tessellated, factors, 0);
+    // `cxx:54`: `TopoDSToStep_Builder StepB(..., theLocalFactors, theProgress)`.
+    step_b.init_with_progress(
+        a_shell,
+        &mut tool,
+        fp,
+        write_tessellated,
+        factors,
+        0,
+        the_progress,
+    );
     add_tool_map(fp, &tool);
+    // `cxx:55`: `if (theProgress.UserBreak()) return ...;`.
+    if the_progress.user_break() {
+        return (None, step_b.tessellated_value());
+    }
 
     if !step_b.is_done() {
         return (None, step_b.tessellated_value());

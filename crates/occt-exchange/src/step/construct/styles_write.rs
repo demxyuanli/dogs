@@ -294,8 +294,76 @@ impl StylesWrite {
     }
 }
 
-fn predefined_name(c: &Color) -> Option<&'static str> {
-    let eps = 1.0e-5_f32;
+/// `MakeColorPSA(item, SurfCol, null, props, false)` (`cxx:601-660`) plus
+/// `AddStyle` (`cxx:290-321`) as STEP text.
+///
+/// `STYLED_ITEM.styles` must hold `PRESENTATION_STYLE_ASSIGNMENT` selects:
+/// `GetColors` (`cxx:735-770`) and `STEPCAFControl_Reader::SetStyle` skip any
+/// other type, so a `SURFACE_STYLE_USAGE` placed directly in the set carries no
+/// colour. Returns the `STYLED_ITEM` id.
+pub fn push_surface_styled_item(
+    output: &mut String,
+    next_id: &mut usize,
+    item: usize,
+    colour: (f64, f64, f64),
+) -> usize {
+    let colour_id = push_entity(output, next_id, format!(
+        "COLOUR_RGB('',{},{},{})",
+        step_real(colour.0),
+        step_real(colour.1),
+        step_real(colour.2)
+    ));
+    let fill_colour = push_entity(
+        output,
+        next_id,
+        format!("FILL_AREA_STYLE_COLOUR('',#{colour_id})"),
+    );
+    let fill = push_entity(output, next_id, format!("FILL_AREA_STYLE('',(#{fill_colour}))"));
+    // `StepVisual_SurfaceStyleFillArea` has a single attribute, the fill area
+    // style: `SURFACE_STYLE_FILL_AREA(#fill)` (`ATU01038.step#30605`), no name.
+    let fill_area = push_entity(output, next_id, format!("SURFACE_STYLE_FILL_AREA(#{fill})"));
+    let side = push_entity(output, next_id, format!("SURFACE_SIDE_STYLE('',(#{fill_area}))"));
+    let usage = push_entity(output, next_id, format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+    let psa = push_entity(output, next_id, format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
+    push_entity(output, next_id, format!("STYLED_ITEM('color',(#{psa}),#{item})"))
+}
+
+/// `MakeColorPSA(item, null, CurveCol, props, false)` (`cxx:663-711`) plus
+/// `AddStyle` (`cxx:290-321`) as STEP text. Returns the `STYLED_ITEM` id.
+pub fn push_curve_styled_item(
+    output: &mut String,
+    next_id: &mut usize,
+    item: usize,
+    colour: (f64, f64, f64),
+) -> usize {
+    let colour_id = push_entity(output, next_id, format!(
+        "COLOUR_RGB('',{},{},{})",
+        step_real(colour.0),
+        step_real(colour.1),
+        step_real(colour.2)
+    ));
+    let font = push_entity(
+        output,
+        next_id,
+        "DRAUGHTING_PRE_DEFINED_CURVE_FONT('continuous')".into(),
+    );
+    let curve = push_entity(
+        output,
+        next_id,
+        format!("CURVE_STYLE('',#{font},POSITIVE_LENGTH_MEASURE(0.1),#{colour_id})"),
+    );
+    let psa = push_entity(output, next_id, format!("PRESENTATION_STYLE_ASSIGNMENT((#{curve}))"));
+    push_entity(output, next_id, format!("STYLED_ITEM('color',(#{psa}),#{item})"))
+}
+
+fn push_entity(output: &mut String, next_id: &mut usize, body: String) -> usize {
+    let id = *next_id;
+    *next_id += 1;
+    output.push_str(&format!("#{id}={body};\n"));
+    id
+}
+
+fn predefined_name(c: &Color) -> Option<&'static str> {    let eps = 1.0e-5_f32;
     let near = |a: f32, b: f32| (a - b).abs() <= eps;
     if near(c.r, 0.0) && near(c.g, 1.0) && near(c.b, 0.0) {
         Some("green")

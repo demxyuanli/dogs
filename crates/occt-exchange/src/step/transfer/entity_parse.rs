@@ -447,38 +447,36 @@ pub(crate) fn parse_records(data: &str) -> Result<HashMap<usize, Record>, String
 
 /// Remove insignificant whitespace outside STEP strings so 72-col wraps that
 /// split a token across physical lines reassemble into one identifier.
+///
+/// Iterates over `char`, not bytes: a STEP string may carry a non-ASCII
+/// character verbatim (UTF-8 source code page, `StepData_StepReaderData.hxx:62`),
+/// and reconstructing the body from `bytes[i] as char` would re-spell every
+/// UTF-8 byte as its own Latin-1 character (`中` -> `ä¸­`).
 fn flatten_step_body(body: &str) -> String {
-    let bytes = body.as_bytes();
     let mut out = String::with_capacity(body.len());
     let mut in_str = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
         if in_str {
             out.push(c);
             if c == '\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    out.push('\'');
-                    i += 2;
+                if chars.peek() == Some(&'\'') {
+                    out.push(chars.next().unwrap());
                     continue;
                 }
                 in_str = false;
             }
-            i += 1;
             continue;
         }
         if c == '\'' {
             in_str = true;
             out.push(c);
-            i += 1;
             continue;
         }
         if c.is_ascii_whitespace() {
-            i += 1;
             continue;
         }
         out.push(c);
-        i += 1;
     }
     out
 }

@@ -78,13 +78,13 @@ pub(super) fn refine_angles_at_vertex(face: &Face, v: &TopoShape, infos: &mut [E
 /// refined angle, or `None` when neither ray produces a usable point.
 /// `BOPAlgo_WireSplitter_1.cxx::RefineAngle2D` (`:1033-1125`).
 ///
-/// Substitutions registered for audit §13 / task T-33:
-/// * OCCT intersects through `Geom2dInt_GInter::Perform(aGAC1, aDomain1,
-///   aGAC2, aDomain2, aTolInt, aTolInt)` with an explicit `IntRes2d_Domain`
-///   (`cxx:1080`); this port calls
-///   [`occt_geom2d::geom2d_api::intersect_curves`] and applies the
-///   `[t1, t2]` restriction itself (`:1084-1100`). The two agree when the
-///   intersector returns every intersection point of that domain.
+/// The p-curve adaptor spans `[aT1, aT2]` (`aGAC1.Load(aC2D, aT1, aT2)`,
+/// `cxx:1058-1059`) and the ray adaptor spans the infinite line
+/// (`aGAC2.Load(aLi)`, `cxx:1078`). The intersection is
+/// `aGInter.Perform(aGAC1, aDomain1, aGAC2, aDomain2, aTolInt, aTolInt)`
+/// (`cxx:1080`) with `aDomain1.SetValues(aP1, aT1, aTolInt, aP2, aT2, aTolInt)`
+/// (`cxx:1067-1068`) and `aDomain2` left default-constructed — an unbounded
+/// domain, which is what a `Geom2dAdaptor_Curve` over a `gp_Lin2d` spans.
 pub(super) fn refine_angle_2d(
     face: &Face,
     v: &TopoShape,
@@ -106,23 +106,32 @@ pub(super) fn refine_angle_2d(
     } else {
         t1
     };
-    // `aGAC1.Load(aC2D, aT1, aT2)`: the intersection is restricted to the
-    // CurveOnSurface range, which for a bounded p-curve is its own domain.
+    // `aGAC1.D0(aT1, aP1); aGAC1.D0(aT2, aP2); aDomain1.SetValues(...)`
+    // (`cxx:1065-1068`), then `aGAC2.Load(aLi)` + a default `aDomain2`
+    // (`cxx:1078-1080`).
+    let domain1 = IntRes2dDomain::bounded(&c.d0(t1), t1, tol_int, &c.d0(t2), t2, tol_int);
+    let domain2 = IntRes2dDomain::new();
     let max_dt = 0.3 * (t2 - t1);
     for i in 0..2 {
         let ai = if i == 0 { a1 } else { a2 + PI };
         let dir = GpDir2d::from_vec2d(&GpVec2d::new(ai.cos(), ai.sin())).ok()?;
         let line = Geom2dLine::from_pnt_dir(pv, dir);
-        let points = occt_geom2d::geom2d_api::intersect_curves(c.as_ref(), &line, tol_int);
+        let mut ginter = Geom2dIntGInter::new();
+        ginter.perform(c.as_ref(), &domain1, &line, &domain2, tol_int, tol_int);
+        if !ginter.is_done() {
+            continue;
+        }
+        // `cxx:1088-1101`: `for (j = 1; j <= aNbP; ++j)` — `Point(j)` is 1-based
+        // (`IntRes2d_Intersection.lxx:58-65`).
         let mut t1max = tv;
         let mut t2max = -1.0_f64;
-        for p in points {
-            if p.u1 < t1 - tol_int || p.u1 > t2 + tol_int {
-                continue;
-            }
-            if p.u2 > t2max && (p.u1 - tv).abs() < max_dt {
-                t2max = p.u2;
-                t1max = p.u1;
+        for j in 1..=ginter.nb_points() {
+            let p = ginter.point(j);
+            let t1j = p.param_on_first();
+            let t2j = p.param_on_second();
+            if t2j > t2max && (t1j - tv).abs() < max_dt {
+                t2max = t2j;
+                t1max = t1j;
             }
         }
         if t2max <= 0.0 {

@@ -91,7 +91,7 @@ fn axis2_from_plane_or_placement(
     None
 }
 
-fn axis2_from_a2p3d(idx: &GdtEntityIndex, a2p_id: usize, length_factor: f64) -> Option<GpAx2> {
+pub(super) fn axis2_from_a2p3d(idx: &GdtEntityIndex, a2p_id: usize, length_factor: f64) -> Option<GpAx2> {
     // AXIS2_PLACEMENT_3D(name, location, axis, ref_direction)
     let rec = idx.records.get(&a2p_id)?;
     let loc_id = crate::step::dim_tol::parse_util::opt_ref(rec.args.get(1).map(String::as_str))?;
@@ -111,7 +111,7 @@ fn axis2_from_a2p3d(idx: &GdtEntityIndex, a2p_id: usize, length_factor: f64) -> 
     GpAx2::new(loc, axis_dir, ref_dir).ok()
 }
 
-fn cartesian_point(idx: &GdtEntityIndex, id: usize, length_factor: f64) -> Option<GpPnt> {
+pub(super) fn cartesian_point(idx: &GdtEntityIndex, id: usize, length_factor: f64) -> Option<GpPnt> {
     let rec = idx.records.get(&id)?;
     let list = rec.args.get(1).map(String::as_str).unwrap_or("");
     let inner = list.trim().trim_start_matches('(').trim_end_matches(')');

@@ -13,7 +13,7 @@ use crate::abs::ShapeType;
 use crate::pave_common::update_vertex_sd;
 use crate::pave_ef::{compute_vf_uv, has_interf_shape_sub_shapes};
 use crate::pave_filler::{GlueEnum, PaveFiller};
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::shape::{Face, Vertex};
 
 /// `BOPAlgo_VertexFace` solver record.
@@ -87,7 +87,7 @@ pub fn treat_vertices_ee(f: &mut PaveFiller) -> Result<(), String> {
 
 /// `BOPAlgo_PaveFiller::PerformVF`.
 pub fn perform_vf(f: &mut PaveFiller) -> Result<(), String> {
-    let pairs = collect_pairs(f.ds(), ShapeType::Vertex, ShapeType::Face);
+    let pairs = collect_pairs_with(f.ds(), ShapeType::Vertex, ShapeType::Face, f.self_intersection_mode(), f.level_of_check());
     if f.glue() == GlueEnum::Full {
         for &(_n_v, n_f) in &pairs {
             let is_sub = f

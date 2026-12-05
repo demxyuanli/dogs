@@ -62,7 +62,7 @@ pub(in crate::step) fn parse_nested_real_list(s: &str) -> Vec<Vec<f64>> {
 /// Parse a STEP physical file, returning the model plus collected warnings.
 /// Extract the `DATA` section of a physical file (between `DATA;` and the
 /// closing `ENDSEC;`), validating the file terminator.
-pub(in crate::step) fn data_section(content: &str) -> Result<&str, String> {
+pub(crate) fn data_section(content: &str) -> Result<&str, String> {
     if !content.contains("END-ISO-10303-21") {
         return Err("STEP file: missing END-ISO-10303-21 terminator".into());
     }

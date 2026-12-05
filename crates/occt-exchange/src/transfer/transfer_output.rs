@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use crate::if_select::graph::{EntityId, GraphView};
 use crate::if_select::model::{InterfaceModel, Protocol};
 
@@ -40,12 +42,17 @@ impl TransferOutput {
         self.tp.clone()
     }
 
-    /// `Transfer` one entity (`cxx`).
+    /// `Transfer(obj, theProgress)` (`Transfer_TransferOutput.cxx:63-88`).
     pub fn transfer(&self, ent: EntityId) {
+        self.transfer_with_progress(ent, &ProgressRange::default());
+    }
+
+    /// `Transfer(obj, theProgress)` with the caller's range (`cxx:63-88`).
+    pub fn transfer_with_progress(&self, ent: EntityId, the_progress: &ProgressRange) {
         if ent <= 0 || ent > self.model.nb_entities() {
             return;
         }
-        let _ = self.tp.transfer(ent);
+        let _ = self.tp.transfer_with_progress(ent, the_progress);
     }
 
     /// `TransferRoots` from protocol (ShareFlags UNPORTED — uses graph roots).
@@ -55,12 +62,30 @@ impl TransferOutput {
 
     /// `TransferRoots` from Graph.
     pub fn transfer_roots_graph(&self, g: &GraphView) {
+        self.transfer_roots_graph_with_progress(g, &ProgressRange::default());
+    }
+
+    /// `TransferRoots(G, theProgress)` (`Transfer_TransferOutput.cxx:119-138`).
+    ///
+    /// `Message_ProgressScope aPS(theProgress, nullptr, list.NbEntities())` (`cxx:126`),
+    /// loop condition `list.More() && aPS.More()` (`cxx:127`), `theproc->Transfer(ent,
+    /// aPS.Next())` (`cxx:132`).
+    pub fn transfer_roots_graph_with_progress(&self, g: &GraphView, the_progress: &ProgressRange) {
         let roots = g.root_entities();
+        let a_ps = ProgressScope::new(
+            the_progress,
+            None,
+            roots.items().len() as f64,
+            false,
+        );
         for &ent in roots.items() {
+            if !a_ps.more() {
+                break;
+            }
             if ent <= 0 || ent > self.model.nb_entities() {
                 continue;
             }
-            let _ = self.tp.transfer(ent);
+            let _ = self.tp.transfer_with_progress(ent, &a_ps.next_step());
             self.tp.set_root(ent);
         }
     }
@@ -68,12 +93,26 @@ impl TransferOutput {
     /// `TransferRoots` with active protocol stand-in — all model entities as roots
     /// when no graph supplied.
     pub fn transfer_roots(&self, g: Option<&GraphView>) {
+        self.transfer_roots_with_progress(g, &ProgressRange::default());
+    }
+
+    /// `TransferRoots` with progress (`Transfer_TransferOutput.cxx:94-117`).
+    pub fn transfer_roots_with_progress(&self, g: Option<&GraphView>, the_progress: &ProgressRange) {
         if let Some(g) = g {
-            self.transfer_roots_graph(g);
+            self.transfer_roots_graph_with_progress(g, the_progress);
             return;
         }
+        let a_ps = ProgressScope::new(
+            the_progress,
+            None,
+            self.model.nb_entities() as f64,
+            false,
+        );
         for ent in 1..=self.model.nb_entities() {
-            let _ = self.tp.transfer(ent);
+            if !a_ps.more() {
+                break;
+            }
+            let _ = self.tp.transfer_with_progress(ent, &a_ps.next_step());
             self.tp.set_root(ent);
         }
     }

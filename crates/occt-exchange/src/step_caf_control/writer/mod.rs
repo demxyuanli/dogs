@@ -6,6 +6,7 @@
 mod modes;
 mod transfer;
 mod write_attrs;
+mod write_dgts;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -42,6 +43,10 @@ pub struct CafWriter {
     pub(crate) pure_ref_labels: HashMap<usize, TopoShape>,
     pub(crate) root_labels: HashSet<usize>,
     pub(crate) pending_shapes: Vec<TopoShape>,
+    /// Serialized STEP text per extern file name. OCCT keeps the same payload
+    /// in each `STEPCAFControl_ExternFile`'s work session model, which
+    /// `Write` sends with `GetWS()->SendAll` (`STEPCAFControl_Writer.cxx:343`).
+    pub(crate) extern_texts: HashMap<String, String>,
     pub(crate) cascade_unit_mm: f64,
     pub(crate) step_text: Option<String>,
     pub(crate) session: Option<Arc<Mutex<XsWorkSession>>>,
@@ -69,6 +74,7 @@ impl CafWriter {
             pure_ref_labels: HashMap::new(),
             root_labels: HashSet::new(),
             pending_shapes: Vec::new(),
+            extern_texts: HashMap::new(),
             cascade_unit_mm: 1.0,
             step_text: None,
             session: None,
@@ -98,6 +104,7 @@ impl CafWriter {
             pure_ref_labels: HashMap::new(),
             root_labels: HashSet::new(),
             pending_shapes: Vec::new(),
+            extern_texts: HashMap::new(),
             cascade_unit_mm: 1.0,
             step_text: None,
             session: None,
@@ -117,6 +124,7 @@ impl CafWriter {
         self.pure_ref_labels.clear();
         self.root_labels.clear();
         self.pending_shapes.clear();
+        self.extern_texts.clear();
         self.step_text = None;
     }
 

@@ -1,5 +1,7 @@
 //! `IGESCAFControl_Writer` (`IGESCAFControl_Writer.cxx`).
 
+use occt_core::message::{ProgressRange, ProgressScope};
+
 use crate::iges::write_iges;
 use crate::model::BRepModel;
 use crate::xcaf_doc::{DocSection, ShapeTool, XcafDocument};
@@ -45,6 +47,19 @@ impl IgesCafWriter {
     /// DirectPart emission is UNPORTED without IGES entity style APIs
     /// (IGESCAFControl_Writer.cxx).
     pub fn transfer(&mut self, doc: &XcafDocument) -> bool {
+        self.transfer_with_progress(doc, &ProgressRange::default())
+    }
+
+    /// `IGESCAFControl_Writer::Transfer(labels, theProgress)` (`cxx:181-226`):
+    /// `Message_ProgressScope aPS(theProgress, "Labels", labels.Length())`
+    /// (`cxx:191`), loop condition `aPS.More()` and `AddShape(shape, aPS.Next())`
+    /// (`cxx:192-198`). The emitter has no `AddShape(shape, theProgress)` entry
+    /// in this port (see `crate::iges`), so the range stops at the label loop.
+    pub fn transfer_with_progress(
+        &mut self,
+        doc: &XcafDocument,
+        the_progress: &ProgressRange,
+    ) -> bool {
         let Some(base) = doc.find_child_ro(doc.doc_label, DocSection::Shapes as i32) else {
             return false;
         };
@@ -55,9 +70,21 @@ impl IgesCafWriter {
             sub_shapes: Default::default(),
             has_simple_shapes: false,
         };
+        let labels = s_tool.get_free_shapes(doc);
+        if labels.is_empty() {
+            return false;
+        }
         let mut model = BRepModel::new();
+        // `cxx:191`: `Message_ProgressScope aPS(theProgress, "Labels", labels.Length())`.
+        let a_ps = ProgressScope::new(the_progress, Some("Labels"), labels.len() as f64, false);
         let mut i = 0usize;
-        for lab in s_tool.get_free_shapes(doc) {
+        for lab in labels {
+            // `cxx:192`: `i <= labels.Length() && aPS.More()`.
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:196`: `AddShape(shape, aPS.Next())`.
+            let _a_shape_range = a_ps.next_step();
             let Some(shape) = doc.get(lab).and_then(|l| l.shape.clone()) else {
                 continue;
             };

@@ -38,6 +38,7 @@
 //!   `TopoDS_TShape.hxx:166-170`; `abs.rs` `ShapeFlags::default`).
 
 use occt_core::gp::{GpPnt, GpTrsf2d};
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_core::precision::CONFUSION;
 
 use occt_topo::abs::Orientation;
@@ -60,6 +61,7 @@ use super::iges_to_brep_topo_surface::{transfer_topo_surface, uv_map};
 pub(in crate::iges_read) fn transfer_brep_entity(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     // `IGESToBRep_BRepEntity` ctors (`cxx:89-115`): `SetContinuity(0)`.
     // Without this, `TransferTopoBasicCurve` would C0-split EdgeList
@@ -68,8 +70,8 @@ pub(in crate::iges_read) fn transfer_brep_entity(
     let type_number = session.model.entity(index)?.type_number;
     match type_number {
         510 => transfer_face(session, index),
-        514 => transfer_shell(session, index),
-        186 => transfer_manifold_solid(session, index),
+        514 => transfer_shell(session, index, the_progress),
+        186 => transfer_manifold_solid(session, index, the_progress),
         // `else`: `Message_Msg Msg1005("IGES_1005")` and a null result
         // (`cxx:131-135`). Reachable for 502 / 504 / 508.
         _ => Ok(None),
@@ -527,6 +529,7 @@ fn face_of(shape: &TopoShape) -> Option<Face> {
 fn transfer_shell(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     if session.has_shape_result(index) {
         return Ok(session.shape_result(index));
@@ -541,7 +544,13 @@ fn transfer_shell(
     let nbfaces = faces.len();
     if nbfaces != 0 {
         let mut closed = true; // : 39
+        // `cxx:575`: `Message_ProgressScope aPS(theProgress, "Face", nbfaces)`.
+        let a_ps = ProgressScope::new(the_progress, Some("Face"), nbfaces as f64, false);
+        // `cxx:576`: `for (int iface = 1; iface <= nbfaces && aPS.More(); iface++, aPS.Next())`.
         for (i, face) in faces.iter().enumerate() {
+            if !a_ps.more() {
+                break;
+            }
             let orientation = orientations.get(i).copied().unwrap_or(false);
             let shape = match face {
                 Some(f) => transfer_face(session, *f)?,
@@ -551,12 +560,16 @@ fn transfer_shell(
             };
             let Some(mut shape) = shape else {
                 closed = false; // : 39 by abv 15.12.97
+                // `cxx:576`: the `aPS.Next()` of this iteration.
+                let _ = a_ps.next_step();
                 continue;
             };
             if !orientation {
                 shape.reverse();
             }
             TopoBuilder::new().add(&mut shell.0, &shape);
+            // `cxx:576`: the `aPS.Next()` of this iteration.
+            let _ = a_ps.next_step();
         }
         if !closed {
             // Message_Msg Msg1360("IGES_1360") (`cxx:594-597`).
@@ -577,6 +590,7 @@ fn transfer_shell(
 fn transfer_manifold_solid(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     if session.has_shape_result(index) {
         return Ok(session.shape_result(index));
@@ -594,7 +608,8 @@ fn transfer_manifold_solid(
 
     let mut solid = Solid::new();
     let shape = match shell {
-        Some(s) => transfer_shell(session, s)?,
+        // `cxx:640`: `TransferShell(shell, theProgress)` - same range.
+        Some(s) => transfer_shell(session, s, the_progress)?,
         None => None,
     };
     if let Some(shape) = shape {
@@ -606,8 +621,24 @@ fn transfer_manifold_solid(
             TopoBuilder::new().add(&mut solid.0, &shell.0);
         }
         if !void_shells.is_empty() {
-            for void in void_shells.iter().flatten() {
-                let sh = transfer_shell(session, *void)?;
+            // `cxx:656-657`: `Message_ProgressScope aPS(theProgress, nullptr, nbshell)`.
+            let a_ps = ProgressScope::new(
+                the_progress,
+                None,
+                void_shells.len() as f64,
+                false,
+            );
+            // `cxx:658`: `for (ishell = 1; ishell <= nbshell && aPS.More(); ishell++)`.
+            for void in void_shells.iter() {
+                if !a_ps.more() {
+                    break;
+                }
+                // `cxx:660`: `TransferShell(voidshell, aPS.Next())`.
+                let a_range = a_ps.next_step();
+                let Some(void) = void else {
+                    continue;
+                };
+                let sh = transfer_shell(session, *void, &a_range)?;
                 if let Some(sh) = sh {
                     if sh.is_shell() {
                         let mut shell = Shell(sh);

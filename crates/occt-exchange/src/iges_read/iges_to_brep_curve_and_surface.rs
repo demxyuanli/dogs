@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use occt_core::gp::{GpTrsf, GpVec};
+use occt_core::message::{ProgressRange, ProgressScope};
 use occt_core::toploc::TopLocLocation;
 
 use occt_topo::builder::TopoBuilder;
@@ -177,6 +178,7 @@ pub(in crate::iges_read) fn is_curve_and_surface(model: &IgesModel, index: usize
 pub(in crate::iges_read) fn transfer_geometry(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     if let Some(hit) = session.cache.get(&index) {
         return Ok(Some(hit.clone()));
@@ -187,7 +189,7 @@ pub(in crate::iges_read) fn transfer_geometry(
     // `read.iges.onlyvisible` is 0, so the blank-status returns at
     // `IGESToBRep_CurveAndSurface.cxx:246-248` and `:371-373` are not taken.
     if is_curve_and_surface(session.model, index) {
-        let shape = transfer_curve_and_surface(session, index)?;
+        let shape = transfer_curve_and_surface(session, index, the_progress)?;
         return match shape {
             Some(s) => {
                 session.cache.insert(index, s.clone());
@@ -197,13 +199,13 @@ pub(in crate::iges_read) fn transfer_geometry(
         };
     }
     if type_number == 408 {
-        return transfer_singular_subfigure(session, index);
+        return transfer_singular_subfigure(session, index, the_progress);
     }
     if type_number == 308 {
-        return transfer_subfigure_def(session, index);
+        return transfer_subfigure_def(session, index, the_progress);
     }
     if type_number == 402 && matches!(form_number, 1 | 7 | 14 | 15) {
-        return transfer_group(session, index);
+        return transfer_group(session, index, the_progress);
     }
     Ok(None)
 }
@@ -211,8 +213,12 @@ pub(in crate::iges_read) fn transfer_geometry(
 fn transfer_curve_and_surface(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     // `IGESToBRep_CurveAndSurface::TransferCurveAndSurface` (`cxx:160-209`).
+    // The arm opens no scope; the range is forwarded to the BRep entity path,
+    // which splits it over its faces/shells (`IGESToBRep_BRepEntity.cxx:575`,
+    // `:657`).
     let type_number = session.model.entity(index)?.type_number;
     if is_topo_curve(type_number) {
         return Ok(Some(transfer_topo_curve(session, index)?));
@@ -224,14 +230,18 @@ fn transfer_curve_and_surface(
         // `TransferBRepEntity` (`IGESToBRep_BRepEntity.cxx:110-136`) fails the
         // 502 / 504 / 508 list entities with `IGES_1005` and returns a null
         // shape, so those entities transfer to nothing.
-        return super::brep_entity::transfer_brep_entity(session, index);
+        return super::brep_entity::transfer_brep_entity(session, index, the_progress);
     }
     Err(format!(
         "UNPORTED entity {type_number}: IGESToBRep_CurveAndSurface.cxx:185-189"
     ))
 }
 
-fn transfer_group(session: &mut Session<'_>, index: usize) -> Result<Option<TopoShape>, String> {
+fn transfer_group(
+    session: &mut Session<'_>,
+    index: usize,
+    the_progress: &ProgressRange,
+) -> Result<Option<TopoShape>, String> {
     // `IGESToBRep_CurveAndSurface.cxx:369-445`.
     let members = match &session.model.entity(index)?.data {
         EntityData::Group { entities } => entities.clone(),
@@ -240,13 +250,26 @@ fn transfer_group(session: &mut Session<'_>, index: usize) -> Result<Option<Topo
     if members.is_empty() {
         return Ok(None);
     }
+    // `cxx:387`: `Message_ProgressScope PS(theProgress, "Group item", st402f1->NbEntities())`.
+    let ps = ProgressScope::new(
+        the_progress,
+        Some("Group item"),
+        members.len() as f64,
+        false,
+    );
     let mut shapes = Vec::new();
     // `ProblemInGroup` (`cxx:388`, set at `:430`). OCCT only uses it to send
     // `IGES_1030` as a warning (`cxx:439-443`); the port has no message channel,
     // so the flag is reported through `IGES_TRACE_GROUP` instead.
     let mut problem_in_group = false;
     let mut skipped: Vec<String> = Vec::new();
+    // `cxx:389`: `for (int i = 1; i <= NbEntities() && PS.More(); i++)`.
     for child in members {
+        if !ps.more() {
+            break;
+        }
+        // `cxx:390`: `Message_ProgressRange aRange = PS.Next()`.
+        let a_range = ps.next_step();
         // `cxx:406-427`: a cached result is reused, otherwise the item is
         // transferred inside `try { OCC_CATCH_SIGNALS; TransferGeometry } catch
         // (Standard_Failure) { item.Nullify(); SendFail(IGES_1015); }`. The port
@@ -254,7 +277,7 @@ fn transfer_group(session: &mut Session<'_>, index: usize) -> Result<Option<Topo
         // serves the cache, so the child transfer is wrapped here instead of
         // propagated (`cxx:429-431`): an item that yields nothing sets
         // `ProblemInGroup` and is skipped, and the compound is still returned.
-        let item = match transfer_geometry(session, child) {
+        let item = match transfer_geometry(session, child, &a_range) {
             Ok(Some(item)) => item,
             Ok(None) => {
                 problem_in_group = true;
@@ -282,6 +305,7 @@ fn transfer_group(session: &mut Session<'_>, index: usize) -> Result<Option<Topo
 fn transfer_singular_subfigure(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     // `cxx:264-305`, then the location tail `cxx:533-569`.
     // `read.iges.onlyvisible` is 0, so the blank return at `:266-268` is not taken.
@@ -294,7 +318,9 @@ fn transfer_singular_subfigure(
         } => (*subfigure, *translation, *has_scale, *scale),
         _ => return Err("IGES 408 has no singular-subfigure parameters".into()),
     };
-    let Some(mut shape) = transfer_geometry(session, subfigure)? else {
+    // `cxx:290-292`: `res = TransferGeometry(stsub, theProgress)` - the same
+    // range is forwarded, this arm opens no scope of its own.
+    let Some(mut shape) = transfer_geometry(session, subfigure, the_progress)? else {
         return Ok(None);
     };
     let unit = session.model.unit_factor;
@@ -317,6 +343,7 @@ fn transfer_singular_subfigure(
 fn transfer_subfigure_def(
     session: &mut Session<'_>,
     index: usize,
+    the_progress: &ProgressRange,
 ) -> Result<Option<TopoShape>, String> {
     // `cxx:308-368`. `NbEntities < 1` returns a null shape (`cxx:314-318`).
     let entities = match &session.model.entity(index)?.data {
@@ -326,8 +353,21 @@ fn transfer_subfigure_def(
     if entities.is_empty() {
         return Ok(None);
     }
+    // `cxx:320`: `Message_ProgressScope PS(theProgress, "Subfigure item", NbEntities())`.
+    let ps = ProgressScope::new(
+        the_progress,
+        Some("Subfigure item"),
+        entities.len() as f64,
+        false,
+    );
     let mut shapes = Vec::new();
+    // `cxx:321`: `for (int i = 1; i <= NbEntities() && PS.More(); i++)`.
     for child in entities {
+        if !ps.more() {
+            break;
+        }
+        // `cxx:323`: `Message_ProgressRange aRange = PS.Next()`.
+        let a_range = ps.next_step();
         let Some(child) = child else {
             continue;
         };
@@ -336,7 +376,7 @@ fn transfer_subfigure_def(
         // (Standard_Failure) { item.Nullify(); SendFail(IGES_1015); }`. As in
         // `transfer_group`, the port turns that failure into a skipped item
         // (`cxx:356-364`) instead of propagating it.
-        match transfer_geometry(session, child) {
+        match transfer_geometry(session, child, &a_range) {
             Ok(Some(item)) => shapes.push(item),
             Ok(None) | Err(_) => continue,
         }

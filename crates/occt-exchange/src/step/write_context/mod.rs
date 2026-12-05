@@ -13,7 +13,9 @@ mod surface_params;
 
 pub(crate) use bspline_convert::bounded_bspline_surface;
 pub(crate) use context::WriteCtx;
+pub(crate) use context::style_items_for;
 pub(crate) use api::write_preheal;
+pub(crate) use api::write_preheal_with_map;
 pub use api::*;
 pub use assembly::*;
 pub use options::*;

@@ -62,9 +62,18 @@ impl<'a> Resolver<'a> {
         let phase_snap = sample();
         let faces = parse_ref_list(&rec.args[1]);
         let mut fs = Vec::with_capacity(faces.len());
+        // `StepToTopoDS_TranslateShell.cxx:80`:
+        // `Message_ProgressScope PS(theProgress, "Face", NbFc)`.
+        let a_ps = self.progress_scope(Some("Face"), faces.len() as f64);
+        // `cxx:81`: `i <= NbFc && PS.More()`.
         let mut face_sum = 0.0f64;
         let mut slow: Vec<(usize, f64)> = Vec::new();
         for &it in &faces {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:81`: `i++, PS.Next()`.
+            let _a_range = a_ps.next_step();
             let t_face = phase.then(std::time::Instant::now);
             let s = self.resolve_shape(it)?;
             if let Some(t) = t_face {
@@ -317,7 +326,13 @@ impl<'a> Resolver<'a> {
     ) -> Result<TopoShape, String> {
         let t_all = std::time::Instant::now();
         let outer_ref = parse_ref(&rec.args[1]).ok_or("BREP_WITH_VOIDS: bad outer ref")?;
+        let voids = parse_ref_list(&rec.args[2]);
+        // `StepToTopoDS_Builder.cxx:196`:
+        // `Message_ProgressScope aPS(theProgress, "Shell", theBRepWithVoids->NbVoids() + 1)`.
+        let a_ps = self.progress_scope(Some("Shell"), (voids.len() + 1) as f64);
         let t_outer = std::time::Instant::now();
+        // `cxx:208`: `aTranShell.Init(aCShell, ..., aPS.Next())`.
+        self.set_progress(a_ps.next_step());
         let outer = self.resolve_shape(outer_ref)?;
         let outer_s = t_outer.elapsed().as_secs_f64();
         if !outer.is_shell() {
@@ -326,7 +341,13 @@ impl<'a> Resolver<'a> {
         }
         let mut shells = vec![Shell(outer)];
         let t_voids = std::time::Instant::now();
-        for void in parse_ref_list(&rec.args[2]) {
+        // `cxx:225-229`: `anIt.More() && aPS.More()`.
+        for void in voids {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:232`: `aTranShell.Init(anOCShell, ..., aPS.Next())`.
+            self.set_progress(a_ps.next_step());
             match self.resolve_oriented_closed_shell(void) {
                 Ok(s) => shells.push(Shell(s)),
                 // `cxx:244-247`: "A Void from BrepWithVoids not mapped to
@@ -377,7 +398,16 @@ impl<'a> Resolver<'a> {
         let boundaries = parse_ref_list(&rec.args[1]);
         let mut shells: Vec<TopoShape> = Vec::with_capacity(boundaries.len());
         let mut last: Option<TopoShape> = None;
+        // `StepToTopoDS_Builder.cxx:415`:
+        // `Message_ProgressScope PS(theProgress, "Shell", Nb)`.
+        let a_ps = self.progress_scope(Some("Shell"), boundaries.len() as f64);
+        // `cxx:417`: `i <= Nb && PS.More()`.
         for &b in &boundaries {
+            if !a_ps.more() {
+                break;
+            }
+            // `cxx:418`: `Message_ProgressRange aRange = PS.Next()`.
+            self.set_progress(a_ps.next_step());
             // `aShell.OpenShell()` / `aShell.ClosedShell()`: a `shell` select
             // that is neither (`VERTEX_SHELL` / `WIRE_SHELL`) takes no branch.
             let kind = match self.records.get(&b) {

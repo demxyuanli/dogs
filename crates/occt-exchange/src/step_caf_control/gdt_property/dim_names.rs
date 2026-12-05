@@ -64,7 +64,94 @@ pub fn get_dim_type_name(ty: DimensionType) -> &'static str {
         DimensionType::LocationLinearDistanceFromInnerToCenter => "linear distance inner centre",
         DimensionType::LocationLinearDistanceFromInnerToOuter => "linear distance inner outer",
         DimensionType::LocationLinearDistanceFromInnerToInner => "linear distance inner inner",
-        DimensionType::LocationNone | DimensionType::CommonLabel => "",
+        DimensionType::LocationNone
+        | DimensionType::CommonLabel
+        | DimensionType::LocationAngular
+        | DimensionType::LocationOriented
+        | DimensionType::LocationWithPath
+        | DimensionType::SizeAngular
+        | DimensionType::SizeWithPath
+        | DimensionType::DimensionPresentation => "",
+    }
+}
+
+/// `XCAFDimTolObjects_DimensionObject::IsDimensionalLocation`
+/// (`XCAFDimTolObjects_DimensionObject.cxx`).
+pub fn is_dimensional_location(ty: DimensionType) -> bool {
+    matches!(
+        ty,
+        DimensionType::LocationNone
+            | DimensionType::LocationCurvedDistance
+            | DimensionType::LocationLinearDistance
+            | DimensionType::LocationLinearDistanceFromCenterToOuter
+            | DimensionType::LocationLinearDistanceFromCenterToInner
+            | DimensionType::LocationLinearDistanceFromOuterToCenter
+            | DimensionType::LocationLinearDistanceFromOuterToOuter
+            | DimensionType::LocationLinearDistanceFromOuterToInner
+            | DimensionType::LocationLinearDistanceFromInnerToCenter
+            | DimensionType::LocationLinearDistanceFromInnerToOuter
+            | DimensionType::LocationLinearDistanceFromInnerToInner
+            | DimensionType::LocationOriented
+    )
+}
+
+/// `XCAFDimTolObjects_DimensionObject::IsDimensionalSize`
+/// (`XCAFDimTolObjects_DimensionObject.cxx`).
+pub fn is_dimensional_size(ty: DimensionType) -> bool {
+    matches!(
+        ty,
+        DimensionType::SizeCurveLength
+            | DimensionType::SizeDiameter
+            | DimensionType::SizeSphericalDiameter
+            | DimensionType::SizeRadius
+            | DimensionType::SizeSphericalRadius
+            | DimensionType::SizeToroidalMinorDiameter
+            | DimensionType::SizeToroidalMajorDiameter
+            | DimensionType::SizeToroidalMinorRadius
+            | DimensionType::SizeToroidalMajorRadius
+            | DimensionType::SizeToroidalHighMajorDiameter
+            | DimensionType::SizeToroidalLowMajorDiameter
+            | DimensionType::SizeToroidalHighMajorRadius
+            | DimensionType::SizeToroidalLowMajorRadius
+            | DimensionType::SizeThickness
+    )
+}
+
+/// `XCAFDimTolObjects_DimensionType` discriminant -> enum (OCCT enum order).
+pub fn dimension_type_from_code(code: i32) -> DimensionType {
+    match code {
+        1 => DimensionType::LocationCurvedDistance,
+        2 => DimensionType::LocationLinearDistance,
+        3 => DimensionType::LocationLinearDistanceFromCenterToOuter,
+        4 => DimensionType::LocationLinearDistanceFromCenterToInner,
+        5 => DimensionType::LocationLinearDistanceFromOuterToCenter,
+        6 => DimensionType::LocationLinearDistanceFromOuterToOuter,
+        7 => DimensionType::LocationLinearDistanceFromOuterToInner,
+        8 => DimensionType::LocationLinearDistanceFromInnerToCenter,
+        9 => DimensionType::LocationLinearDistanceFromInnerToOuter,
+        10 => DimensionType::LocationLinearDistanceFromInnerToInner,
+        11 => DimensionType::LocationAngular,
+        12 => DimensionType::LocationOriented,
+        13 => DimensionType::LocationWithPath,
+        14 => DimensionType::SizeCurveLength,
+        15 => DimensionType::SizeDiameter,
+        16 => DimensionType::SizeSphericalDiameter,
+        17 => DimensionType::SizeRadius,
+        18 => DimensionType::SizeSphericalRadius,
+        19 => DimensionType::SizeToroidalMinorDiameter,
+        20 => DimensionType::SizeToroidalMajorDiameter,
+        21 => DimensionType::SizeToroidalMinorRadius,
+        22 => DimensionType::SizeToroidalMajorRadius,
+        23 => DimensionType::SizeToroidalHighMajorDiameter,
+        24 => DimensionType::SizeToroidalLowMajorDiameter,
+        25 => DimensionType::SizeToroidalHighMajorRadius,
+        26 => DimensionType::SizeToroidalLowMajorRadius,
+        27 => DimensionType::SizeThickness,
+        28 => DimensionType::SizeAngular,
+        29 => DimensionType::SizeWithPath,
+        30 => DimensionType::CommonLabel,
+        31 => DimensionType::DimensionPresentation,
+        _ => DimensionType::LocationNone,
     }
 }
 
@@ -88,6 +175,40 @@ pub fn get_datum_target_name(ty: DatumTargetType) -> &'static str {
         DatumTargetType::Circle => "circle",
         DatumTargetType::Rectangle => "rectangle",
         DatumTargetType::Point => "point",
+    }
+}
+
+/// `XCAFDimTolObjects_DatumTargetType` discriminants (OCCT declaration order:
+/// `Point, Line, Rectangle, Circle, Area`).
+pub mod datum_target_code {
+    pub const POINT: i32 = 0;
+    pub const LINE: i32 = 1;
+    pub const RECTANGLE: i32 = 2;
+    pub const CIRCLE: i32 = 3;
+    pub const AREA: i32 = 4;
+}
+
+/// `XCAFDimTolObjects_DatumTargetType` discriminant. The OCCT declaration
+/// order is `Point, Line, Rectangle, Circle, Area`, which differs from this
+/// crate's enum order, so the values are mapped explicitly.
+pub fn datum_target_type_code(ty: DatumTargetType) -> i32 {
+    match ty {
+        DatumTargetType::Point => datum_target_code::POINT,
+        DatumTargetType::Line => datum_target_code::LINE,
+        DatumTargetType::Rectangle => datum_target_code::RECTANGLE,
+        DatumTargetType::Circle => datum_target_code::CIRCLE,
+        DatumTargetType::Area => datum_target_code::AREA,
+    }
+}
+
+/// Discriminant -> `DatumTargetType`.
+pub fn datum_target_type_from_code(code: i32) -> DatumTargetType {
+    match code {
+        datum_target_code::POINT => DatumTargetType::Point,
+        datum_target_code::LINE => DatumTargetType::Line,
+        datum_target_code::RECTANGLE => DatumTargetType::Rectangle,
+        datum_target_code::CIRCLE => DatumTargetType::Circle,
+        _ => DatumTargetType::Area,
     }
 }
 
@@ -120,12 +241,24 @@ pub fn get_tol_value_type(description: &str) -> Option<GeomToleranceTypeValue> {
     }
 }
 
-/// `GetTolValueType` to name (`cxx:1519+`).
+/// `GetTolValueType` to name (`cxx:1519-1532`).
 pub fn get_tol_value_type_name(ty: GeomToleranceTypeValue) -> &'static str {
     match ty {
-        GeomToleranceTypeValue::None => "",
+        // The `default:` arm returns `"unknown"`, it is not empty
+        // (`cxx:1527-1528`).
+        GeomToleranceTypeValue::None => "unknown",
         GeomToleranceTypeValue::Diameter => "cylindrical or circular",
         GeomToleranceTypeValue::SphericalDiameter => "spherical",
+    }
+}
+
+/// `XCAFDimTolObjects_GeomToleranceTypeValue` discriminant -> enum
+/// (OCCT enum order: None, Diameter, SphericalDiameter).
+pub fn tol_value_type_from_code(code: i32) -> GeomToleranceTypeValue {
+    match code {
+        1 => GeomToleranceTypeValue::Diameter,
+        2 => GeomToleranceTypeValue::SphericalDiameter,
+        _ => GeomToleranceTypeValue::None,
     }
 }
 

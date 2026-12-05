@@ -442,7 +442,11 @@ impl ValidationProps {
     }
 }
 
-fn reverse_refs(records: &HashMap<usize, Record>) -> HashMap<usize, Vec<usize>> {
+/// `Interface_EntityIterator Graph().Sharings()` stand-in: id -> entities
+/// referencing it. `ReadValProps` (`STEPCAFControl_Reader.cxx:1850-1935`) walks
+/// the graph upward from the property target, so the map is shared with the
+/// reader call site.
+pub fn reverse_refs(records: &HashMap<usize, Record>) -> HashMap<usize, Vec<usize>> {
     let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
     for (&id, rec) in records {
         let mut refs = crate::step::dim_tol::parse_util::collect_refs_in_args(&rec.args);
@@ -694,7 +698,9 @@ fn unit_scale_factor(
     1.0
 }
 
-fn derived_unit_elements(
+/// `StepBasic_DerivedUnit::Elements` as `(NamedUnit id, Exponent)` pairs
+/// (`STEPConstruct_ValidationProps.cxx:706-722`, `:7076-7131`).
+pub fn derived_unit_elements(
     records: &HashMap<usize, Record>,
     unit: &Record,
 ) -> Vec<(usize, f64)> {

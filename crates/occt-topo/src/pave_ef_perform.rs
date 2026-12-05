@@ -29,7 +29,7 @@ use crate::pave_ef::{
 };
 use crate::pave_ff_exist::pb_key;
 use crate::pave_filler::{EdgeRangeDistance, GlueEnum, PaveFiller};
-use crate::pave_intersect::collect_pairs;
+use crate::pave_intersect::collect_pairs_with;
 use crate::pave_new::{perform_new_vertices, NewVertexCpb};
 use crate::shape::{Edge, Face, Vertex};
 
@@ -79,7 +79,7 @@ fn curve_is_line_edge(edge: &Edge) -> bool {
 /// `BOPAlgo_PaveFiller::PerformEF`.
 pub fn perform_ef(f: &mut PaveFiller) -> Result<(), String> {
     crate::pave_shrunk::fill_shrunk_data_ef(f)?;
-    let pairs = collect_pairs(f.ds(), ShapeType::Edge, ShapeType::Face);
+    let pairs = collect_pairs_with(f.ds(), ShapeType::Edge, ShapeType::Face, f.self_intersection_mode(), f.level_of_check());
     if pairs.is_empty() {
         return Ok(());
     }

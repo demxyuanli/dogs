@@ -2,7 +2,7 @@
 //!
 //! Source: `ModelingData/TKG3d/GeomAdaptor/GeomAdaptor_TransformedSurface.{hxx,cxx}`.
 //!
-//! Ported: `Load` / `SetTrsf` / `EvalD0`–`EvalD1`, UV bounds, and
+//! Ported: `Load` / `SetTrsf` / `EvalD0`–`EvalD3` / `EvalDN`, UV bounds, and
 //! `initTransformedCache` elementary Plane–Torus cache (`cxx:146-199`).
 
 use std::cell::RefCell;
@@ -280,5 +280,74 @@ impl GeomAdaptorTransformedSurface {
             d1v.transform(&self.trsf);
         }
         (p, d1u, d1v)
+    }
+
+    /// `EvalD2` (`cxx:264-279`): the basis second jet with every vector
+    /// transformed by `myTrsf`; identity leaves the basis values untouched.
+    pub fn eval_d2(
+        &self,
+        u: f64,
+        v: f64,
+    ) -> (GpPnt, GpVec, GpVec, GpVec, GpVec, GpVec) {
+        let Some(s) = &self.surface else {
+            return (
+                GpPnt::zero(),
+                GpVec::zero(),
+                GpVec::zero(),
+                GpVec::zero(),
+                GpVec::zero(),
+                GpVec::zero(),
+            );
+        };
+        let (mut p, mut d1u, mut d1v, mut d2u, mut d2v, mut d2uv) = s.d2(u, v);
+        if self.trsf.form() != TrsfForm::Identity {
+            p.transform(&self.trsf);
+            d1u.transform(&self.trsf);
+            d1v.transform(&self.trsf);
+            d2u.transform(&self.trsf);
+            d2v.transform(&self.trsf);
+            d2uv.transform(&self.trsf);
+        }
+        (p, d1u, d1v, d2u, d2v, d2uv)
+    }
+
+    /// `EvalD3` (`cxx:283-303`): `mySurf.EvalD3` with all ten vectors
+    /// transformed. `None` is the basis `d3` failure (`Surface::d3` `None`,
+    /// i.e. an unported basis `EvalDN`), never a zero jet.
+    pub fn eval_d3(&self, u: f64, v: f64) -> Option<crate::surface_d3::SurfD3> {
+        let s = self.surface.as_ref()?;
+        let mut d3 = s.d3(u, v)?;
+        if self.trsf.form() != TrsfForm::Identity {
+            d3.point.transform(&self.trsf);
+            for vec in [
+                &mut d3.d1u,
+                &mut d3.d1v,
+                &mut d3.d2u,
+                &mut d3.d2v,
+                &mut d3.d2uv,
+                &mut d3.d3u,
+                &mut d3.d3v,
+                &mut d3.d3_uuv,
+                &mut d3.d3_uvv,
+            ] {
+                vec.transform(&self.trsf);
+            }
+        }
+        Some(d3)
+    }
+
+    /// `EvalDN` (`cxx:306-316`): `mySurf.EvalDN(...)` transformed, or the basis
+    /// directly when the transformation is the identity. The `Err` arm is the
+    /// basis `try_eval_dn` failure (an unported basis `EvalDN`), matching
+    /// [`Surface::try_eval_dn`]'s failure channel.
+    pub fn eval_dn(&self, u: f64, v: f64, nu: i32, nv: i32) -> Result<GpVec, String> {
+        let Some(s) = &self.surface else {
+            return Err("GeomAdaptor_TransformedSurface::EvalDN: no surface".into());
+        };
+        let mut d = s.try_eval_dn(u, v, nu, nv)?;
+        if self.trsf.form() != TrsfForm::Identity {
+            d.transform(&self.trsf);
+        }
+        Ok(d)
     }
 }

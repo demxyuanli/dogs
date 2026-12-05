@@ -1,6 +1,6 @@
 use super::super::prelude::*;
 use super::super::*;
-use super::super::write_preheal;
+use super::super::write_preheal_with_map;
 
 /// Shared assembly serialization; `splines` selects the geometry classifier.
 ///
@@ -119,36 +119,53 @@ pub fn write_step_model_with_splines(model: &BRepModel) -> Result<String, String
 /// counterpart of [`write_step_with_color`], reading the colors already
 /// stored on the [`BRepModel`] (e.g. via `add_with_color`).
 pub fn write_step_model_with_colors(model: &BRepModel) -> Result<String, String> {
+    write_step_model_with_colors_and_items(model).map(|(text, _)| text)
+}
+
+/// [`write_step_model_with_colors`] plus the transferred-shape ->
+/// `RepresentationItem` table, so a caller can attach further styles (layers,
+/// visual materials) to the same entities
+/// (`STEPCAFControl_Writer::WriteLayers`, `cxx:2115-2165`).
+pub(crate) fn write_step_model_with_colors_and_items(
+    model: &BRepModel,
+) -> Result<(String, HashMap<occt_topo::topo_tools::ShapeMapKey, usize>), String> {
     let mut ctx = WriteCtx::new();
     for ms in &model.shapes {
         ctx.set_write_tolerance_from(&ms.shape);
-        let healed = write_preheal(&ms.shape);
+        let (healed, heal_map) = write_preheal_with_map(&ms.shape);
         let rep = ctx.write_shape_named(&ms.name, &healed);
+        // `aShapeProcessor.MergeTransferInfo(FP)` (`ActorWrite.cxx:1465`): the
+        // colour passes below (and `CafWriter`'s sub-shape styles) are keyed by
+        // the document's own, pre-heal sub-shapes.
+        if let Some(map) = heal_map {
+            ctx.merge_shape_process_map(&map);
+        }
         if let (Some(rep), Some(c)) = (rep, ms.color) {
-            let color = ctx.w.emit(format!(
-                "COLOUR_RGB('',{},{},{})",
-                step_real(c.r as f64),
-                step_real(c.g as f64),
-                step_real(c.b as f64)
-            ));
-            let fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{color})"));
-            let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
-            ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
+            for target in ctx.style_target_items(&healed, rep) {
+                ctx.emit_surface_styled_item(target, (c.r as f64, c.g as f64, c.b as f64));
+            }
         }
         if let Some(rep) = rep {
+            // `WriteLayers` assigns the layer to the label shape's items
+            // (`FindEntities`, `STEPCAFControl_Writer.cxx:2147-2152`), never to
+            // the representation.
+            let targets = ctx.style_target_items(&healed, rep);
             let mut layers = ms.layers.clone();
             if !ms.layer.is_empty() && !layers.contains(&ms.layer) {
                 layers.push(ms.layer.clone());
             }
             for layer in layers {
                 let layer = super::super::format::esc_str(&layer);
-                ctx.w.emit(format!(
-                    "PRESENTATION_LAYER_ASSIGNMENT('{layer}','',(#{rep}))"
-                ));
+                for target in &targets {
+                    ctx.w.emit(format!(
+                        "PRESENTATION_LAYER_ASSIGNMENT('{layer}','',(#{target}))"
+                    ));
+                }
             }
         }
     }
-    Ok(ctx.finish())
+    let items = ctx.shape_item_ids.clone();
+    Ok((ctx.finish(), items))
 }
 
 /// Serialize a model and attach XCAF subshape colors to the representation
@@ -157,45 +174,52 @@ pub fn write_step_model_with_subshape_colors(
     model: &BRepModel,
     styles: &[(occt_topo::shape::TopoShape, Option<(f64, f64, f64)>, bool)],
 ) -> Result<String, String> {
+    write_step_model_with_subshape_colors_and_items(model, styles).map(|(text, _)| text)
+}
+
+/// [`write_step_model_with_subshape_colors`] plus the transferred-shape ->
+/// `RepresentationItem` table (see [`write_step_model_with_colors_and_items`]).
+pub(crate) fn write_step_model_with_subshape_colors_and_items(
+    model: &BRepModel,
+    styles: &[(occt_topo::shape::TopoShape, Option<(f64, f64, f64)>, bool)],
+) -> Result<(String, HashMap<occt_topo::topo_tools::ShapeMapKey, usize>), String> {
     let mut ctx = WriteCtx::new();
     for ms in &model.shapes {
         ctx.set_write_tolerance_from(&ms.shape);
-        let healed = write_preheal(&ms.shape);
+        let (healed, heal_map) = write_preheal_with_map(&ms.shape);
         let rep = ctx.write_shape_named(&ms.name, &healed);
+        // `aShapeProcessor.MergeTransferInfo(FP)` (`ActorWrite.cxx:1465`): the
+        // styles below are keyed by the document's own (pre-heal) sub-shapes.
+        if let Some(map) = heal_map {
+            ctx.merge_shape_process_map(&map);
+        }
         if let (Some(rep), Some(c)) = (rep, ms.color) {
-            let color = ctx.w.emit(format!("COLOUR_RGB('',{},{},{})", step_real(c.r as f64), step_real(c.g as f64), step_real(c.b as f64)));
-            let fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{color})"));
-            let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
-            ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
+            for target in ctx.style_target_items(&healed, rep) {
+                ctx.emit_surface_styled_item(target, (c.r as f64, c.g as f64, c.b as f64));
+            }
         }
     }
     for (shape, color, invisible) in styles {
         let Some(&item) = ctx.shape_item_ids.get(&occt_topo::topo_tools::shape_map_key(shape)) else { continue };
         if color.is_none() && !invisible { continue; }
-        let mut styled_id = item;
-        if let Some((r, g, b)) = color {
-            let color_id = ctx.w.emit(format!("COLOUR_RGB('',{},{},{})", step_real(*r), step_real(*g), step_real(*b)));
-            styled_id = match shape.shape_type() {
-                occt_topo::abs::ShapeType::Face | occt_topo::abs::ShapeType::Shell | occt_topo::abs::ShapeType::Solid => {
-                    let fill_color = ctx.w.emit(format!("FILL_AREA_STYLE_COLOUR('',#{color_id})"));
-                    let fill = ctx.w.emit(format!("FILL_AREA_STYLE('',(#{fill_color}))"));
-                    let surface_fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{fill})"));
-                    let side = ctx.w.emit(format!("SURFACE_SIDE_STYLE('',(#{surface_fill}))"));
-                    let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
-                    ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{item})"))
-                }
-                _ => {
-                    let font = ctx.w.emit("DRAUGHTING_PRE_DEFINED_CURVE_FONT('continuous')".into());
-                    let curve = ctx.w.emit(format!("CURVE_STYLE('',#{font},POSITIVE_LENGTH_MEASURE(0.1),#{color_id})"));
-                    ctx.w.emit(format!("STYLED_ITEM('',(#{curve}),#{item})"))
-                }
+        // `MakeColorPSA` surface chain for a face / shell / solid, curve chain
+        // otherwise (`cxx:601-711`), each wrapped in its
+        // `PRESENTATION_STYLE_ASSIGNMENT` (`cxx:290-321`).
+        let mut styled = item;
+        if let Some(rgb) = *color {
+            styled = match shape.shape_type() {
+                occt_topo::abs::ShapeType::Face
+                | occt_topo::abs::ShapeType::Shell
+                | occt_topo::abs::ShapeType::Solid => ctx.emit_surface_styled_item(item, rgb),
+                _ => ctx.emit_curve_styled_item(item, rgb),
             };
         }
         if *invisible {
-            ctx.w.emit(format!("INVISIBILITY('',(#{styled_id}))"));
+            ctx.w.emit(format!("INVISIBILITY('',(#{styled}))"));
         }
     }
-    Ok(ctx.finish())
+    let items = ctx.shape_item_ids.clone();
+    Ok((ctx.finish(), items))
 }
 
 /// Serialize a model with per-shape [`StepWriteOptions`].
@@ -211,15 +235,9 @@ pub fn write_step_model_with_options(model: &BRepModel, opts: &StepWriteOptions)
         let name = if ms.name.is_empty() { opts.name.clone() } else { ms.name.clone() };
         let rep = ctx.write_shape_named(&name, &ms.shape);
         if let (Some(rep), Some((r, g, b))) = (rep, opts.color) {
-            let color = ctx.w.emit(format!(
-                "COLOUR_RGB('',{},{},{})",
-                step_real(r),
-                step_real(g),
-                step_real(b)
-            ));
-            let fill = ctx.w.emit(format!("SURFACE_STYLE_FILL_AREA('',#{color})"));
-            let usage = ctx.w.emit(format!("SURFACE_STYLE_USAGE('',#{fill})"));
-            ctx.w.emit(format!("STYLED_ITEM('',(#{usage}),#{rep})"));
+            for target in ctx.style_target_items(&ms.shape, rep) {
+                ctx.emit_surface_styled_item(target, (r, g, b));
+            }
         }
     }
     let _ = &opts.units; // units already on WriteCtx geom context

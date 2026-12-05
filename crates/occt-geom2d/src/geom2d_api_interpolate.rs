@@ -5,21 +5,16 @@
 //!
 //! Ported: `CheckPoints` (`cxx:34-45`), `CheckTangents` (`cxx:48-65`),
 //! `CheckParameters` (`cxx:70-80`), `BuildParameters` (`cxx:85-112`),
-//! `BuildTangents` (`cxx:158-216`), `ScaleTangents` (`cxx:225-279`), both
-//! constructors (`cxx:284-353`), both `Load` overloads (`cxx:357-418`) and
+//! `BuildPeriodicTangent` (`cxx:114-154`), `BuildTangents` (`cxx:158-216`),
+//! `ScaleTangents` (`cxx:225-279`), both constructors (`cxx:284-353`), both
+//! `Load` overloads (`cxx:357-418`), `PerformPeriodic` (`cxx:436-612`) and
 //! `PerformNonPeriodic` (`cxx:616-810`).
-//!
-//! UNPORTED: `PerformPeriodic` (`cxx:436-612`) and `BuildPeriodicTangent`
-//! (`cxx:114-154`). [`Interpolate::perform`] on a periodic instance returns
-//! `Err` carrying that marker and leaves `is_done()` false. The only in-tree
-//! caller, `GeomFill_Gordon::reparamCurve`, always builds the interpolator with
-//! `PeriodicFlag = false` (`GeomFill_Gordon.cxx:306`), so the missing branch is
-//! not on the reachable path there.
 //!
 //! `Standard_ConstructionError` (`cxx:300`, `:339`, `:346`, `:368`, `:388`,
 //! `:408`, `:127`, `:171`) becomes `Err`.
 
 use occt_core::bspl::banded_interp::{interpolate_contact, knot_sequence};
+use occt_core::bspl::knots::knot_sequence_periodic;
 use occt_core::bspl::plib_eval::eval_lagrange;
 use occt_core::gp::{GpPnt2d, GpVec2d};
 use occt_core::precision::REAL_SMALL;
@@ -149,12 +144,10 @@ impl Interpolate {
     /// `Perform()` (`cxx:423-432`).
     pub fn perform(&mut self) {
         if self.periodic {
-            // UNPORTED: `PerformPeriodic` (`cxx:436-612`).
-            self.is_done = false;
-            self.curve = None;
-            return;
+            self.perform_periodic();
+        } else {
+            self.perform_non_periodic();
         }
-        self.perform_non_periodic();
     }
 
     /// `Curve()` (`cxx:816-826`); `None` where OCCT throws `StdFail_NotDone`.
@@ -208,6 +201,170 @@ impl Interpolate {
             if index > n - 1 - degree {
                 index = n - 1 - degree;
             }
+        }
+        Ok(())
+    }
+
+    /// `PerformPeriodic` (`cxx:436-612`). Arrays are 1-based as in OCCT.
+    fn perform_periodic(&mut self) {
+        self.is_done = false;
+        self.curve = None;
+
+        let num_points = self.points.len();
+        // `myParameters` is built with the wrap-around entry (`cxx:85-96`), so
+        // its 1-based `Upper()` is `num_points + 1` (`cxx:447-448`).
+        let period = self.parameters[num_points] - self.parameters[0];
+        let mut num_poles = num_points + 1;
+
+        if num_points == 2 && !self.tangent_request {
+            // `cxx:448-467`: a degree-1 periodic curve through two points.
+            let deg1_mults = vec![1i32; num_poles];
+            let knots = self.parameters.clone();
+            self.finish_periodic_curve(&self.points.clone(), &knots, &deg1_mults, 1);
+            return;
+        }
+
+        let num_distinct_knots = num_points + 1;
+        let half_order = 2usize;
+        let degree = 3usize;
+        num_poles += 2;
+        if self.tangent_request {
+            // `cxx:474-483`: every flag from the second point on, including the
+            // last one.
+            for ii in 1..num_points {
+                if self.tangent_flags[ii] {
+                    num_poles += 1;
+                }
+            }
+        }
+
+        let mut parameters = vec![0.0f64; num_poles + 1];
+        let mut flatknots = vec![0.0f64; num_poles + degree + 2];
+        let mut mults = vec![0i32; num_distinct_knots + 1];
+        let mut contact = vec![0i32; num_poles + 1];
+        let mut poles = vec![GpPnt2d::zero(); num_poles + 1];
+
+        // `cxx:491-498`: the period-extended end knots.
+        for ii in 1..=half_order {
+            flatknots[ii] = self.parameters[num_points - 1] - period;
+            flatknots[ii + half_order] = self.parameters[0];
+            flatknots[num_poles + ii] = self.parameters[num_points];
+            flatknots[num_poles + half_order + ii] = self.parameters[1] + period;
+        }
+        // `cxx:502-508`: interior multiplicities 1, both ends `half_order`.
+        for ii in 2..num_distinct_knots {
+            mults[ii] = 1;
+        }
+        mults[1] = half_order as i32;
+        mults[num_distinct_knots] = half_order as i32;
+
+        if num_points >= 3 && self.build_periodic_tangent().is_err() {
+            return;
+        }
+
+        contact[2] = 1;
+        parameters[1] = self.parameters[0];
+        parameters[2] = self.parameters[0];
+        poles[1] = self.points[0];
+        poles[2] = GpPnt2d::new(self.tangents[0].x(), self.tangents[0].y());
+
+        let mut mult_index = 2usize;
+        let mut index;
+        let mut index1;
+        if self.tangent_request {
+            // `cxx:533-558`: `ii` runs from the second point to the last one.
+            index = 3usize;
+            index1 = degree + 2;
+            for ii in 1..num_points {
+                parameters[index] = self.parameters[ii];
+                flatknots[index1] = self.parameters[ii];
+                poles[index] = self.points[ii];
+                index += 1;
+                index1 += 1;
+                if self.tangent_flags[ii] {
+                    mults[mult_index] += 1;
+                    contact[index] = 1;
+                    parameters[index] = self.parameters[ii];
+                    flatknots[index1] = self.parameters[ii];
+                    poles[index] =
+                        GpPnt2d::new(self.tangents[ii].x(), self.tangents[ii].y());
+                    index += 1;
+                    index1 += 1;
+                }
+                mult_index += 1;
+            }
+        } else {
+            // `cxx:559-580`.
+            index = degree + 1;
+            index1 = 2;
+            for ii in 0..=num_points {
+                parameters[index1] = self.parameters[ii];
+                flatknots[index] = self.parameters[ii];
+                index += 1;
+                index1 += 1;
+            }
+            index = 3;
+            for ii in 1..num_points {
+                poles[index] = self.points[ii];
+                index += 1;
+            }
+        }
+
+        // `cxx:581-596`: the wrap-around tangent row and the closing point.
+        contact[num_poles - 1] = 1;
+        parameters[num_poles - 1] = self.parameters[num_points];
+        poles[num_poles - 1] = GpPnt2d::new(self.tangents[0].x(), self.tangents[0].y());
+        parameters[num_poles] = self.parameters[num_points];
+        poles[num_poles] = self.points[0];
+
+        let params: Vec<f64> = parameters[1..=num_poles].to_vec();
+        let contacts: Vec<i32> = contact[1..=num_poles].to_vec();
+        // `flatknots(1, num_poles + degree + 1)` (`cxx:488`): the trailing
+        // period-extension knots belong to the system.
+        let flat: Vec<f64> = flatknots[1..=num_poles + degree + 1].to_vec();
+        if solve_interpolation(
+            degree,
+            &flat,
+            &params,
+            &contacts,
+            &mut poles[1..=num_poles],
+        )
+        .is_err()
+        {
+            return;
+        }
+
+        // `cxx:604-608`: the last two solved poles close the periodic
+        // representation and are dropped.
+        let kept = num_poles - 2;
+        let newpoles: Vec<GpPnt2d> = poles[1..=kept].to_vec();
+        let knots: Vec<f64> = self.parameters[..num_distinct_knots].to_vec();
+        let curve_mults: Vec<i32> = mults[1..=num_distinct_knots].to_vec();
+        self.finish_periodic_curve(&newpoles, &knots, &curve_mults, degree);
+    }
+
+    /// `BuildPeriodicTangent` (`cxx:114-154`) on the stored arrays.
+    fn build_periodic_tangent(&mut self) -> Result<(), String> {
+        let n = self.points.len();
+        if n < 3 {
+            return Err(CONSTRUCTION_ERROR.into());
+        }
+        if !self.tangent_flags[0] {
+            let degree = if n == 3 { 2 } else { 3 };
+            self.tangent_flags[0] = true;
+            let values: Vec<[f64; 2]> = self.points[..=degree]
+                .iter()
+                .map(|p| [p.x(), p.y()])
+                .collect();
+            let eval = eval_lagrange(
+                self.parameters[0],
+                1,
+                degree,
+                &values,
+                &self.parameters[..=degree],
+            )
+            .map_err(|_| CONSTRUCTION_ERROR.to_string())?;
+            self.tangents[0] = GpVec2d::new(eval[1][0], eval[1][1]);
         }
         Ok(())
     }
@@ -413,6 +570,31 @@ impl Interpolate {
         let ys: Vec<f64> = poles.iter().map(|p| p.y()).collect();
         let flat = knot_sequence(knots, mults, degree as i32);
         match Geom2dBSplineCurve::from_flat(xs, ys, None, flat, degree, false) {
+            Ok(curve) => {
+                self.curve = Some(curve);
+                self.is_done = true;
+            }
+            Err(_) => {
+                self.curve = None;
+                self.is_done = false;
+            }
+        }
+    }
+
+    /// `new Geom2d_BSplineCurve(poles, knots, mults, degree, myPeriodic)`
+    /// (`Geom2d_BSplineCurve.cxx:136-166`): the periodic constructor expands
+    /// the distinct knots through `BSplCLib::KnotSequence(..., Periodic)`.
+    fn finish_periodic_curve(
+        &mut self,
+        poles: &[GpPnt2d],
+        knots: &[f64],
+        mults: &[i32],
+        degree: usize,
+    ) {
+        let xs: Vec<f64> = poles.iter().map(|p| p.x()).collect();
+        let ys: Vec<f64> = poles.iter().map(|p| p.y()).collect();
+        let flat = knot_sequence_periodic(knots, mults, degree as i32);
+        match Geom2dBSplineCurve::from_flat(xs, ys, None, flat, degree, true) {
             Ok(curve) => {
                 self.curve = Some(curve);
                 self.is_done = true;
