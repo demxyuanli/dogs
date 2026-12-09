@@ -1,31 +1,5 @@
 use super::prelude::*;
 
-
-pub(super) static DBG_CENTER: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_LINK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_TESTED: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_SHOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_SHOT0: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_REJMIN: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_MID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_BAD3D: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_MIN_SQ: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(f64::INFINITY.to_bits());
-pub(super) static DBG_REJ_SPLIT_MIN: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_CTRL_TOTAL: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_PASSES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_NORM_FAIL: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-pub(super) static DBG_ANG_NEED: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 /// Read access to a triangulated mesh required by the deflection control.
 ///
 /// This is the Rust counterpart of OCCT's `getStructure()` accessor on the
@@ -211,24 +185,9 @@ impl DelaunayDeflectionControlMeshAlgo {
         self.processed_couples.clear();
         self.max_sq_deflection = -1.0;
         self.is_all_degenerated = false;
-        DBG_CENTER.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_LINK.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_TESTED.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_SHOT.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_SHOT0.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_REJMIN.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_MID.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_BAD3D.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_MIN_SQ.store(f64::INFINITY.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        DBG_REJ_SPLIT_MIN.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_CTRL_TOTAL.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_PASSES.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_NORM_FAIL.store(0, std::sync::atomic::Ordering::Relaxed);
-        DBG_ANG_NEED.store(0, std::sync::atomic::Ordering::Relaxed);
 
-        let dc_dbg = crate::debug_flags::dc_dbg();
         let mut is_inserted = true;
-        for pass in 0..MAX_PASSES {
+        for _pass in 0..MAX_PASSES {
             if !is_inserted || self.is_all_degenerated {
                 break;
             }
@@ -242,134 +201,16 @@ impl DelaunayDeflectionControlMeshAlgo {
             if ids.is_empty() {
                 break;
             }
-            // TEMP DOMORDER: the bucket order of `ElementsOfDomain` is what fixes
-            // the control-node sequence (`BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx:102-107`).
-            if dc_dbg {
-                let head: Vec<i32> = ids.iter().copied().take(12).collect();
-                eprintln!(
-                    "DCDBG dom pass={} n={} head={:?} max={}",
-                    pass + 1,
-                    ids.len(),
-                    head,
-                    ids.iter().copied().max().unwrap_or(0)
-                );
-            }
 
             for id in &ids {
-                let before = self.control_nodes.len();
                 let triangle = mesh.triangle(*id);
                 self.split_triangle_geometry(mesh, surface, &triangle);
-                // TEMP DCDBGTRIC: per-triangle control-node contribution, to be
-                // lined up with the probe's `OCCTCTRLTRI` sequence.
-                if dc_dbg && self.control_nodes.len() != before {
-                    eprintln!(
-                        "DCDBGTRIC P{} {} {} {}",
-                        pass + 1,
-                        id,
-                        before,
-                        self.control_nodes.len()
-                    );
-                }
             }
 
             if self.control_nodes.is_empty() {
-                if dc_dbg {
-                    let mut max_lin = 0.0f64;
-                    let mut max_pair = (0i32, 0i32);
-                    let mut n_over = 0usize;
-                    let sq_face = self.face_deflection * self.face_deflection;
-                    for id in &ids {
-                        let triangle = mesh.triangle(*id);
-                        let node_indices = element_nodes_from_links(mesh, &triangle);
-                        let mut nodes_info = [TriangleNodeInfo::default(); 3];
-                        self.triangle_info(mesh, &triangle, node_indices, &mut nodes_info);
-                        for i in 0..3 {
-                            if nodes_info[i].is_frontier_link {
-                                continue;
-                            }
-                            let j = (i + 1) % 3;
-                            let mid_2d = GpPnt2d::from_xy(
-                                nodes_info[i]
-                                    .point_2d
-                                    .added(&nodes_info[j].point_2d)
-                                    .multiplied_scalar(0.5),
-                            );
-                            let mid_3d = self.point_3d(surface, mid_2d);
-                            let sq = LineDeviation::new(
-                                &nodes_info[i].point_3d,
-                                &nodes_info[j].point_3d,
-                            )
-                            .square_deviation(&mid_3d);
-                            if sq > sq_face {
-                                n_over += 1;
-                            }
-                            if sq > max_lin {
-                                max_lin = sq;
-                                max_pair = (node_indices[i], node_indices[j]);
-                            }
-                        }
-                    }
-                    eprintln!(
-                        "DCDBG stall pass={} tris={} max_lin_sq={:.6e} max_lin={:.6} over={} pair={:?} face_defl={:.6}",
-                        pass + 1,
-                        ids.len(),
-                        max_lin,
-                        max_lin.sqrt(),
-                        n_over,
-                        max_pair,
-                        self.face_deflection,
-                    );
-                }
                 break;
             }
-            DBG_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            DBG_CTRL_TOTAL.fetch_add(self.control_nodes.len(), std::sync::atomic::Ordering::Relaxed);
-            // TEMP DCDBGCTRL: the control node list this pass hands to `insert`,
-            // to be lined up with the OCCT probe's `OCCTCTRL P<pass> <idx> <x> <y>`.
-            if dc_dbg && crate::debug_flags::dc_dbg_ctrl() {
-                for (i, p) in self.control_nodes.iter().enumerate() {
-                    eprintln!(
-                        "DCDBGCTRL P{} {} {:.17e} {:.17e}",
-                        pass + 1,
-                        i + 1,
-                        p.x(),
-                        p.y()
-                    );
-                }
-            }
-            if dc_dbg {
-                eprintln!(
-                    "DCDBG pass={} tris={} ctrl={} maxsq={:.17} alldeg={} center={} mid={} link={} tested={} rejmin={} rejsplitmin={} ang_need={} norm_fail={} shot0={}",
-                    pass + 1,
-                    ids.len(),
-                    self.control_nodes.len(),
-                    self.max_sq_deflection,
-                    self.is_all_degenerated,
-                    DBG_CENTER.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_MID.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_LINK.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_TESTED.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_REJMIN.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_REJ_SPLIT_MIN.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_ANG_NEED.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_NORM_FAIL.load(std::sync::atomic::Ordering::Relaxed),
-                    DBG_SHOT0.load(std::sync::atomic::Ordering::Relaxed),
-                );
-            }
             is_inserted = insert(mesh, &self.control_nodes);
-        }
-
-        if dc_dbg {
-            let min_sq = f64::from_bits(DBG_MIN_SQ.load(std::sync::atomic::Ordering::Relaxed));
-            eprintln!(
-                "DCDBG done passes={} ctrl_total={} face_defl={:.6} sq_min={:.6e} min_sq_seen={:.6e} max_sq_defl={:.6e}",
-                DBG_PASSES.load(std::sync::atomic::Ordering::Relaxed),
-                DBG_CTRL_TOTAL.load(std::sync::atomic::Ordering::Relaxed),
-                self.face_deflection,
-                self.sq_min_size,
-                min_sq,
-                self.max_sq_deflection,
-            );
         }
 
         if self.max_sq_deflection >= 0.0 {
@@ -409,14 +250,12 @@ impl DelaunayDeflectionControlMeshAlgo {
                 // ulp away often enough to flip the Delaunay tie-break on the
                 // regular surface-node grid.
                 .divided(3.0);
-            if self.use_point(
+            self.use_point(
                 mesh,
                 surface,
                 GpPnt2d::from_xy(center_2d),
                 &NormalDeviation::new(&nodes_info[0].point_3d, normal),
-            ) {
-                DBG_CENTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
+            );
             self.split_links(mesh, surface, &nodes_info, &node_indices);
         }
     }
@@ -519,7 +358,6 @@ impl DelaunayDeflectionControlMeshAlgo {
             if !self.processed_couples.insert((first, last)) {
                 continue;
             }
-            DBG_TESTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let mid_2d = nodes_info[i]
                 .point_2d
@@ -528,14 +366,9 @@ impl DelaunayDeflectionControlMeshAlgo {
             let mid_2d = GpPnt2d::from_xy(mid_2d);
 
             let line = LineDeviation::new(&nodes_info[i].point_3d, &nodes_info[j].point_3d);
-            if self.use_point(mesh, surface, mid_2d, &line) {
-                DBG_MID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            } else {
+            if !self.use_point(mesh, surface, mid_2d, &line) {
                 let reject_min_size =
                     self.reject_split_links_for_min_size(surface, &nodes_info[i], &nodes_info[j], mid_2d);
-                if reject_min_size {
-                    DBG_REJ_SPLIT_MIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
                 let reject_angular = self.check_link_ends_for_angular_deviation(
                     surface,
                     &nodes_info[i],
@@ -543,7 +376,6 @@ impl DelaunayDeflectionControlMeshAlgo {
                     mid_2d,
                 );
                 if !reject_min_size && !reject_angular {
-                    DBG_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.control_nodes.push(mid_2d);
                 }
             }
@@ -590,29 +422,9 @@ impl DelaunayDeflectionControlMeshAlgo {
             occt_core::precision::CONFUSION,
         );
         match (s1, s2, n1, n2) {
-            (0, 0, Some(normal1), Some(normal2)) => {
-                let ok = normal1.angle(&normal2) <= angle_interior;
-                if !ok {
-                    DBG_ANG_NEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                ok
-            }
+            (0, 0, Some(normal1), Some(normal2)) => normal1.angle(&normal2) <= angle_interior,
             // Non-zero `GeomLib::NormEstim` status: accept the link (cxx:358-368).
-            _ => {
-                DBG_NORM_FAIL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if crate::debug_flags::dc_dbg()
-                    && DBG_NORM_FAIL.load(std::sync::atomic::Ordering::Relaxed) <= 8
-                {
-                    eprintln!(
-                        "DCDBG norm_fail s1={s1} s2={s2} uv1=({:.6},{:.6}) uv2=({:.6},{:.6})",
-                        node1.point_2d.x(),
-                        node1.point_2d.y(),
-                        node2.point_2d.x(),
-                        node2.point_2d.y(),
-                    );
-                }
-                true
-            }
+            _ => true,
         }
     }
 
@@ -674,25 +486,13 @@ impl DelaunayDeflectionControlMeshAlgo {
         let shot = mesh
             .shot_triangles(p2d.coord)
             .unwrap_or_else(|| mesh.elements_of_domain());
-        if shot.is_empty() {
-            DBG_SHOT0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        DBG_SHOT.fetch_add(shot.len(), std::sync::atomic::Ordering::Relaxed);
         for id in shot {
             let triangle = mesh.triangle(id);
             for node_id in element_nodes_from_links(mesh, &triangle) {
                 if used_nodes.insert(node_id) {
                     let vertex = mesh.vertex(node_id);
                     let sq = p3d.square_distance(&vertex.p3d);
-                    if !(vertex.p3d.coord.x.is_finite()
-                        && vertex.p3d.coord.y.is_finite()
-                        && vertex.p3d.coord.z.is_finite())
-                    {
-                        DBG_BAD3D.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    DBG_MIN_SQ.fetch_min(sq.to_bits(), std::sync::atomic::Ordering::Relaxed);
                     if sq < self.sq_min_size {
-                        DBG_REJMIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         return true;
                     }
                 }
