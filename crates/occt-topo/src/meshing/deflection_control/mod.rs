@@ -35,8 +35,8 @@ pub(crate) use super::super::parameters::MeshParameters;
 }
 
 
-mod debug_flags;
-pub use debug_flags::*;
+mod control_algo;
+pub use control_algo::*;
 
 #[cfg(test)]
 #[path = "tests.rs"]
