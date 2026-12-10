@@ -36,9 +36,17 @@ pub fn compute_vertex_parameters(wl: &mut WLine, r_tol: f64) {
     sort_vertices(wl);
 }
 
-/// `svtx.Remove(j)` followed by the `indl` / `indf` fix-up that every removal
-/// site of `ComputeVertexParameters` performs.
+/// `svtx.Remove(j)` — the bare removal `IntPatch_WLine.cxx:912` / `:917` and
+/// `:937` / `:947` use, with no `indf` / `indl` fix-up.
 fn remove_vertex(wl: &mut WLine, j: i32) {
+    wl.vertices.remove((j - 1) as usize);
+}
+
+/// `svtx.Remove(j)` together with the `indl` / `indf` fix-up that the four
+/// removal sites `IntPatch_WLine.cxx:515-527`, `:560-572`, `:1081-1093` and
+/// `:1139-1151` perform. The other removal sites of `ComputeVertexParameters`
+/// (`cxx:912`, `:917`, `:937`, `:947`) leave the indices stale.
+fn remove_vertex_fixup(wl: &mut WLine, j: i32) {
     wl.vertices.remove((j - 1) as usize);
     if wl.has_last_point && wl.last_index >= j {
         wl.last_index -= 1;
@@ -49,8 +57,12 @@ fn remove_vertex(wl: &mut WLine, j: i32) {
 }
 
 /// `svtx.Exchange(i - 1, i)`.
+///
+/// `svtx` is 1-based in OCCT, so the OCCT positions `i - 1` / `i` are the Rust
+/// indices `i - 2` / `i - 1` (same convention as `aline.rs`, `gline.rs` and
+/// `rline.rs`).
 fn exchange_vertices(wl: &mut WLine, i: i32) {
-    wl.vertices.swap((i - 1) as usize, i as usize);
+    wl.vertices.swap((i - 2) as usize, (i - 1) as usize);
 }
 
 /// Sort vertices by `ParameterOnLine` (`IntPatch_WLine.cxx:585-601`, `:1181-1195`).
@@ -134,19 +146,24 @@ fn duplicate_points_on_different_rst(wl: &mut WLine) {
                                 vtx_i.param_on_arc(on_first),
                                 if on_first { vtx_i.trans1 } else { vtx_i.trans2 },
                             );
-                            let mut found = false;
-                            for k in 1..=nbvtx {
+                            // `cxx:414-426` / `:460-472`:
+                            // `for (k = 1; !encoreunefois && k <= nbvtx; k++)`.
+                            let mut k = 1;
+                            while !encoreunefois && k <= nbvtx {
                                 if same_vtx_rst(wl.vertex(k), &vtx) {
-                                    found = true;
-                                    break;
+                                    encoreunefois = true;
                                 }
+                                k += 1;
                             }
-                            if !found {
+                            if !encoreunefois {
                                 wl.vertex_mut(i).set_tolerance(newtoli);
                                 wl.vertex_mut(j).set_tolerance(newtolj);
                                 vtx.set_tolerance(newtolj);
                                 wl.vertices.push(vtx);
                                 encoreunefois = true;
+                            } else {
+                                // `cxx:428-431` / `:474-477`.
+                                encoreunefois = false;
                             }
                         }
                     }
@@ -187,7 +204,8 @@ fn drop_same_rst_duplicates(wl: &mut WLine, mut tol: f64) -> f64 {
                             && vtx_i.parameter_on_line() == vtx_j.parameter_on_line()
                             && vtx_i.arc_id(on_first) == vtx_j.arc_id(on_first)
                         {
-                            remove_vertex(wl, j);
+                            // `cxx:515-527` / `:560-572`: fix-up included.
+                            remove_vertex_fixup(wl, j);
                             a_point_deleted = true;
                         }
                     }
@@ -545,7 +563,8 @@ fn drop_intermediate_on_restriction(wl: &mut WLine, on_first: bool) {
                                 && vtx_j.parameter_on_line() != 1.0
                                 && vtx_j.parameter_on_line() != nb_pnts as f64
                             {
-                                remove_vertex(wl, j);
+                                // `cxx:1081-1093` / `:1139-1151`.
+                                remove_vertex_fixup(wl, j);
                                 a_point_deleted = true;
                             }
                         }

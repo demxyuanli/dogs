@@ -24,7 +24,7 @@ pub fn compute_vertex_parameters_rline(rline: &mut RLine) {
 }
 
 /// `svtx.Remove(j)` of `IntPatch_RLine.cxx:177-195`, `:225-243`.
-fn remove_vertex(rline: &mut RLine, j: i32) {
+fn remove_vertex_fixup(rline: &mut RLine, j: i32) {
     rline.vertices.remove((j - 1) as usize);
     if rline.has_last_point && rline.last_index >= j {
         rline.last_index -= 1;
@@ -32,6 +32,12 @@ fn remove_vertex(rline: &mut RLine, j: i32) {
     if rline.has_first_point && rline.first_index >= j {
         rline.first_index -= 1;
     }
+}
+
+/// `svtx.Remove(i)` / `svtx.Remove(j)` of `IntPatch_RLine.cxx:372-378`: the
+/// pair-dropping loop leaves `indf` / `indl` untouched.
+fn remove_vertex(rline: &mut RLine, j: i32) {
+    rline.vertices.remove((j - 1) as usize);
 }
 
 /// `IntPatch_RLine.cxx:253-268`.
@@ -74,7 +80,7 @@ fn drop_same_rst_duplicates(rline: &mut RLine) {
                                 && vtx_i.arc_id(on_first) == vtx_j.arc_id(on_first)
                                 && vtx_i.param_on_arc(on_first) == vtx_j.param_on_arc(on_first)
                             {
-                                remove_vertex(rline, j);
+                                remove_vertex_fixup(rline, j);
                                 a_point_deleted = true;
                             }
                         }
