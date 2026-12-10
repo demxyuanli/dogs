@@ -44,6 +44,10 @@ pub trait Curve2d: Send + Sync {
     fn first_parameter(&self) -> f64;
     fn last_parameter(&self) -> f64;
     fn is_periodic(&self) -> bool { false }
+    /// `Geom2d_Curve::IsClosed` (`Geom2d_Curve.hxx:149`, pure virtual). Each
+    /// OCCT class answers it itself; the port default is the `false` that
+    /// `Geom2d_Line` / `Geom2d_Parabola` / `Geom2d_Hyperbola` return.
+    fn is_closed(&self) -> bool { false }
     /// `Geom2d_Curve::Period()` (`Geom2d_Curve.cxx:55-60`): the base
     /// implementation is `LastParameter() - FirstParameter()`; the analytic
     /// classes with a fixed period override it.

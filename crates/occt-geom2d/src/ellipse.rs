@@ -55,6 +55,8 @@ impl Curve2d for Geom2dEllipse {
     fn last_parameter(&self) -> f64 { 2.0 * std::f64::consts::PI }
     fn is_periodic(&self) -> bool { true }
     fn period(&self) -> f64 { 2.0 * std::f64::consts::PI }
+    /// `Geom2d_Ellipse::IsClosed` (`Geom2d_Ellipse.cxx:242-245`): always true.
+    fn is_closed(&self) -> bool { true }
     fn continuity(&self) -> u8 { 6 }
     /// `Geom2dAdaptor_Curve::Ellipse` (Geom2dAdaptor_Curve.cxx:100-104).
     fn gp_elips2d(&self) -> Option<occt_core::gp::GpElips2d> { Some(self.pos.clone()) }

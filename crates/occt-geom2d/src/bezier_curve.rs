@@ -341,6 +341,10 @@ impl Curve2d for Geom2dBezierCurve {
     fn is_periodic(&self) -> bool {
         false
     }
+    // NOT PORTED: `Geom2d_BezierCurve::IsClosed` answers `myClosed`
+    // (`Geom2d_BezierCurve.cxx:456-459`) and this port keeps no such flag, so
+    // the trait default (`false`) applies. Closed bezier pcurves therefore take
+    // the self-intersection test in `IsCurveValid`.
     fn continuity(&self) -> u8 {
         3
     }

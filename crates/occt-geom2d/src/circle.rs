@@ -50,6 +50,8 @@ impl Curve2d for Geom2dCircle {
     fn last_parameter(&self) -> f64 { 2.0 * std::f64::consts::PI }
     fn is_periodic(&self) -> bool { true }
     fn period(&self) -> f64 { 2.0 * std::f64::consts::PI }
+    /// `Geom2d_Circle::IsClosed` (`Geom2d_Circle.cxx:150-153`): always true.
+    fn is_closed(&self) -> bool { true }
     fn continuity(&self) -> u8 { 6 }
     fn transform(&mut self, t: &GpTrsf2d) { self.pos.transform(t); }
     /// `Geom2d_Circle::ReversedParameter` (`Geom2d_Circle.cxx:122`): `2*pi - U`.

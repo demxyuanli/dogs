@@ -441,6 +441,13 @@ impl Curve2d for Geom2dOffsetCurve {
     }
     fn is_periodic(&self) -> bool { self.basis.is_periodic() }
     fn period(&self) -> f64 { self.basis.period() }
+    /// `Geom2d_OffsetCurve::IsClosed` (`Geom2d_OffsetCurve.cxx:382-388`):
+    /// endpoint distance, not the basis flag.
+    fn is_closed(&self) -> bool {
+        let pf = self.value(self.first_parameter());
+        let pl = self.value(self.last_parameter());
+        pf.square_distance(&pl) <= occt_core::precision::COMPUTATIONAL
+    }
     /// `Geom2d_OffsetCurve::Continuity` (`Geom2d_OffsetCurve.cxx:181-210`).
     fn continuity(&self) -> u8 { offset_continuity(self.basis.continuity()) }
 

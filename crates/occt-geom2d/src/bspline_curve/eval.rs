@@ -15,10 +15,7 @@ impl Curve2d for Geom2dBSplineCurve {
         if self.xs.is_empty() {
             return GpPnt2d::zero();
         }
-        let on = super::bs_time::on();
-        let t0 = std::time::Instant::now();
         let (new_u, span, uknots, umults) = self.eval_span(u);
-        let t1 = std::time::Instant::now();
         let (x, y) = occt_core::bspl::curve_eval::curve_d0_xy(
             new_u,
             span,
@@ -30,10 +27,6 @@ impl Curve2d for Geom2dBSplineCurve {
             uknots,
             Some(umults),
         );
-        if on {
-            super::bs_time::record_sub(t0, t1, t1);
-            super::bs_time::record(t0, self.xs.len(), uknots.len());
-        }
         GpPnt2d::new(x, y)
     }
 
@@ -145,6 +138,9 @@ impl Curve2d for Geom2dBSplineCurve {
     fn first_parameter(&self) -> f64 { self.knots[self.degree] }
     fn last_parameter(&self) -> f64 { self.knots[self.knots.len() - 1 - self.degree] }
     fn is_periodic(&self) -> bool { self.periodic }
+    /// `Geom2d_BSplineCurve::IsClosed` (`Geom2d_BSplineCurve.cxx`): the stored
+    /// `myClosed` flag.
+    fn is_closed(&self) -> bool { Geom2dBSplineCurve::is_closed(self) }
     fn period(&self) -> f64 {
         if self.periodic {
             self.last_parameter() - self.first_parameter()

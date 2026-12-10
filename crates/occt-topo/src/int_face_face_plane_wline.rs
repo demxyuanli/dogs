@@ -42,8 +42,10 @@ pub(crate) enum PlaneWlineBuild {
 
 /// `IsCurveValid` (`IntTools_FaceFace.cxx:2308-2352`).
 pub(crate) fn is_curve_valid(pc: &dyn Curve2d) -> bool {
-    let closed = pc.bspline2d().is_some_and(|b| b.is_closed());
-    if closed || pc.is_periodic() {
+    // `cxx:2325`: `if (!thePCurve->IsClosed() && !thePCurve->IsPeriodic())` --
+    // `IsClosed` is per-class (`Geom2d_Circle`/`Ellipse` answer true,
+    // `Geom2d_BSplineCurve` answers `myClosed`, ...), not a BSpline-only test.
+    if pc.is_closed() || pc.is_periodic() {
         return true;
     }
     let mut pf = pc.first_parameter();

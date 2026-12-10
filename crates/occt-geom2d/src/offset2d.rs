@@ -6,10 +6,9 @@
 //! variant and Minkowski-sum helpers.
 
 use std::sync::Arc;
-use occt_core::geom::polygon_ops::{convex_hull2d, polygon_area2d};
+use occt_core::geom::polygon_ops::polygon_area2d;
 use occt_core::gp::{GpPnt2d, GpTrsf2d, GpVec2d, GpXY};
 use crate::curve::Curve2d;
-use crate::geom2d_api::normal2d;
 use crate::HandleCurve2d;
 
 /// A curve at a constant normal distance from a basis curve.
@@ -29,6 +28,9 @@ pub struct OffsetCurve2d {
     pub direction: f64,
 }
 
+/// `gp::Resolution()` (`gp.hxx:60`) is `RealSmall()` = `DBL_MIN`.
+const GP_RESOLUTION: f64 = occt_core::precision::REAL_SMALL;
+
 impl OffsetCurve2d {
     pub fn new(basis: HandleCurve2d, offset: f64) -> Self {
         Self { basis, offset, direction: 1.0 }
@@ -37,56 +39,160 @@ impl OffsetCurve2d {
         Self { basis, offset, direction }
     }
 
-    /// Derivative of the unit normal w.r.t. the parameter, by central finite
-    /// differences. The step scales with `|u|` to keep relative accuracy
-    /// across parameter ranges. ponytail: FD is fine for tooling; swap in the
-    /// analytic `d1 · d2`-based formula if exact derivatives are ever needed.
-    fn normal_derivative(&self, u: f64) -> GpVec2d {
-        let h = 1e-6 * (1.0 + u.abs());
-        let np = normal2d(&*self.basis, u + h);
-        let nm = normal2d(&*self.basis, u - h);
-        GpVec2d::new((np.x() - nm.x()) / (2.0 * h), (np.y() - nm.y()) / (2.0 * h))
+    /// The signed offset as OCCT stores it (`Geom2d_OffsetCurve::offsetValue`).
+    ///
+    /// The port's `d0` is `p(u) + offset * direction * n(u)` with `n` the left
+    /// unit normal (`normal2d`, tangent rotated +90 degree). OCCT's normal is
+    /// `Ndir = (d1.Y, -d1.X)`, the tangent rotated -90 degree, i.e. `-n`, so
+    /// OCCT's `offsetValue` is `-(offset * direction)` for the same geometry.
+    fn occt_offset(&self) -> f64 {
+        -self.offset * self.direction
     }
 
-    fn normal_second_derivative(&self, u: f64) -> GpVec2d {
-        let h = 1e-6 * (1.0 + u.abs());
-        let np = normal2d(&*self.basis, u + h);
-        let n0 = normal2d(&*self.basis, u);
-        let nm = normal2d(&*self.basis, u - h);
-        GpVec2d::new(
-            (np.x() - 2.0 * n0.x() + nm.x()) / (h * h),
-            (np.y() - 2.0 * n0.y() + nm.y()) / (h * h),
-        )
+    /// `Geom2d_OffsetCurveUtils::CalculateD0` (`Geom2d_OffsetCurveUtils.pxx:41-51`):
+    /// `P = p + Offset * Ndir/|Ndir|` with `Ndir = (D1.Y, -D1.X)`.
+    ///
+    /// Returns `false` when `D1.SquareMagnitude() <= gp::Resolution()`; the
+    /// caller then keeps the basis point, mirroring `Geom2d_OffsetCurve::D0`
+    /// (`Geom2d_OffsetCurve.cxx:219-230`) which throws `Geom2d_UndefinedValue`.
+    fn calculate_d0(&self, d1: &GpVec2d) -> Option<GpVec2d> {
+        if d1.coord.square_modulus() <= GP_RESOLUTION {
+            return None;
+        }
+        let ndir = GpXY::new(d1.y(), -d1.x());
+        let unit = ndir.normalized().ok()?;
+        Some(GpVec2d::from_xy(unit).multiplied_scalar(self.occt_offset()))
+    }
+
+    /// `Geom2d_OffsetCurveUtils::CalculateD1` (`Geom2d_OffsetCurveUtils.pxx:56-101`).
+    ///
+    /// `P' = p' + (Offset/R^2) * (DNdir*R - Ndir*(Dr/R))`, with `Ndir = (d1.Y,
+    /// -d1.X)`, `DNdir = (d2.Y, -d2.X)`, `R = |Ndir|`, `Dr = Ndir.DNdir`. The
+    /// degenerate `R3 <= gp::Resolution()` arm uses the less stable but
+    /// division-free rewrite, exactly as OCCT does.
+    fn calculate_d1(&self, d1: &mut GpVec2d, d2: &GpVec2d) -> Option<()> {
+        let offset = self.occt_offset();
+        let mut ndir = GpXY::new(d1.y(), -d1.x());
+        let mut dndir = GpXY::new(d2.y(), -d2.x());
+        let r2 = ndir.square_modulus();
+        let r = r2.sqrt();
+        let r3 = r * r2;
+        let dr = ndir.dot(&dndir);
+        if r3 <= GP_RESOLUTION {
+            if r2 <= GP_RESOLUTION {
+                return None;
+            }
+            // We try another computation but the stability is not very good.
+            dndir.multiply_scalar(r);
+            let sub = ndir.multiplied(dr / r);
+            dndir.subtract(&sub);
+            dndir.multiply_scalar(offset / r2);
+        } else {
+            // Same computation as IICURV in EUCLID-IS because the stability is better.
+            dndir.multiply_scalar(offset / r);
+            let sub = ndir.multiplied(offset * dr / r3);
+            dndir.subtract(&sub);
+        }
+        ndir.multiply_scalar(offset / r);
+        *d1 = d1.added(&GpVec2d::from_xy(dndir));
+        Some(())
+    }
+
+    /// `Geom2d_OffsetCurveUtils::CalculateD2` (`Geom2d_OffsetCurveUtils.pxx:107-181`).
+    ///
+    /// `P'' = p'' + (Offset/R) * (D2Ndir - DNdir*(2*Dr/R^2) + Ndir*((3*Dr^2/R^4)
+    /// - (D2r/R^2)))`, with `D2Ndir = (d3.Y, -d3.X)` and
+    /// `D2r = Ndir.D2Ndir + DNdir.DNdir`.
+    fn calculate_d2(&self, d1: &mut GpVec2d, d2: &mut GpVec2d, d3: &GpVec2d) -> Option<()> {
+        let offset = self.occt_offset();
+        let mut ndir = GpXY::new(d1.y(), -d1.x());
+        let mut dndir = GpXY::new(d2.y(), -d2.x());
+        let mut d2ndir = GpXY::new(d3.y(), -d3.x());
+        let r2 = ndir.square_modulus();
+        let r = r2.sqrt();
+        let r3 = r2 * r;
+        let r4 = r2 * r2;
+        let r5 = r3 * r2;
+        let dr = ndir.dot(&dndir);
+        let d2r = ndir.dot(&d2ndir) + dndir.dot(&dndir);
+        if r5 <= GP_RESOLUTION {
+            if r4 <= GP_RESOLUTION {
+                return None;
+            }
+            // We try another computation but the stability is not very good dixit ISG.
+            // V2 = P''(U):
+            let sub = dndir.multiplied(2.0 * dr / r2);
+            d2ndir.subtract(&sub);
+            let add = ndir.multiplied(((3.0 * dr * dr) / r4) - (d2r / r2));
+            d2ndir.add(&add);
+            d2ndir.multiply_scalar(offset / r);
+
+            // V1 = P'(U):
+            dndir.multiply_scalar(r);
+            let sub = ndir.multiplied(dr / r);
+            dndir.subtract(&sub);
+            dndir.multiply_scalar(offset / r2);
+        } else {
+            // Same computation as IICURV in EUCLID-IS because the stability is better.
+            // V2 = P''(U):
+            d2ndir.multiply_scalar(offset / r);
+            let sub = dndir.multiplied(2.0 * offset * dr / r3);
+            d2ndir.subtract(&sub);
+            let add = ndir.multiplied(offset * (((3.0 * dr * dr) / r5) - (d2r / r3)));
+            d2ndir.add(&add);
+
+            // V1 = P'(U):
+            dndir.multiply_scalar(offset / r);
+            let sub = ndir.multiplied(offset * dr / r3);
+            dndir.subtract(&sub);
+        }
+        ndir.multiply_scalar(offset / r);
+        // P'(u)
+        *d1 = d1.added(&GpVec2d::from_xy(dndir));
+        // P''(u)
+        *d2 = d2.added(&GpVec2d::from_xy(d2ndir));
+        Some(())
     }
 }
 
 impl Curve2d for OffsetCurve2d {
+    /// `Geom2d_OffsetCurve::D0` (`Geom2d_OffsetCurve.cxx:219-230`): the basis
+    /// point shifted along the basis normal. The parameter `U` is forwarded.
     fn d0(&self, u: f64) -> GpPnt2d {
-        let p = self.basis.d0(u);
-        let n = normal2d(&*self.basis, u);
-        GpPnt2d::new(
-            p.x() + self.offset * self.direction * n.x(),
-            p.y() + self.offset * self.direction * n.y(),
-        )
+        let (p, bd1) = self.basis.d1(u);
+        match self.calculate_d0(&bd1) {
+            Some(shift) => p.translated_vec(&shift),
+            // `cxx:226` throws `Geom2d_UndefinedValue`; the trait has no error
+            // channel, so the basis point is returned.
+            None => p,
+        }
     }
+
+    /// `Geom2d_OffsetCurve::D1` (`Geom2d_OffsetCurve.cxx:233-249`): the basis is
+    /// evaluated through `EvalD2`, then `CalculateD1` builds `P` and `P'`.
     fn d1(&self, u: f64) -> (GpPnt2d, GpVec2d) {
-        let (_, bd1) = self.basis.d1(u);
-        let dn = self.normal_derivative(u);
-        let v = GpVec2d::new(
-            bd1.x() + self.offset * self.direction * dn.x(),
-            bd1.y() + self.offset * self.direction * dn.y(),
-        );
-        (self.d0(u), v)
+        let (p, bd1, bd2) = self.basis.d2(u);
+        let shifted = self.calculate_d0(&bd1);
+        let mut d1_val = bd1;
+        if self.calculate_d1(&mut d1_val, &bd2).is_none() {
+            // `cxx:246` throws `Geom2d_UndefinedDerivative`.
+            return (p, bd1);
+        }
+        (shifted.map(|s| p.translated_vec(&s)).unwrap_or(p), d1_val)
     }
+
+    /// `Geom2d_OffsetCurve::D2` (`Geom2d_OffsetCurve.cxx:253-...`): the basis is
+    /// evaluated through `EvalD3`, then `CalculateD2` builds `P`, `P'` and `P''`.
     fn d2(&self, u: f64) -> (GpPnt2d, GpVec2d, GpVec2d) {
-        let (_, _, bd2) = self.basis.d2(u);
-        let d2n = self.normal_second_derivative(u);
-        let (p, v1) = self.d1(u);
-        let v2 = GpVec2d::new(
-            bd2.x() + self.offset * self.direction * d2n.x(),
-            bd2.y() + self.offset * self.direction * d2n.y(),
-        );
-        (p, v1, v2)
+        let (p, bd1, bd2, bd3) = self.basis.d3(u);
+        let shifted = self.calculate_d0(&bd1);
+        let mut d1_val = bd1;
+        let mut d2_val = bd2;
+        if self.calculate_d2(&mut d1_val, &mut d2_val, &bd3).is_none() {
+            // `cxx:265-...` throws `Geom2d_UndefinedDerivative`.
+            return (p, bd1, bd2);
+        }
+        (shifted.map(|s| p.translated_vec(&s)).unwrap_or(p), d1_val, d2_val)
     }
     fn first_parameter(&self) -> f64 {
         self.basis.first_parameter()
@@ -99,6 +205,12 @@ impl Curve2d for OffsetCurve2d {
     }
     fn period(&self) -> f64 {
         self.basis.period()
+    }
+    /// `Geom2d_OffsetCurve::IsClosed` (`Geom2d_OffsetCurve.cxx:382-388`).
+    fn is_closed(&self) -> bool {
+        let pf = self.value(self.first_parameter());
+        let pl = self.value(self.last_parameter());
+        pf.square_distance(&pl) <= occt_core::precision::COMPUTATIONAL
     }
     fn continuity(&self) -> u8 {
         self.basis.continuity()
@@ -150,7 +262,9 @@ pub fn offset_curve(basis: &dyn Curve2d, offset: f64) -> HandleCurve2d {
 /// new vertex (the exact "parallel polygon"). Degenerate intersections
 /// (parallel/coincident incident edges) fall back to the midpoint of the two
 /// offset edge points. Self-intersections that arise from large offsets are
-/// NOT resolved — use [`offset_polygon_corrected`] for that.
+/// NOT resolved: the loop-removal walk that used to live here was a port-local
+/// invention with no OCCT counterpart and was deleted (2026-12-05); the OCCT
+/// equivalent for a wire offset is `BRepFill_OffsetWire` / `BRepOffset_MakeOffset`.
 pub fn offset_polygon(points: &[GpPnt2d], offset: f64) -> Result<Vec<GpPnt2d>, String> {
     let n = points.len();
     if n < 3 {
@@ -196,68 +310,6 @@ pub fn offset_polygon(points: &[GpPnt2d], offset: f64) -> Result<Vec<GpPnt2d>, S
     Ok(out)
 }
 
-/// Like [`offset_polygon`], but removes the inverted loops that large offsets
-/// (especially inward offsets) introduce. After computing the raw offset it
-/// walks the polygon and drops any vertex whose local turn sign has flipped
-/// relative to the corresponding corner of the original polygon, iterating
-/// until stable. Robust for convex and mildly concave inputs.
-pub fn offset_polygon_corrected(points: &[GpPnt2d], offset: f64) -> Result<Vec<GpPnt2d>, String> {
-    let raw = offset_polygon(points, offset)?;
-    if raw.len() < 3 {
-        return Ok(raw);
-    }
-    let n = points.len();
-    let orig_turn: Vec<f64> = (0..n)
-        .map(|i| turn_sign(&points[(i + n - 1) % n], &points[i], &points[(i + 1) % n]))
-        .collect();
-
-    // Ring of (original corner index, offset vertex) — the index survives
-    // removals so later passes still compare against the right original corner.
-    let mut ring: Vec<(usize, GpPnt2d)> = raw.iter().cloned().enumerate().collect();
-    loop {
-        let m = ring.len();
-        if m < 3 {
-            break;
-        }
-        let mut remove = vec![false; m];
-        let mut changed = false;
-        for i in 0..m {
-            let (ci, p) = ring[i];
-            let (_, a) = ring[(i + m - 1) % m];
-            let (_, c) = ring[(i + 1) % m];
-            let o = orig_turn[ci % n];
-            if o != 0.0 && turn_sign(&a, &p, &c) != o {
-                remove[i] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-        ring = ring
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| !remove[*i])
-            .map(|(_, v)| v)
-            .collect();
-    }
-    let out: Vec<GpPnt2d> = ring.into_iter().map(|(_, p)| p).collect();
-    Ok(if out.len() < 3 { Vec::new() } else { out })
-}
-
-/// Sign of the turn (cross product of the two incident edges) at vertex `b`:
-/// +1 left turn, -1 right turn, 0 collinear.
-fn turn_sign(a: &GpPnt2d, b: &GpPnt2d, c: &GpPnt2d) -> f64 {
-    let cross = (b.x() - a.x()) * (c.y() - b.y()) - (b.y() - a.y()) * (c.x() - b.x());
-    if cross.abs() < 1e-12 {
-        0.0
-    } else if cross > 0.0 {
-        1.0
-    } else {
-        -1.0
-    }
-}
-
 /// Signed area of the offset polygon. Returns 0 when the offset is degenerate.
 pub fn polygon_offset_area(points: &[GpPnt2d], offset: f64) -> f64 {
     match offset_polygon(points, offset) {
@@ -266,86 +318,10 @@ pub fn polygon_offset_area(points: &[GpPnt2d], offset: f64) -> f64 {
     }
 }
 
-/// Minkowski sum of two convex polygons as the convex hull of all pairwise
-/// point sums.
-pub fn minkowski_sum_convex(a: &[GpPnt2d], b: &[GpPnt2d]) -> Vec<GpPnt2d> {
-    let mut sums = Vec::with_capacity(a.len() * b.len());
-    for &pa in a {
-        for &pb in b {
-            sums.push(GpPnt2d::new(pa.x() + pb.x(), pa.y() + pb.y()));
-        }
-    }
-    convex_hull2d(&sums)
-}
-
-/// Approximate the Minkowski sum of a point set with a disc of `radius` as a
-/// rounded polygon: the convex hull of the input offset by `radius` along each
-/// hull edge's outward normal (K samples per edge), with the corners rounded
-/// by sampling the arc of radius `radius` centered on each hull vertex between
-/// the two incident edge normal directions.
-pub fn inflate_point_set(points: &[GpPnt2d], radius: f64) -> Vec<GpPnt2d> {
-    let hull = convex_hull2d(points);
-    let n = hull.len();
-    if n < 3 || radius <= 0.0 {
-        return hull;
-    }
-    const K: usize = 8;
-    let mut out: Vec<GpPnt2d> = Vec::with_capacity(n * (K + 1) * 2);
-    // K samples per hull edge, offset by `radius` along the outward normal.
-    for i in 0..n {
-        let a = hull[i];
-        let b = hull[(i + 1) % n];
-        let e = GpXY::new(b.x() - a.x(), b.y() - a.y());
-        let len = e.modulus();
-        if len < 1e-30 {
-            continue;
-        }
-        let (nx, ny) = (e.y / len, -e.x / len);
-        for k in 0..=K {
-            let t = k as f64 / K as f64;
-            out.push(GpPnt2d::new(
-                a.x() + t * e.x + radius * nx,
-                a.y() + t * e.y + radius * ny,
-            ));
-        }
-    }
-    // Arc rounding: interpolate the outward-normal direction between the two
-    // incident edges at each hull vertex (the normals rotate counter-clockwise
-    // around a CCW convex vertex).
-    let tau = 2.0 * std::f64::consts::PI;
-    for i in 0..n {
-        let v = hull[i];
-        let prev = hull[(i + n - 1) % n];
-        let next = hull[(i + 1) % n];
-        let e1 = GpXY::new(v.x() - prev.x(), v.y() - prev.y());
-        let e2 = GpXY::new(next.x() - v.x(), next.y() - v.y());
-        let l1 = e1.modulus();
-        let l2 = e2.modulus();
-        if l1 < 1e-30 || l2 < 1e-30 {
-            continue;
-        }
-        let a1 = (-e1.x / l1).atan2(e1.y / l1);
-        let a2 = (-e2.x / l2).atan2(e2.y / l2);
-        let mut da = a2 - a1;
-        while da < 0.0 {
-            da += tau;
-        }
-        if da > tau * 0.999 {
-            continue;
-        }
-        for k in 1..K {
-            let ang = a1 + da * k as f64 / K as f64;
-            out.push(GpPnt2d::new(v.x() + radius * ang.cos(), v.y() + radius * ang.sin()));
-        }
-    }
-    convex_hull2d(&out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::circle::Geom2dCircle;
-    use crate::curve_ops::segment_intersection;
     use crate::line::Geom2dLine;
     use occt_core::gp::{GpAx22d, GpCirc2d, GpDir2d};
 
@@ -355,32 +331,6 @@ mod tests {
 
     fn square() -> Vec<GpPnt2d> {
         vec![p2(0., 0.), p2(1., 0.), p2(1., 1.), p2(0., 1.)]
-    }
-
-    /// True when no two non-adjacent edges of the closed polygon cross.
-    fn is_simple_polygon(pts: &[GpPnt2d]) -> bool {
-        let n = pts.len();
-        if n < 3 {
-            return false;
-        }
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if j == i + 1 || (i == 0 && j == n - 1) {
-                    continue;
-                }
-                if segment_intersection(
-                    &pts[i],
-                    &pts[(i + 1) % n],
-                    &pts[j],
-                    &pts[(j + 1) % n],
-                )
-                .is_some()
-                {
-                    return false;
-                }
-            }
-        }
-        true
     }
 
     #[test]
@@ -436,37 +386,4 @@ mod tests {
         assert!((d - 0.2 * std::f64::consts::SQRT_2).abs() < 1e-9, "d={d}");
     }
 
-    #[test]
-    fn minkowski_sum_two_squares() {
-        let sq = square();
-        let m = minkowski_sum_convex(&sq, &sq);
-        assert_eq!(m.len(), 4);
-        assert!((polygon_area2d(&m) - 4.0).abs() < 1e-9, "area={}", polygon_area2d(&m));
-        let mut sides: Vec<f64> = (0..m.len()).map(|i| m[i].distance(&m[(i + 1) % m.len()])).collect();
-        sides.sort_by(|a, b| a.total_cmp(b));
-        assert!((sides[0] - 2.0).abs() < 1e-9, "sides={sides:?}");
-    }
-
-    #[test]
-    fn corrected_concave_polygon_is_simple() {
-        // CCW house-with-notch: (1.5,1) is a concave dent. A 0.3 outward offset
-        // flips the turn at the two adjacent corners in the raw offset; the
-        // corrected walk drops them and bridges the notch.
-        let l = vec![p2(0., 0.), p2(3., 0.), p2(3., 3.), p2(1.5, 1.), p2(0., 3.)];
-        let corrected = offset_polygon_corrected(&l, 0.3).unwrap();
-        assert!(!corrected.is_empty(), "corrected empty");
-        let a = polygon_area2d(&corrected);
-        assert!(a.is_finite() && a > 0.0, "area={a}");
-        assert!(is_simple_polygon(&corrected), "corrected self-intersects: {corrected:?}");
-    }
-
-    #[test]
-    fn inflate_point_set_rounds() {
-        let inflated = inflate_point_set(&square(), 0.5);
-        assert!(inflated.len() >= 8, "len={}", inflated.len());
-        let a = polygon_area2d(&inflated);
-        // Rounded 1x1 square with radius 0.5: above the chamfered polygon (3.5),
-        // approaching the true Minkowski area (1 + 4*0.5 + pi*0.25 ~ 3.785).
-        assert!(a > 3.5 && a < 3.8, "area={a}");
-    }
 }

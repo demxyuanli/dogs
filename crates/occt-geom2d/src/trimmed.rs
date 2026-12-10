@@ -173,6 +173,23 @@ impl Curve2d for Geom2dTrimmedCurve {
     fn period(&self) -> f64 {
         self.basis.period()
     }
+    /// `Geom2d_TrimmedCurve::IsClosed` (`Geom2d_TrimmedCurve.cxx:194-207`): a
+    /// periodic basis closes when the trim spans a whole period, otherwise the
+    /// first and last values must coincide within `Precision::Computational()`.
+    fn is_closed(&self) -> bool {
+        if self.basis.is_periodic() {
+            let period = self.basis.period();
+            let length = self.last_parameter() - self.first_parameter();
+            if length > PCONFUSION
+                && period > 0.0
+                && (length - period * (length / period).round()).abs() <= PCONFUSION
+            {
+                return true;
+            }
+        }
+        let d = self.value(self.first_parameter()).square_distance(&self.value(self.last_parameter()));
+        d <= occt_core::precision::COMPUTATIONAL
+    }
     fn continuity(&self) -> u8 {
         self.basis.continuity()
     }
