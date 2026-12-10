@@ -635,9 +635,6 @@ pub(super) fn make_wline_range_walk(
         if let Some(wl) = ctx.build_wline_from_points(aline, points, &seq_vertex) {
             out.push(wl);
         }
-        if a_parameter >= l - prm_tol {
-            break;
-        }
     }
     out
 }
