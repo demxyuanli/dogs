@@ -135,21 +135,21 @@ impl FaceFace {
                 let tc3d = GeomTrimmedCurveBasis::new(newc.clone(), fprm, lprm);
                 fprm = tc3d.first_parameter();
                 lprm = tc3d.last_parameter();
-                let mut t1 = tolpc;
-                let mut t2 = tolpc;
+                // `cxx:1033-1058`: both `BuildPCurves` calls share the *same*
+                // `Tolpc` in/out parameter, so the second starts from the value
+                // the first left.
                 // Bounded face surfaces carry the IntTools HS UV box in
                 // `u_range` / `v_range` (`BuildPCurves` with FirstU..LastV).
                 let c1 = if self.approx1 {
-                    build_pcurves(fprm, lprm, &mut t1, sa, newc.as_ref())
+                    build_pcurves(fprm, lprm, &mut tolpc, sa, newc.as_ref())
                 } else {
                     None
                 };
                 let c2 = if self.approx2 {
-                    build_pcurves(fprm, lprm, &mut t2, sb, newc.as_ref())
+                    build_pcurves(fprm, lprm, &mut tolpc, sb, newc.as_ref())
                 } else {
                     None
                 };
-                tolpc = tolpc.max(t1).max(t2);
                 out.push(FaceFaceCurve {
                     kind: if typl == IntPatchIType::Circle {
                         CurveKind::Circle
@@ -172,15 +172,14 @@ impl FaceFace {
                 let tc3d = GeomTrimmedCurveBasis::new(newc.clone(), fprm, lprm);
                 fprm = tc3d.first_parameter();
                 lprm = tc3d.last_parameter();
-                let mut t1 = tolpc;
-                let mut t2 = tolpc;
+                // `cxx:1065-1090`: same shared `Tolpc` in/out parameter.
                 let c1 = if self.approx1 {
-                    build_pcurves(fprm, lprm, &mut t1, sa, newc.as_ref())
+                    build_pcurves(fprm, lprm, &mut tolpc, sa, newc.as_ref())
                 } else {
                     None
                 };
                 let c2 = if self.approx2 {
-                    build_pcurves(fprm, lprm, &mut t2, sb, newc.as_ref())
+                    build_pcurves(fprm, lprm, &mut tolpc, sb, newc.as_ref())
                 } else {
                     None
                 };
@@ -222,15 +221,14 @@ impl FaceFace {
                 if d2.classify(GpPnt2d::new(u2, v2), CONFUSION) == FaceState::Out {
                     continue;
                 }
-                let mut t1 = tolpc;
-                let mut t2 = tolpc;
+                // `cxx:1126-1156`: same shared `Tolpc` in/out parameter.
                 let c1 = if self.approx1 {
-                    build_pcurves(fprm, lprm, &mut t1, sa, newc.as_ref())
+                    build_pcurves(fprm, lprm, &mut tolpc, sa, newc.as_ref())
                 } else {
                     None
                 };
                 let c2 = if self.approx2 {
-                    build_pcurves(fprm, lprm, &mut t2, sb, newc.as_ref())
+                    build_pcurves(fprm, lprm, &mut tolpc, sb, newc.as_ref())
                 } else {
                     None
                 };
