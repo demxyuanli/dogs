@@ -277,7 +277,6 @@ impl FaceFace {
                     }
                     theapp3d.perform(sa, sb, piece, true, a1, a2, ifprm, ilprm);
                 }
-                let mut pushed = false;
                 if theapp3d.is_done() {
                     if std::env::var_os("ZZ_MC_DBG").is_some() {
                         eprintln!(
@@ -316,15 +315,14 @@ impl FaceFace {
                                     }
                                     Some(super::plane_wline::PlaneWlineBuild::Curve(c)) => {
                                         out.push(c);
-                                        pushed = true;
                                     }
                                     Some(super::plane_wline::PlaneWlineBuild::PCurvesOut(approx)) => {
                                         let chosen = plane_raw_if_inside(
                                             self, piece, ifprm, ilprm, fa, fb, an_approx1, an_approx2,
+                                            tol_c,
                                         )
                                         .unwrap_or(approx);
                                         out.push(chosen);
-                                        pushed = true;
                                     }
                                     None => {}
                                 }
@@ -377,12 +375,12 @@ impl FaceFace {
                                     );
                                 }
                                 out.push(c);
-                                pushed = true;
                             }
                         }
                     }
                 }
-                if !pushed {
+                if !theapp3d.is_done() {
+                    // `cxx:1389-1408`: `!theapp3d.IsDone()` -> `GeomInt_IntSS::MakeBSpline`.
                     if let Some(c) = wline_to_curve(self, piece, ifprm, ilprm, fa, fb) {
                         out.push(c);
                     }
