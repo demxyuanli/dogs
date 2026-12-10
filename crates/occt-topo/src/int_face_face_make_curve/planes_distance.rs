@@ -438,7 +438,7 @@ fn bspline3d_from_mbspc_poles(mbspc: &crate::geom_int::MultiBSpCurve) -> Option<
     }
 }
 
-fn bspline2d_from_mbspc_poles(
+pub(crate) fn bspline2d_from_mbspc_poles(
     pts: &[GpPnt2d],
     mbspc: &crate::geom_int::MultiBSpCurve,
 ) -> Option<Geom2dBSplineCurve> {
@@ -460,37 +460,16 @@ fn bspline2d_from_mbspc_poles(
     }
 }
 
-/// Build approx curves with `FixTangent` (`IntTools_FaceFace.cxx:1642-1724`).
-fn curve_from_approx(mbspc: &crate::geom_int::MultiBSpCurve) -> Option<FaceFaceCurve> {
-    let curve: Arc<dyn Curve> = if let Some(bs) = bspline3d_from_mbspc_poles(mbspc) {
-        Arc::new(fix_tangent_3d(bs))
+/// `mbspc.Curve(1, tpoles)` + `GeomLib_CheckBSplineCurve::FixTangent`
+/// (`IntTools_FaceFace.cxx:1645-1652`).
+pub(crate) fn curve3d_from_approx(
+    mbspc: &crate::geom_int::MultiBSpCurve,
+) -> Option<Arc<dyn Curve>> {
+    if let Some(bs) = bspline3d_from_mbspc_poles(mbspc) {
+        Some(Arc::new(fix_tangent_3d(bs)))
     } else {
-        mbspc.curve3d.clone()?
-    };
-    let pcurve1 = if !mbspc.poles2d_s1.is_empty() {
-        bspline2d_from_mbspc_poles(&mbspc.poles2d_s1, mbspc)
-            .map(|c| Arc::new(fix_tangent_2d(c)) as Arc<dyn Curve2d>)
-    } else {
-        mbspc.curve2d_s1.clone()
-    };
-    let pcurve2 = if !mbspc.poles2d_s2.is_empty() {
-        bspline2d_from_mbspc_poles(&mbspc.poles2d_s2, mbspc)
-            .map(|c| Arc::new(fix_tangent_2d(c)) as Arc<dyn Curve2d>)
-    } else {
-        mbspc.curve2d_s2.clone()
-    };
-    let range = curve_range(curve.as_ref());
-    Some(FaceFaceCurve {
-        kind: CurveKind::BSpline,
-        curve,
-        range,
-        face1_idx: 0,
-        face2_idx: 1,
-        pcurve1,
-        pcurve2,
-        tolerance: 0.0,
-        tangential_tolerance: 0.0,
-    })
+        mbspc.curve3d.clone()
+    }
 }
 
 /// `Parameters` (`IntTools_FaceFace.cxx:1850-1906`) accepts only plane,

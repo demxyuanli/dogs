@@ -18,6 +18,7 @@ impl FaceFace {
         sb: &dyn Surface,
         fa: &Face,
         fb: &Face,
+        same_surface: bool,
         tol_approx: &mut f64,
     ) -> Vec<FaceFaceCurve> {
         let mut reject_surface = false;
@@ -29,6 +30,7 @@ impl FaceFace {
                 sb,
                 fa,
                 fb,
+                same_surface,
                 re_approx,
                 tol_approx,
                 &mut reject_surface,
@@ -50,6 +52,7 @@ impl FaceFace {
         sb: &dyn Surface,
         fa: &Face,
         fb: &Face,
+        same_surface: bool,
         re_approx: bool,
         my_tol_approx: &mut f64,
         reject_surface: &mut bool,
@@ -170,9 +173,23 @@ impl FaceFace {
                         piece, ifprm, ilprm, an_approx, a1, a2,
                     ),
                 );
-                // `IntTools_FaceFace.cxx:1330-1348`: reApprox uses PassPoint
-                // (deg 4..8); otherwise ApproxParameters + tangency=true.
-                if re_approx && !*reject_surface {
+                // `IntTools_FaceFace.cxx:1330-1348`: `myHS1 == myHS2` forces the
+                // surface-free mode and marks the surfaces rejected; `reApprox`
+                // uses PassPoint (deg 4..8); otherwise ApproxParameters +
+                // tangency=true.
+                if same_surface {
+                    theapp3d.set_parameters(
+                        tol_approx_val,
+                        tol_approx_val,
+                        4,
+                        8,
+                        0,
+                        30,
+                        false,
+                        par_type,
+                    );
+                    *reject_surface = true;
+                } else if re_approx && !*reject_surface {
                     theapp3d.set_parameters(
                         tol_approx_val,
                         tol_approx_val,
@@ -200,11 +217,12 @@ impl FaceFace {
                 } else if typs2 == SurfaceKind::Plane {
                     theapp3d.perform(sa, sb, piece, false, a1, true, ifprm, ilprm);
                 } else {
-                    // `cxx:1365-1386`: NotUseSurfacesForApprox only for both
-                    // Bezier/BSpline; Perform always approx_xyz=true.
+                    // `cxx:1365-1386`: NotUseSurfacesForApprox only for two
+                    // distinct Bezier/BSpline surfaces; Perform always
+                    // approx_xyz=true.
                     let both_bspl = (sa.is_bezier_surface() || sa.is_bspline_surface())
                         && (sb.is_bezier_surface() || sb.is_bspline_surface());
-                    if both_bspl {
+                    if !same_surface && both_bspl {
                         theapp3d.set_parameters(
                             tol_approx_val,
                             tol_approx_val,
@@ -245,8 +263,11 @@ impl FaceFace {
                     }
                     for j in 1..=theapp3d.nb_multi_curves() {
                         if let Some(mbspc) = theapp3d.value(j) {
+                            // `cxx:1278-1283`: `aTolC` is `Confusion()` when the
+                            // line was decomposed, 0 otherwise.
+                            let mut tol_c = if b_is_decomposited { CONFUSION } else { 0.0 };
                             if typs1 == SurfaceKind::Plane || typs2 == SurfaceKind::Plane {
-                                let mut tol_c = if b_is_decomposited { CONFUSION } else { 0.0 };
+                                // `cxx:1414-1421`: plane/torus floor.
                                 if typs1 == SurfaceKind::Torus || typs2 == SurfaceKind::Torus {
                                     tol_c = tol_c.max(1.0e-6);
                                 }
@@ -284,54 +305,116 @@ impl FaceFace {
                                 }
                                 continue;
                             }
-                            if let Some(c) = curve_from_approx(mbspc) {
-                                // Non-plane: `CheckPCurve` (`cxx:1671-1730`).
-                                let mut b_is_valid1 = true;
-                                let mut b_is_valid2 = true;
-                                if !re_approx {
-                                    if a1 {
-                                        if let Some(pc1) = c.pcurve1.as_ref() {
+                            // `cxx:1632-1738`: neither surface is a plane. The
+                            // pcurves come from channels 2/3 only when the 2D
+                            // approximation actually ran for that side
+                            // (`anApprox1` / `anApprox2`); otherwise OCCT
+                            // projects the approximated 3D spline onto the
+                            // raw surface with `BuildPCurves` (`cxx:1678-1689`,
+                            // `:1711-1722`).
+                            let raw1 = BRepTool::face_surface_world(fa)
+                                .unwrap_or_else(|| Arc::from(sa.clone_dyn()));
+                            let raw2 = BRepTool::face_surface_world(fb)
+                                .unwrap_or_else(|| Arc::from(sb.clone_dyn()));
+                            let Some(curve) = curve3d_from_approx(mbspc) else {
+                                continue;
+                            };
+                            let mut b_is_valid1 = true;
+                            let mut b_is_valid2 = true;
+                            let mut pcurve1: Option<Arc<dyn Curve2d>> = None;
+                            let mut pcurve2: Option<Arc<dyn Curve2d>> = None;
+                            if self.approx1 {
+                                if an_approx1 {
+                                    if let Some(bs1) =
+                                        bspline2d_from_mbspc_poles(&mbspc.poles2d_s1, mbspc)
+                                    {
+                                        let pc: Arc<dyn Curve2d> =
+                                            Arc::new(fix_tangent_2d(bs1));
+                                        // `cxx:1671-1674`: `if (!reApprox)`.
+                                        if !re_approx {
                                             b_is_valid1 =
-                                                face_pcurve_check(pc1.as_ref(), fa, ctx);
+                                                face_pcurve_check(pc.as_ref(), fa, ctx);
                                         }
+                                        pcurve1 = Some(pc);
                                     }
-                                    if a2 {
-                                        if let Some(pc2) = c.pcurve2.as_ref() {
-                                            b_is_valid2 =
-                                                face_pcurve_check(pc2.as_ref(), fb, ctx);
-                                        }
-                                    }
-                                }
-                                if !b_is_valid1 || !b_is_valid2 {
-                                    if std::env::var_os("ZZ_MC_DBG").is_some() {
-                                        eprintln!(
-                                            "[MC-DBG] CheckPCurve fail valid1={b_is_valid1} valid2={b_is_valid2} -> reApprox PassPoint"
-                                        );
-                                    }
-                                    need_reapprox = true;
-                                    break 'parts;
-                                }
-                                if std::env::var_os("ZZ_MC_DBG").is_some() {
-                                    let (a, b) =
-                                        (c.curve.first_parameter(), c.curve.last_parameter());
-                                    let p0 = c.curve.d0(a);
-                                    let pm = c.curve.d0(0.5 * (a + b));
-                                    let p1 = c.curve.d0(b);
-                                    eprintln!(
-                                        "[MC-DBG] approx part=[{ifprm},{ilprm}] wl_nb={} ends_d={:.6} mid_d={:.6} p0=({:.4},{:.4},{:.4}) pm=({:.4},{:.4},{:.4})",
-                                        piece.nb_pnts(),
-                                        p0.distance(&p1),
-                                        p0.distance(&pm),
-                                        p0.x(),
-                                        p0.y(),
-                                        p0.z(),
-                                        pm.x(),
-                                        pm.y(),
-                                        pm.z()
+                                } else {
+                                    let f = curve.first_parameter();
+                                    let l = curve.last_parameter();
+                                    let mut a_tol = tol_approx_val;
+                                    pcurve1 = build_pcurves(
+                                        f,
+                                        l,
+                                        &mut a_tol,
+                                        raw1.as_ref(),
+                                        curve.as_ref(),
                                     );
                                 }
-                                out.push(c);
                             }
+                            if self.approx2 {
+                                if an_approx2 {
+                                    if let Some(bs2) =
+                                        bspline2d_from_mbspc_poles(&mbspc.poles2d_s2, mbspc)
+                                    {
+                                        let pc: Arc<dyn Curve2d> =
+                                            Arc::new(fix_tangent_2d(bs2));
+                                        if !re_approx {
+                                            b_is_valid2 =
+                                                face_pcurve_check(pc.as_ref(), fb, ctx);
+                                        }
+                                        pcurve2 = Some(pc);
+                                    }
+                                } else {
+                                    let f = curve.first_parameter();
+                                    let l = curve.last_parameter();
+                                    let mut a_tol = tol_approx_val;
+                                    pcurve2 = build_pcurves(
+                                        f,
+                                        l,
+                                        &mut a_tol,
+                                        raw2.as_ref(),
+                                        curve.as_ref(),
+                                    );
+                                }
+                            }
+                            if !b_is_valid1 || !b_is_valid2 {
+                                if std::env::var_os("ZZ_MC_DBG").is_some() {
+                                    eprintln!(
+                                        "[MC-DBG] CheckPCurve fail valid1={b_is_valid1} valid2={b_is_valid2} -> reApprox PassPoint"
+                                    );
+                                }
+                                need_reapprox = true;
+                                break 'parts;
+                            }
+                            if std::env::var_os("ZZ_MC_DBG").is_some() {
+                                let (a, b) =
+                                    (curve.first_parameter(), curve.last_parameter());
+                                let p0 = curve.d0(a);
+                                let pm = curve.d0(0.5 * (a + b));
+                                let p1 = curve.d0(b);
+                                eprintln!(
+                                    "[MC-DBG] approx part=[{ifprm},{ilprm}] wl_nb={} ends_d={:.6} mid_d={:.6} p0=({:.4},{:.4},{:.4}) pm=({:.4},{:.4},{:.4})",
+                                    piece.nb_pnts(),
+                                    p0.distance(&p1),
+                                    p0.distance(&pm),
+                                    p0.x(),
+                                    p0.y(),
+                                    p0.z(),
+                                    pm.x(),
+                                    pm.y(),
+                                    pm.z()
+                                );
+                            }
+                            out.push(FaceFaceCurve {
+                                kind: CurveKind::BSpline,
+                                range: curve_range(curve.as_ref()),
+                                curve,
+                                face1_idx: 0,
+                                face2_idx: 1,
+                                pcurve1,
+                                pcurve2,
+                                tolerance: tol_c,
+                                tangential_tolerance: 0.0,
+                            });
                         }
                     }
                 }

@@ -684,6 +684,7 @@ impl FaceFace {
                     sb_b.as_ref(),
                     fa,
                     fb,
+                    same,
                     &mut walk_tol_approx,
                 ));
                 continue;
