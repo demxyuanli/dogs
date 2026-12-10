@@ -531,31 +531,6 @@ impl FaceFace {
     }
 }
 
-/// Used by `ParameterOutOfBoundary` callers in the circle/ellipse MakeCurve path.
-pub fn adjust_closed_part(
-    newc: &dyn Curve,
-    fprm: f64,
-    lprm: f64,
-    fa: &Face,
-    fb: &Face,
-    tol: f64,
-    context: &mut IntToolsContext,
-) -> (f64, f64) {
-    let mut f = fprm;
-    let mut l = lprm;
-    if let Some(anew) =
-        parameter_out_of_boundary(fprm, newc, fa, fb, lprm, false, tol, context)
-    {
-        f = anew;
-    }
-    if let Some(anew) =
-        parameter_out_of_boundary(lprm, newc, fa, fb, fprm, true, tol, context)
-    {
-        l = anew;
-    }
-    (f, l)
-}
-
 #[allow(dead_code)]
 fn _is_closed_hint(c: &dyn Curve) -> bool {
     is_closed_curve(c)
