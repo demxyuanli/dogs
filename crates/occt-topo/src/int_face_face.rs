@@ -11,7 +11,6 @@
 //! The output mirrors `IntTools_Curve`: a 3D curve plus the per-face 2D
 //! pcurves (`pcurve_full::make_pcurve_full`) over a valid parameter range.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 
 use occt_core::gp::GpPnt;
@@ -135,7 +134,7 @@ pub type FaceFaceContext = IntToolsContext;
 
 #[path = "int_face_face_helpers.rs"]
 mod helpers;
-pub(crate) use helpers::{gp_cone_from_surface, curve_range, gp_cylinder_from_surface, pcurve_of_curve, plane_torus_circles, same_curve, gp_sphere_from_surface, gp_torus_from_surface, surface_sort_index};
+pub(crate) use helpers::{gp_cone_from_surface, curve_range, gp_cylinder_from_surface, pcurve_of_curve, plane_torus_circles, gp_sphere_from_surface, gp_torus_from_surface, surface_sort_index};
 #[cfg(test)]
 pub(crate) use helpers::mid;
 
@@ -277,7 +276,8 @@ impl FaceFace {
     /// `BOPAlgo_PaveFiller::MakeBlocks` consumes them in: it binds
     /// `aIC.FirstCurve2d()` to `myDS->Shape(nF1)` and `SecondCurve2d()` to
     /// `Shape(nF2)` (`BOPAlgo_PaveFiller_6.cxx:747-748`, `:914`).
-    /// Output curves are sorted by curve parameter and deduplicated.
+    /// Output curves keep `mySeqOfCurve` order (`cxx:542-546`: `MakeCurve(i)`
+    /// for `i = 1..NbLines()`); OCCT neither sorts nor deduplicates here.
     pub fn perform(&mut self) -> Result<(), String> {
         self.done = false;
         self.result = FaceFaceResult::new();
@@ -418,12 +418,6 @@ impl FaceFace {
                 std::mem::swap(&mut p.face1_index, &mut p.face2_index);
             }
         }
-
-        // Output sorted by curve parameter, then deduplicated.
-        self.result
-            .curves
-            .sort_by(|x, y| x.range.first.partial_cmp(&y.range.first).unwrap_or(Ordering::Equal));
-        self.result.curves.dedup_by(|a, b| same_curve(a, b));
 
         self.done = true;
         Ok(())
