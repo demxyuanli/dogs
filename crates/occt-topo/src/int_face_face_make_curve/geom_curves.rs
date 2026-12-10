@@ -267,7 +267,10 @@ impl FaceFace {
     ) -> Vec<FaceFaceCurve> {
         let sa_arc: Arc<dyn Surface> = Arc::from(sa.clone_dyn());
         let sb_arc: Arc<dyn Surface> = Arc::from(sb.clone_dyn());
-        let (c3d, c2d1, c2d2, tol_reached) = treat_rline(rl, &sa_arc, &sb_arc);
+        // `cxx:1752-1755`: `aTolReached` is filled by `TreatRLine` but never
+        // read -- the curve keeps the `IntTools_Curve` default tolerance (0),
+        // and `ComputeTolReached3d` is what sets it later.
+        let (c3d, c2d1, c2d2, _tol_reached) = treat_rline(rl, &sa_arc, &sb_arc);
         let Some(c3d) = c3d else {
             return Vec::new();
         };
@@ -353,7 +356,8 @@ impl FaceFace {
                 face2_idx: 1,
                 pcurve1: curv2d1,
                 pcurve2: curv2d2,
-                tolerance: tol_reached,
+                // `cxx:1838`: `IntTools_Curve aIC(aCurv3d, aCurv2d1, aCurv2d2)`.
+                tolerance: 0.0,
                 tangential_tolerance: 0.0,
             });
         }
