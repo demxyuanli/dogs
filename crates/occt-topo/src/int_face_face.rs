@@ -672,13 +672,20 @@ impl FaceFace {
         let mut out = Vec::new();
         let mut iss = crate::geom_int::IntSS::new();
         iss.load(d1, d2, sa_b.clone(), sb_b.clone());
-        let walking_wlines: Vec<_> = inter
-            .lines()
-            .iter()
-            .filter_map(|l| l.as_wline())
-            .collect();
+        // `cxx:542-546`: `MakeCurve(Index)` runs for `Index = 1..NbLines()` in
+        // intersector order, so walking lines keep their place in
+        // `mySeqOfCurve` instead of being collected at the end.
+        let mut walk_tol_approx = self.tol_approx;
         for line in inter.lines() {
-            if line.as_wline().is_some() {
+            if let Some(wl) = line.as_wline() {
+                out.extend(self.make_curve_walking(
+                    wl,
+                    sa_b.as_ref(),
+                    sb_b.as_ref(),
+                    fa,
+                    fb,
+                    &mut walk_tol_approx,
+                ));
                 continue;
             }
             if std::env::var("ZZ_FF_DBG").is_ok() {
@@ -779,38 +786,6 @@ impl FaceFace {
                 continue;
             }
             iss.make_curve(line, self.approx, self.approx1, self.approx2, tol);
-        }
-        if !walking_wlines.is_empty() {
-            if std::env::var("ZZ_FF_DBG").is_ok() {
-                for wl in &walking_wlines {
-                    let n = wl.nb_pnts();
-                    if n >= 1 {
-                        let a = wl.point(1);
-                        let b = wl.point(n);
-                        let m = wl.point((n + 1) / 2);
-                        eprintln!(
-                            "[FF-DBG] wline n={n} p1=({:.4},{:.4},{:.4}) mid=({:.4},{:.4},{:.4}) pN=({:.4},{:.4},{:.4})",
-                            a.p.x(),
-                            a.p.y(),
-                            a.p.z(),
-                            m.p.x(),
-                            m.p.y(),
-                            m.p.z(),
-                            b.p.x(),
-                            b.p.y(),
-                            b.p.z()
-                        );
-                    }
-                }
-            }
-            let refs: Vec<_> = walking_wlines.iter().copied().collect();
-            out.extend(self.make_curves_walking_batch(
-                &refs,
-                sa_b.as_ref(),
-                sb_b.as_ref(),
-                fa,
-                fb,
-            ));
         }
         for l in iss.lines() {
             out.push(FaceFaceCurve {

@@ -5,6 +5,12 @@ impl FaceFace {
     /// `DecompositionOfWLine` cuts periodic-boundary crossings. Each piece is
     /// approximated with `GeomInt_WLApprox`; if that is not done, OCCT's
     /// `MakeBSpline` fallback is used.
+    ///
+    /// `tol_approx` is `myTolApprox`, the member (`cxx:225`): a
+    /// re-approximation that lowers it (`cxx:1727`) persists for the walking
+    /// lines that follow, so the caller threads it through `Index` order.
+    /// `reApprox` / `rejectSurface` are `MakeCurve` locals (`cxx:700-713`) and
+    /// restart at `false` for every line.
     pub(crate) fn make_curve_walking(
         &self,
         wl: &WLine,
@@ -12,10 +18,8 @@ impl FaceFace {
         sb: &dyn Surface,
         fa: &Face,
         fb: &Face,
+        tol_approx: &mut f64,
     ) -> Vec<FaceFaceCurve> {
-        // `reApprox` / `rejectSurface` are `MakeCurve` locals (`cxx:700-713`),
-        // `myTolApprox` is the member (`cxx:225`).
-        let mut tol_approx = self.tol_approx;
         let mut reject_surface = false;
         let mut re_approx = false;
         loop {
@@ -26,7 +30,7 @@ impl FaceFace {
                 fa,
                 fb,
                 re_approx,
-                &mut tol_approx,
+                tol_approx,
                 &mut reject_surface,
             ) {
                 WalkingMakeCurveResult::Done(c) => return c,
@@ -37,54 +41,6 @@ impl FaceFace {
                 }
             }
         }
-    }
-
-    /// `MakeCurve` over the walking lines of one intersection, `Index` running
-    /// over `myIntersector.NbLines()`.
-    ///
-    /// `reApprox` / `rejectSurface` are `MakeCurve` locals: the `goto reapprox`
-    /// at `cxx:1730` restarts the same line with the flag kept, while the next
-    /// line starts with `reApprox = false, rejectSurface = false`
-    /// (`cxx:712-713`). `myTolApprox` is the member (`cxx:225`), so a
-    /// re-approximation lowers the tolerance of the lines that follow.
-    pub(crate) fn make_curves_walking_batch(
-        &self,
-        wlines: &[&WLine],
-        sa: &dyn Surface,
-        sb: &dyn Surface,
-        fa: &Face,
-        fb: &Face,
-    ) -> Vec<FaceFaceCurve> {
-        let mut out = Vec::new();
-        let mut tol_approx = self.tol_approx;
-        for wl in wlines {
-            let mut re_approx = false;
-            let mut reject_surface = false;
-            loop {
-                match self.make_curve_walking_attempt(
-                    wl,
-                    sa,
-                    sb,
-                    fa,
-                    fb,
-                    re_approx,
-                    &mut tol_approx,
-                    &mut reject_surface,
-                ) {
-                    WalkingMakeCurveResult::Done(mut cs) => {
-                        out.append(&mut cs);
-                        break;
-                    }
-                    WalkingMakeCurveResult::NeedReapprox => {
-                        // `cxx:1727-1730`: the attempt already lowered
-                        // `myTolApprox`; `goto reapprox` keeps `reApprox` /
-                        // `rejectSurface` of this line.
-                        re_approx = true;
-                    }
-                }
-            }
-        }
-        out
     }
 
     fn make_curve_walking_attempt(
