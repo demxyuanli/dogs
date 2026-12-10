@@ -218,42 +218,6 @@ fn mark_coincident_vertices(
     }
 }
 
-pub(super) fn needs_vertex_walk(
-    aline: &ALine,
-    f: f64,
-    l: f64,
-    s1: &dyn Surface,
-    s2: &dyn Surface,
-) -> bool {
-    let prm_tol = (1.0e-4 * (l - f)).max(PCONFUSION);
-    let span = l - f;
-    for i in 1..=aline.nb_vertex() {
-        let p = aline.vertex(i).param_on_line;
-        if p > f + prm_tol && p < l - prm_tol {
-            return true;
-        }
-    }
-    // `IntAna` degenerate chords (`d=0`): cxx `MakeWLine` walk is required on
-    // short theta spans; on longer spans this port still matches OCCT with the
-    // uniform sampler + `AdjustPointAndVertex` (walk incomplete, see cxx:458+).
-    const MAX_DEGENERATE_WALK_SPAN: f64 = 4.0;
-    if span <= MAX_DEGENERATE_WALK_SPAN {
-        if aline.value(f).square_distance(&aline.value(l)) <= CONFUSION * CONFUSION {
-            return classify_surface(s1) == SurfaceKind::Cylinder
-                || classify_surface(s2) == SurfaceKind::Cylinder;
-        }
-        if aline.has_first_point && aline.has_last_point {
-            let a = aline.first_point();
-            let b = aline.last_point();
-            if a.p.square_distance(&b.p) <= CONFUSION * CONFUSION {
-                return classify_surface(s1) == SurfaceKind::Cylinder
-                    || classify_surface(s2) == SurfaceKind::Cylinder;
-            }
-        }
-    }
-    false
-}
-
 /// `Standard_Real.hxx:242-246`: `Epsilon(theValue)` is the distance from
 /// `theValue` to the next representable double away from zero.
 fn epsilon_of(v: f64) -> f64 {
@@ -616,7 +580,7 @@ pub(super) fn make_wline_range_walk(
                 sv.param_on_line = points.len() as f64;
             }
         }
-        if let Some(wl) = ctx.build_wline_from_points(aline, f, l, points, &seq_vertex) {
+        if let Some(wl) = ctx.build_wline_from_points(aline, points, &seq_vertex) {
             out.push(wl);
         }
         if a_parameter >= l - prm_tol {

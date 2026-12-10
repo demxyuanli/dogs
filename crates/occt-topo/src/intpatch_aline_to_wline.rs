@@ -5,17 +5,11 @@ use occt_core::precision::{CONFUSION, PCONFUSION};
 use occt_geom::Surface;
 
 use crate::brep_surface::{classify_surface, SurfaceKind};
-use crate::geom_int::surface_parameters;
 use crate::geom_int::ALine;
 use crate::int_surf_quadric::IntSurfQuadric;
 use crate::int_tools_wline::{PatchPoint, PntOn2S, WLine, WLineWay};
 use crate::intpatch_line::IntPatchLine;
 use crate::intsurf_transition::{IntSurfSituation, IntSurfTypeTrans};
-
-use super::special_points::{
-    add_cross_uv_iso_point, add_singular_pole, adjust_point_and_vertex, is_pole_or_seam,
-    SpecPntType,
-};
 
 #[path = "intpatch_aline_to_wline_walk.rs"]
 mod walk;
@@ -186,123 +180,22 @@ impl<'a> ALineToWLine<'a> {
         if l <= f {
             return Vec::new();
         }
-        let segments = parameter_segments(f, l, aline);
-        let mut out = Vec::new();
-        for (sf, sl) in segments {
-            if sl <= sf {
-                continue;
-            }
-            out.extend(self.make_wline_range(aline, sf, sl));
-        }
-        out
+        // `cxx:378`: one `MakeWLine(theALine, f, l, theLines)` call; the outer
+        // `while` inside it emits one WLine per special-point split.
+        walk::make_wline_range_walk(self, aline, f, l)
     }
 
-    fn make_wline_range(&self, aline: &ALine, f: f64, l: f64) -> Vec<WLine> {
-        if walk::needs_vertex_walk(aline, f, l, self.s1, self.s2) {
-            return walk::make_wline_range_walk(self, aline, f, l);
-        }
-        let n = self.nb_points as usize;
-        let periods = surface_periods(self.s1, self.s2);
-        let mut points = Vec::with_capacity(n);
-        let mut prev: Option<PntOn2S> = None;
-        for i in 0..n {
-            let t = f + (l - f) * (i as f64) / ((n - 1) as f64);
-            let p3d = aline.value(t);
-            if section_radius(self.s1, self.s2, &p3d) < 5.0e-6 {
-                continue;
-            }
-            let Some((u1, v1)) = surface_parameters(self.s1, &p3d) else {
-                continue;
-            };
-            let Some((u2, v2)) = surface_parameters(self.s2, &p3d) else {
-                continue;
-            };
-            let mut p = PntOn2S {
-                p: p3d,
-                u1,
-                v1,
-                u2,
-                v2,
-            };
-            if let Some(ref r) = prev {
-                // `AddSingularPole(..., theVertex, ..., true)`: the vertex is
-                // the sampled point itself, whose tolerance is the sampling
-                // tolerance.
-                if let Some(pole) = add_singular_pole(self.s1, self.s2, r, &p, self.tol3d, false)
-                    .or_else(|| {
-                        add_singular_pole(self.s2, self.s1, r, &p, self.tol3d, true)
-                    })
-                {
-                    p = pole;
-                } else if let Some(seam) =
-                    add_cross_uv_iso_point(self.s1, self.s2, r, self.tol3d, false).or_else(|| {
-                        add_cross_uv_iso_point(self.s2, self.s1, r, self.tol3d, true)
-                    })
-                {
-                    p = seam;
-                }
-                if p.p.distance(&r.p) <= CONFUSION {
-                    continue;
-                }
-                adjust_point_and_vertex(r, &periods, &mut p, None);
-            }
-            prev = Some(p);
-            points.push(p);
-        }
-        let mut vtx: Vec<PatchPoint> = Vec::new();
-        let n_pts = points.len();
-        let span = l - f;
-        let prm_tol = (1.0e-4 * span).max(PCONFUSION);
-        if n_pts >= 2 {
-            for v in &aline.vertices {
-                let t_ana = v.param_on_line;
-                if t_ana < f - prm_tol || t_ana > l + prm_tol {
-                    continue;
-                }
-                let mut nv = v.clone();
-                if n_pts <= 1 {
-                    nv.param_on_line = 1.0;
-                } else if (t_ana - l).abs() <= PCONFUSION {
-                    nv.param_on_line = n_pts as f64;
-                } else if (t_ana - f).abs() <= PCONFUSION {
-                    nv.param_on_line = 1.0;
-                } else if span.abs() > PCONFUSION {
-                    let t = 1.0 + (t_ana - f) / span * ((n_pts - 1) as f64);
-                    nv.param_on_line = t.round().clamp(1.0, n_pts as f64);
-                } else {
-                    nv.param_on_line = 1.0;
-                }
-                vtx.push(nv);
-            }
-        }
-        self.build_wline_from_points(aline, f, l, points, &vtx)
-            .into_iter()
-            .collect()
-    }
-
+    /// Build one `IntPatch_WLine` from the collected points and its vertices
+    /// (`IntPatch_ALineToWLine.cxx:893-960`).
     pub(super) fn build_wline_from_points(
         &self,
         aline: &ALine,
-        f: f64,
-        l: f64,
         points: Vec<PntOn2S>,
         extra_vertices: &[PatchPoint],
     ) -> Option<WLine> {
         if points.len() < 2 {
             return None;
         }
-        let periods = surface_periods(self.s1, self.s2);
-        let mut points = points;
-        apply_vertex_seam_points(
-            &mut points,
-            aline,
-            f,
-            l,
-            self.s1,
-            self.s2,
-            &periods,
-            self.tol3d,
-        );
         let mut wl = WLine::new();
         wl.base = wline_base_for(self, aline, &points);
         wl.set_creating_way(WLineWay::ImpImp);
@@ -406,83 +299,6 @@ fn set_wline_periods(wl: &mut WLine, s1: &dyn Surface, s2: &dyn Surface) {
         0.0
     };
     wl.set_period(pu1, pv1, pu2, pv2);
-}
-
-/// Apply `IsPoleOrSeam` at segment endpoint vertices (`IntPatch_ALineToWLine.cxx:718+`).
-fn apply_vertex_seam_points(
-    points: &mut Vec<PntOn2S>,
-    aline: &ALine,
-    f: f64,
-    l: f64,
-    s1: &dyn Surface,
-    s2: &dyn Surface,
-    periods: &[f64; 4],
-    tol3d: f64,
-) {
-    if points.is_empty() {
-        return;
-    }
-    let prm_tol = (1.0e-4 * (l - f)).max(PCONFUSION);
-    for vi in 1..=aline.nb_vertex() {
-        let vtx = aline.vertex(vi);
-        let t = vtx.param_on_line;
-        let at_first = (t - f).abs() <= prm_tol;
-        let at_last = (t - l).abs() <= prm_tol;
-        if !at_first && !at_last {
-            continue;
-        }
-        if at_first {
-            let ref_pt = &points[0];
-            let (sp, _, seam_p) = is_pole_or_seam(s1, s2, ref_pt, vtx, tol3d);
-            if sp != SpecPntType::None {
-                if let Some(mut p) = seam_p {
-                    adjust_point_and_vertex(ref_pt, periods, &mut p, None);
-                    points[0] = p;
-                }
-            }
-        }
-        if at_last && points.len() >= 2 {
-            let idx = points.len() - 1;
-            let ref_pt = &points[idx - 1];
-            let (sp, _, seam_p) = is_pole_or_seam(s1, s2, ref_pt, vtx, tol3d);
-            if sp != SpecPntType::None {
-                if let Some(mut p) = seam_p {
-                    adjust_point_and_vertex(ref_pt, periods, &mut p, None);
-                    points[idx] = p;
-                }
-            }
-        }
-    }
-}
-
-/// Split `[f,l]` at interior ALine vertex parameters (`IntPatch_ALineToWLine.cxx:458+`).
-fn parameter_segments(f: f64, l: f64, aline: &ALine) -> Vec<(f64, f64)> {
-    let prm_tol = (1.0e-4 * (l - f)).max(PCONFUSION);
-    let mut cuts = vec![f];
-    for i in 1..=aline.nb_vertex() {
-        let p = aline.vertex(i).param_on_line;
-        if p <= f + prm_tol || p >= l - prm_tol {
-            continue;
-        }
-        if cuts
-            .last()
-            .is_none_or(|c| (p - *c).abs() > prm_tol)
-        {
-            cuts.push(p);
-        }
-    }
-    if cuts.last().is_none_or(|c| (l - *c).abs() > prm_tol) {
-        cuts.push(l);
-    }
-    cuts.windows(2)
-        .filter_map(|w| {
-            if w[1] > w[0] + prm_tol {
-                Some((w[0], w[1]))
-            } else {
-                None
-            }
-        })
-        .collect()
 }
 
 /// `IntPatch_ALineToWLine::GetSectionRadius` (`IntPatch_ALineToWLine.cxx:331-366`).
