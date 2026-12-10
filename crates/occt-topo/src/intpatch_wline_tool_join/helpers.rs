@@ -125,7 +125,10 @@ fn min_max(a: &mut f64, b: &mut f64) {
 }
 
 /// `IntPatch_PointLine::CurvatureRadiusOfIntersLine` (`IntPatch_PointLine.cxx:50-141`).
-pub(super) fn curvature_radius_of_inters_line(s1: &dyn Surface, s2: &dyn Surface, uv: &PntOn2S) -> f64 {
+///
+/// Shared by `IntPatch_WLineTool` and
+/// `IntPatch_ALineToWLine::StepComputing` (`IntPatch_ALineToWLine.cxx:1029`).
+pub(crate) fn curvature_radius_of_inters_line(s1: &dyn Surface, s2: &dyn Surface, uv: &PntOn2S) -> f64 {
     let small = 1.0 / Precision::INFINITE;
     let sq_small = small * small;
     let (u1, v1, u2, v2) = uv.parameters();
@@ -403,6 +406,15 @@ pub(super) fn check_arguments_to_extend(
     let par_lbc = [u1min, v1min, u2min, v2min];
 
     if !is_intersection_point(&pmid, s1, s2, pt_wl1, toler3d, periods, new_point) {
+        if std::env::var_os("ZZ_EXT_DBG").is_some() {
+            eprintln!(
+                "[EXT-DBG] NotConnected: pmid=({:.3},{:.3},{:.3}) |v3|={:.6}",
+                pmid.x(),
+                pmid.y(),
+                pmid.z(),
+                vec3.magnitude()
+            );
+        }
         return WlsConnection::NotConnected;
     }
     if is_out_of_domain(box_s1, box_s2, new_point, periods) {

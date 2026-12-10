@@ -7,3 +7,4 @@ mod join;
 
 pub use extend::extend_two_wlines;
 pub use join::join_wlines;
+pub(crate) use helpers::curvature_radius_of_inters_line;

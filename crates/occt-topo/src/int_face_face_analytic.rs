@@ -1,7 +1,22 @@
 //! Analytic FaceFace pair intersections (IntAna / intpatch closed forms).
+//!
+//! These arms answer `IntAna_QuadQuadGeo` directly, i.e. over the **full
+//! parameter period**, and carry no vertex. They are reachable only for faces
+//! with no boundary edge at all (`intersect_surfaces`): a face that *has* a
+//! wire goes to `general()` and hence to `IntPatch_Intersection::Perform`,
+//! whose Geom-Geom arm is `IntPatch_ImpImpIntersection`
+//! (`IntPatch_Intersection.cxx:1778-1801`). That class **is** ported
+//! (`intpatch_impimp*.rs`, `intpatch_impimp_cycy*.rs`, `intpatch_impimp_put.rs`)
+//! and is the only arm that can put the restriction vertices
+//! `GeomInt_LineConstructor` needs on a bounded line
+//! (`IntPatch_ImpImpIntersection.cxx:2785-2856`).
+//!
+//! Plane/plane is not here at all: `IntTools_FaceFace::Perform`
+//! (`IntTools_FaceFace.cxx:396-438`) resolves that pair analytically in
+//! `PerformPlanes` before any intersector runs, which the port does in
+//! `int_face_face_make_curve::perform_planes`.
 use std::sync::Arc;
 
-use occt_core::gp::{GpDir, GpLin, GpPnt, GpPnt2d, GpVec};
 use occt_geom::intana::{
     quadric_quadric_cone_cone, quadric_quadric_cylinder_cone, quadric_quadric_cylinder_cylinder,
     quadric_quadric_sphere_cone, quadric_quadric_plane_cone, quadric_quadric_cylinder_sphere,
@@ -13,107 +28,15 @@ use occt_geom::{
 
 use crate::brep_surface::{classify_surface, SurfaceKind};
 use crate::intpatch;
-use crate::inttools_data::{CurveKind, IntRange};
-use crate::pcurve_full::torus_params;
+use crate::inttools_data::CurveKind;
 use crate::shape::Face;
 
 use super::{
-    gp_cone_from_surface, curve_range, gp_cylinder_from_surface, lin2d_through,
-    line_in_uv_rect, plane_torus_circles, gp_sphere_from_surface, FaceFace,
-    FaceFaceCurve,
+    gp_cone_from_surface, curve_range, gp_cylinder_from_surface, plane_torus_circles,
+    gp_sphere_from_surface, gp_torus_from_surface, FaceFace, FaceFaceCurve,
 };
 
 impl FaceFace {
-    /// Plane ∩ plane — an exact intersection line trimmed to the overlap of
-    /// the two faces' UV domains (mirrors `PerformPlanes`).
-    pub(crate) fn plane_plane(
-        &mut self,
-        sa: &dyn Surface,
-        sb: &dyn Surface,
-        fa: &Face,
-        fb: &Face,
-        tol: f64,
-    ) -> Result<Vec<FaceFaceCurve>, String> {
-        let pa = intpatch::plane_from_surface(sa).ok_or("FaceFace: plane extraction (a)")?;
-        let pb = intpatch::plane_from_surface(sb).ok_or("FaceFace: plane extraction (b)")?;
-        let n1 = GpVec::from_xyz(pa.axis().direction().xyz());
-        let n2 = GpVec::from_xyz(pb.axis().direction().xyz());
-        if n1.cross_magnitude(&n2) <= tol {
-            // Parallel planes: coincident → tangent, otherwise no intersection.
-            let dd = n1
-                .normalized()
-                .dot(&GpVec::from_pnts(&pa.location(), &pb.location()))
-                .abs();
-            if dd <= tol {
-                self.tangent_faces = true;
-            }
-            return Ok(Vec::new());
-        }
-        let (origin, dir) = crate::face_face::plane_plane_intersection(&pa, &pb)
-            .ok_or("FaceFace: plane-plane intersection failed")?;
-        match self.trim_plane_plane_line(origin, dir, sa, sb, fa, fb, tol)? {
-            Some(c) => Ok(vec![c]),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    /// Trim the infinite plane/plane intersection line to the segment lying on
-    /// both bounded faces, by projecting the line into each face's UV domain
-    /// and clipping against the face UV bounds.
-    pub(crate) fn trim_plane_plane_line(
-        &self,
-        origin: GpPnt,
-        dir: GpVec,
-        sa: &dyn Surface,
-        sb: &dyn Surface,
-        fa: &Face,
-        fb: &Face,
-        tol: f64,
-    ) -> Result<Option<FaceFaceCurve>, String> {
-        let dir_u = dir.normalized();
-        let p0 = origin;
-        let p1 = origin.translated_vec(&dir_u);
-        let proj_a0 = intpatch::project_params(sa, &p0);
-        let proj_a1 = intpatch::project_params(sa, &p1);
-        let proj_b0 = intpatch::project_params(sb, &p0);
-        let proj_b1 = intpatch::project_params(sb, &p1);
-        let a0 = GpPnt2d::new(proj_a0.0, proj_a0.1);
-        let a1 = GpPnt2d::new(proj_a1.0, proj_a1.1);
-        let b0 = GpPnt2d::new(proj_b0.0, proj_b0.1);
-        let b1 = GpPnt2d::new(proj_b1.0, proj_b1.1);
-        let ba = crate::wireframe::face_uv_bounds(fa);
-        let bb = crate::wireframe::face_uv_bounds(fb);
-
-        // For each face, clip the projected line against the face UV rectangle.
-        // The 3D line is p(t) = origin + t·dir (unit dir); the projected 2D
-        // line maps p(t) → q0 + t·(q1 − q0), so a 2D parameter interval
-        // [s0, s1] corresponds to the 3D interval [s0/k, s1/k], k = |q1 − q0|.
-        let mut t_lo = f64::NEG_INFINITY;
-        let mut t_hi = f64::INFINITY;
-        for (q0, q1, bounds) in [(a0, a1, ba), (b0, b1, bb)] {
-            let Some(lin) = lin2d_through(q0, q1) else { continue };
-            let k = q0.distance(&q1);
-            if k < 1e-12 {
-                continue;
-            }
-            match line_in_uv_rect(&lin, bounds) {
-                Some((s0, s1)) => {
-                    t_lo = t_lo.max(s0 / k);
-                    t_hi = t_hi.min(s1 / k);
-                }
-                None => return Ok(None),
-            }
-        }
-        if !t_lo.is_finite() || !t_hi.is_finite() || t_hi - t_lo <= tol {
-            return Ok(None);
-        }
-
-        let lin = GpLin::from_pnt_dir(origin, GpDir::from_vec(&dir_u).map_err(|e| e.to_string())?);
-        let curve: Arc<dyn Curve> = Arc::new(GeomLine::new(lin));
-        let range = IntRange::new_unchecked(t_lo, t_hi);
-        Ok(Some(self.finish_curve(curve, CurveKind::Line, range, fa, fb)))
-    }
-
     /// Plane ∩ sphere — an exact circle (or no curve when the plane misses the
     /// sphere), falling back to the tracer when the closed form is empty.
     pub(crate) fn plane_sphere(
@@ -140,8 +63,9 @@ impl FaceFace {
         // T-28 step 4: the closed form comes from `intana`
         // (`IntAna_QuadQuadGeo::Perform(gp_Pln, gp_Sphere)`); `intpatch` no
         // longer carries its own copy.
+        let qi = occt_geom::intana::quadric_quadric_plane_sphere(&pln, &sphere);
         out.extend(self.conics_to_curves(
-            occt_geom::intana::quadric_quadric_plane_sphere(&pln, &sphere),
+            qi,
             fa,
             fb,
         ));
@@ -264,17 +188,22 @@ impl FaceFace {
         tol: f64,
     ) -> Result<Vec<FaceFaceCurve>, String> {
         let is_plane_a = classify_surface(sa) == SurfaceKind::Plane;
-        let (pln, (center, ax, major, minor)) = if is_plane_a {
+        let (pln, tor) = if is_plane_a {
             (
                 intpatch::plane_from_surface(sa).ok_or("FaceFace: plane extraction")?,
-                torus_params(sb).ok_or("FaceFace: torus extraction")?,
+                gp_torus_from_surface(sb).ok_or("FaceFace: torus extraction")?,
             )
         } else {
             (
                 intpatch::plane_from_surface(sb).ok_or("FaceFace: plane extraction")?,
-                torus_params(sa).ok_or("FaceFace: torus extraction")?,
+                gp_torus_from_surface(sa).ok_or("FaceFace: torus extraction")?,
             )
         };
+        // `IntAna_QuadQuadGeo::Perform(gp_Pln, gp_Torus)` reads the torus's own
+        // placement: center, unit axis, major and minor radius.
+        let center = tor.location();
+        let ax = occt_core::gp::GpVec::from_xyz(tor.pos.direction().xyz());
+        let (major, minor) = (tor.major_radius, tor.minor_radius);
         let mut out = Vec::new();
         if let Some(circs) = plane_torus_circles(&pln, center, &ax, major, minor, tol) {
             for c in circs {
@@ -420,7 +349,9 @@ impl FaceFace {
                 self.conic_curve(Arc::new(GeomLine::new(l1)), CurveKind::Line, fa, fb),
                 self.conic_curve(Arc::new(GeomLine::new(l2)), CurveKind::Line, fa, fb),
             ],
-            Circle(c) => vec![self.conic_curve(Arc::new(GeomCircle::new(c)), CurveKind::Circle, fa, fb)],
+            Circle(c) | PointAndCircle(_, c) => {
+                vec![self.conic_curve(Arc::new(GeomCircle::new(c)), CurveKind::Circle, fa, fb)]
+            }
             TwoCircles(c1, c2) => vec![
                 self.conic_curve(Arc::new(GeomCircle::new(c1)), CurveKind::Circle, fa, fb),
                 self.conic_curve(Arc::new(GeomCircle::new(c2)), CurveKind::Circle, fa, fb),
@@ -432,6 +363,10 @@ impl FaceFace {
             ],
             Parabola(p) => vec![self.conic_curve(Arc::new(GeomParabola::new(p)), CurveKind::Parabola, fa, fb)],
             Hyperbola(h) => vec![self.conic_curve(Arc::new(GeomHyperbola::new(h)), CurveKind::Hyperbola, fa, fb)],
+            TwoHyperbolas(h1, h2) => vec![
+                self.conic_curve(Arc::new(GeomHyperbola::new(h1)), CurveKind::Hyperbola, fa, fb),
+                self.conic_curve(Arc::new(GeomHyperbola::new(h2)), CurveKind::Hyperbola, fa, fb),
+            ],
             Point(_) | Same | None | NotDone => Vec::new(),
         }
     }
