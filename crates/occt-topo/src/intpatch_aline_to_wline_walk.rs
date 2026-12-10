@@ -20,11 +20,25 @@ fn add_point_into_line(
     periods: &[f64; 4],
     p: &mut PntOn2S,
 ) {
+    add_point_into_line_vertex(points, periods, p, None);
+}
+
+/// `AddPointIntoLine(theLine, theArrPeriods, thePoint, theVertex)`
+/// (`IntPatch_ALineToWLine.cxx:30-48`) and its wrapper `AddVertexPoint`
+/// (`cxx:55-61`): when a vertex is passed, `AdjustPointAndVertex` also rewrites
+/// that vertex's parameters, which the caller then stores in the WLine.
+fn add_point_into_line_vertex(
+    points: &mut Vec<PntOn2S>,
+    periods: &[f64; 4],
+    p: &mut PntOn2S,
+    vertex: Option<&mut PatchPoint>,
+) {
     if let Some(last) = points.last() {
-        if p.is_same(last, CONFUSION, -1.0) {
+        let last = *last;
+        if p.is_same(&last, CONFUSION, -1.0) {
             return;
         }
-        adjust_point_and_vertex(last, periods, p, None);
+        adjust_point_and_vertex(&last, periods, p, vertex);
     }
     points.push(*p);
 }
@@ -442,7 +456,7 @@ pub(super) fn make_wline_range_walk(
             }
 
             let vi = vertex_number.unwrap();
-            let vtx = aline.vertex((vi + 1) as i32).clone();
+            let mut vtx = aline.vertex((vi + 1) as i32).clone();
             let nb_points_prev = points.len();
             let mut new_vertex_param = (nb_points_prev + 1) as f64;
 
@@ -495,7 +509,15 @@ pub(super) fn make_wline_range_walk(
                     add_point_into_line(&mut points, &periods, &mut p);
                 } else {
                     let mut pv = vp_to_pnt(&vtx);
-                    add_point_into_line(&mut points, &periods, &mut pv);
+                    // `cxx:787-790`: `AddVertexPoint`;
+                    // `AdjustPointAndVertex` also rewrites the vertex's
+                    // parameters, and `cxx:793` reads them back from `aVtx`.
+                    add_point_into_line_vertex(
+                        &mut points,
+                        &periods,
+                        &mut pv,
+                        Some(&mut vtx),
+                    );
                 }
             } else {
                 if is_last {
