@@ -2,7 +2,7 @@
 //! (`IntPatch_ALineToWLine.cxx:458-971`).
 
 use occt_core::gp::GpPnt;
-use occt_core::precision::{CONFUSION, PCONFUSION, RESOLUTION};
+use occt_core::precision::{APPROXIMATION, CONFUSION, PCONFUSION, RESOLUTION};
 use occt_geom::Surface;
 
 use crate::brep_surface::{classify_surface, SurfaceKind};
@@ -254,7 +254,28 @@ pub(super) fn make_wline_range_walk(
     if nb_vert == 0 {
         return Vec::new();
     }
+    // `cxx:417`: `aTol = 2.0 * myTol3D + Precision::Confusion()`.
+    let a_tol = 2.0 * ctx.tol3d + CONFUSION;
     let prm_tol = (1.0e-4 * (l - f)).max(PCONFUSION);
+    // `cxx:396-413`: vertices that mark the same point share one tolerance.
+    // OCCT writes it back into the ALine; the port keeps the unified values
+    // locally and uses them wherever the C++ re-reads `Vertex(i)`.
+    let mut vertex_tolerances: Vec<f64> = (1..=aline.nb_vertex())
+        .map(|i| aline.vertex(i).tolerance)
+        .collect();
+    for i in 0..nb_vert.saturating_sub(1) {
+        let a_cur_toler = vertex_tolerances[i];
+        let cur_pt = aline.vertex((i + 1) as i32).pnt_on_2s();
+        for j in i + 1..nb_vert {
+            let new_pt = aline.vertex((j + 1) as i32).pnt_on_2s();
+            let a_toler = vertex_tolerances[j];
+            let a_sum_tol = a_cur_toler + a_toler;
+            if cur_pt.is_same(&new_pt, a_sum_tol, -1.0) {
+                vertex_tolerances[i] = a_sum_tol;
+                vertex_tolerances[j] = a_sum_tol;
+            }
+        }
+    }
     let mut vertex_params = Vec::with_capacity(nb_vert);
     for i in 1..=aline.nb_vertex() {
         vertex_params.push(aline.vertex(i).param_on_line);
@@ -317,7 +338,9 @@ pub(super) fn make_wline_range_walk(
                 if pre_point_exist != SpecPntType::None {
                     break;
                 }
-                t_sample = l;
+                // `cxx:501`: `aParameter = theLPar;`.
+                a_parameter = l;
+                t_sample = a_parameter;
             }
 
             let (is_valid, mut p_on2s, tg_mag) =
@@ -350,7 +373,11 @@ pub(super) fn make_wline_range_walk(
                     if ok {
                         rpt = mid;
                     }
-                    if p_on2s.is_same(&prev_l_point, CONFUSION.max(ctx.tol3d), -1.0) {
+                    if p_on2s.is_same(
+                        &prev_l_point,
+                        APPROXIMATION.max(a_tol),
+                        -1.0,
+                    ) {
                         if singular_surface_id == 1 {
                             p_on2s.u1 = rpt.u2;
                             p_on2s.v1 = rpt.v2;
@@ -360,7 +387,9 @@ pub(super) fn make_wline_range_walk(
                         }
                     }
                 }
-                let mut cont_pt = rpt;
+                // `cxx:598-606`: `ContinueAfterSpecialPoint(..., aPrevLPoint)`
+                // adjusts the previous line point, not the reference point.
+                let mut cont_pt = prev_l_point;
                 if continue_after_special_point(
                     ctx.s1,
                     ctx.s2,
@@ -372,7 +401,7 @@ pub(super) fn make_wline_range_walk(
                 ) {
                     add_point_into_line(&mut points, &periods, &mut cont_pt);
                     prev_l_point = cont_pt;
-                } else if (t_sample - l).abs() <= PCONFUSION {
+                } else if t_sample == l {
                     break;
                 } else if a_parameter + step < l {
                     let (ok_n, p_next, _) =
@@ -405,7 +434,7 @@ pub(super) fn make_wline_range_walk(
                 if ((prev_param < vpar) && (vpar <= a_parameter))
                     || ((prev_param - a_parameter).abs() <= PCONFUSION
                         && (vpar - a_parameter).abs() <= PCONFUSION)
-                    || (p_on2s.is_same(&vp.pnt_on_2s(), vp.tolerance, -1.0)
+                    || (p_on2s.is_same(&vp.pnt_on_2s(), vertex_tolerances[i], -1.0)
                         && (vp.param_on_line - a_parameter).abs() < prm_tol)
                 {
                     vertex_number = Some(i);
@@ -457,6 +486,7 @@ pub(super) fn make_wline_range_walk(
 
             let vi = vertex_number.unwrap();
             let mut vtx = aline.vertex((vi + 1) as i32).clone();
+            vtx.tolerance = vertex_tolerances[vi];
             let nb_points_prev = points.len();
             let mut new_vertex_param = (nb_points_prev + 1) as f64;
 
@@ -477,7 +507,7 @@ pub(super) fn make_wline_range_walk(
             };
 
             let (sp, sing, seam_p) =
-                is_pole_or_seam(ctx.s1, ctx.s2, &pref_iso, &vtx, ctx.tol3d);
+                is_pole_or_seam(ctx.s1, ctx.s2, &pref_iso, &vtx, a_tol);
             singular_surface_id = sing;
             pre_point_exist = sp;
             let cur_vert_param = vtx.param_on_line;
@@ -505,7 +535,7 @@ pub(super) fn make_wline_range_walk(
                 a_parameter = cur_vert_param;
             } else if is_valid {
                 let mut p = p_on2s;
-                if vtx.tolerance > 2.0 * ctx.tol3d + CONFUSION {
+                if vtx.tolerance > a_tol {
                     add_point_into_line(&mut points, &periods, &mut p);
                 } else {
                     let mut pv = vp_to_pnt(&vtx);
