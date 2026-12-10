@@ -8,8 +8,8 @@
 use occt_core::gp::{GpPnt2d, GpVec2d};
 use occt_core::precision::{CONFUSION, PCONFUSION, RESOLUTION};
 use occt_geom::Surface;
-use occt_geom::geom_api::project_point_on_surface;
 
+use crate::int_tools_full::IntToolsContext;
 use crate::int_tools_wline::{
     adjust_by_neighbor, wline_adjust_periodic, find_point, is_point_on_boundary, u_period,
     u_resolution, v_period, v_resolution, PntOn2S, WLine,
@@ -20,16 +20,18 @@ use crate::shape::Face;
 ///
 /// `line_parts` are 1-based `(ifprm, ilprm)` ranges from `GeomInt_LineConstructor`.
 /// When `avoid_line_constructor` is true the whole WLine is one part.
+/// `context` is `aContext` (`IntTools_WLineTool.cxx:502`) for `ProjPS(face)`.
 pub fn decomposition_of_wline(
     wline: &WLine,
     surface1: &dyn Surface,
     surface2: &dyn Surface,
-    _the_face1: &Face,
-    _the_face2: &Face,
+    the_face1: &Face,
+    the_face2: &Face,
     line_parts: &[(i32, i32)],
     avoid_l_constructor: bool,
     tol: f64,
     new_lines: &mut Vec<WLine>,
+    context: &IntToolsContext,
 ) -> bool {
     let b_ret = false;
     let nb_pnts_val = wline.nb_pnts();
@@ -439,6 +441,9 @@ pub fn decomposition_of_wline(
                     }
 
                     if found {
+                        // `IntTools_WLineTool.cxx:1012-1087`: `aContext->ProjPS`
+                        // on the *other* face, then optional re-ProjPS on the
+                        // current face when the adjusted UV lies outside bounds.
                         let criteria = tol;
                         let surface = if surfit == 0 {
                             surface1
@@ -450,13 +455,23 @@ pub fn decomposition_of_wline(
                         } else {
                             surface1
                         };
+                        let face_other = if surfit == 0 {
+                            the_face2
+                        } else {
+                            the_face1
+                        };
+                        let face_cur = if surfit == 0 {
+                            the_face1
+                        } else {
+                            the_face2
+                        };
                         let p3d_val = surface.d0(anewpoint.x(), anewpoint.y());
-                        if let Some(proj) = project_point_on_surface(surface_other, &p3d_val, 0.0) {
-                            if proj.distance < criteria {
-                                let mut found_u;
-                                let mut found_v;
-                                found_u = proj.u;
-                                found_v = proj.v;
+                        if let Some((pu, pv, dist)) =
+                            context.proj_ps_perform(face_other, &p3d_val)
+                        {
+                            if dist < criteria {
+                                let mut found_u = pu;
+                                let mut found_v = pv;
                                 let aneindex1 = if j == 0 { i_first } else { i_last };
                                 let neighbor_point = wline.point(aneindex1);
                                 let (n_un, n_vn) = if surfit == 0 {
@@ -482,11 +497,11 @@ pub fn decomposition_of_wline(
                                     found_u = found_u.max(umin).min(umax);
                                     found_v = found_v.max(vmin).min(vmax);
                                     let p3d = surface_other.d0(found_u, found_v);
-                                    if let Some(proj2) =
-                                        project_point_on_surface(surface, &p3d, 0.0)
+                                    if let Some((u2, v2, dist2)) =
+                                        context.proj_ps_perform(face_cur, &p3d)
                                     {
-                                        if proj2.distance < criteria {
-                                            anewpoint = GpPnt2d::new(proj2.u, proj2.v);
+                                        if dist2 < criteria {
+                                            anewpoint = GpPnt2d::new(u2, v2);
                                         }
                                     }
                                 }
@@ -578,6 +593,8 @@ pub fn decomposition_of_wline(
                     }
                     if b_is_end_of_line {
                         if line_on_2s.nb_pnts() > 1 {
+                            // `cxx:1198-1199`: `SetCreatingWayInfo(GetCreatingWay())`.
+                            line_on_2s.set_creating_way(wline.creating_way());
                             new_lines.push(std::mem::take(&mut line_on_2s));
                         }
                         line_on_2s = WLine::new();
@@ -616,6 +633,8 @@ pub fn decomposition_of_wline(
                     }
                     if b_is_end_of_line {
                         if line_on_2s.nb_pnts() > 1 {
+                            // `cxx:1265-1266`: `SetCreatingWayInfo(GetCreatingWay())`.
+                            line_on_2s.set_creating_way(wline.creating_way());
                             new_lines.push(std::mem::take(&mut line_on_2s));
                         }
                         line_on_2s = WLine::new();
@@ -636,6 +655,8 @@ pub fn decomposition_of_wline(
             }
         }
         if line_on_2s.nb_pnts() > 1 {
+            // `cxx:1302-1304`: `SetCreatingWayInfo(GetCreatingWay())`.
+            line_on_2s.set_creating_way(wline.creating_way());
             new_lines.push(line_on_2s);
         }
     }
